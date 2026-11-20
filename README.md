@@ -227,16 +227,18 @@ The image is published to GitHub Container Registry (`ghcr.io/emasoft/agentlensp
 # Ephemeral — data cleared on container stop (always pulls latest)
 docker run --pull=always -p 127.0.0.1:3000:3000 -p 127.0.0.1:4318:4318 ghcr.io/emasoft/agentlenspro
 
-# Persistent — data survives restarts (macOS/Linux)
+# Persistent — data survives restarts in the named volume agentlenspro-data (macOS/Linux)
 docker run --pull=always -p 127.0.0.1:3000:3000 -p 127.0.0.1:4318:4318 \
-  -v ~/.agentlens:/data \
+  -v agentlenspro-data:/data \
   ghcr.io/emasoft/agentlenspro
 
-# Persistent — data survives restarts (Windows)
+# Persistent — data survives restarts in the named volume agentlenspro-data (Windows)
 docker run --pull=always -p 127.0.0.1:3000:3000 -p 127.0.0.1:4318:4318 `
-  -v "$env:USERPROFILE\.agentlens:/data" `
+  -v agentlenspro-data:/data `
   ghcr.io/emasoft/agentlenspro
 ```
+
+Do not mount `~/.agentlens` (or any data folder a native AgentlensPro server uses) into the container: exactly one server may own a data folder. Data already in `~/.agentlens` does not move into the named volume `agentlenspro-data`, so the container starts without that history; the old folder is left as it was.
 
 Open <http://localhost:3000> after the container starts.
 
@@ -614,15 +616,15 @@ Quick-start commands are in [Getting Started](#docker-otel-only). Additional opt
 **LAN-accessible** — exposes the dashboard to other devices on your network:
 
 ```bash
-docker run --pull=always -p 3000:3000 -p 4318:4318 -v ~/.agentlens:/data agentlens/agentlens
+docker run --pull=always -p 3000:3000 -p 4318:4318 -v agentlenspro-data:/data ghcr.io/emasoft/agentlenspro
 ```
 
 **Custom ports** — if `4318` is already in use by another process:
 
 ```bash
 docker run --pull=always -p 127.0.0.1:3001:3000 -p 127.0.0.1:4319:4318 \
-  -v ~/.agentlens:/data \
-  agentlens/agentlens
+  -v agentlenspro-data:/data \
+  ghcr.io/emasoft/agentlenspro
 ```
 
 Then point your agents at `http://localhost:4319` and open <http://localhost:3001>.
