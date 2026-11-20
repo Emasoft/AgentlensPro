@@ -6,11 +6,19 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
+## [2.34.1] - 2026-11-20
+
 ### Changed
 
 - **The MCP SDK (`@modelcontextprotocol/sdk`) moved from `dependencies` to `devDependencies` (TRDD-87HO5IFJ).** Installs no longer download it or the packages only it pulls in; the shipped bundles (`standalone/cli.js`, `media/*.js`) contain no reference to it, and the server that serves MCP is alcore. Dev-only transitive packages were raised for Dependabot alerts through `pnpm-workspace.yaml` overrides: `shell-quote` to `>=1.11.0`, `js-yaml` to `>=4.3.2 <5`, and `zod` to `>=4.6.6 <5` for the MCP SDK only (GHSA-mrhx-c7xc-m3w5; zod 3.x has no patch). Not fixed: `zod` 3.25.76 stays under `chromium-bidi` (puppeteer-core, dev only), because that package declares zod ^3.24.1 and breaks its error path on zod 4. Bumping puppeteer-core to 25.18.1 (chromium-bidi 157.0.8090-0, zod ^4.6.5) would clear it; tracked in TRDD-4G1TZBSW.
 
-## [2.34.0] - 2026-11-19
+### Fixed
+
+- **Docker containers no longer report a failed bodies sink at start (TRDD-A88PF0WA).** Before, each container start logged `alcore: bodies sink precondition FAILED: /data/otel-bodies does not exist (volume unmounted?) (TRDD-4FMHW124)` once, on its first chore pass, and reported a sink problem. alcore checks that directory on every chore pass but never creates it, so an unmounted volume stays visible; a native install creates it during `--install-otel`, and a container never runs that install. The container command now runs `mkdir -p "$DATA_DIR/otel-bodies"` before it starts alcore, so new volumes, volumes kept from an earlier release and bind-mounted data folders the container user can write all get the directory.
+
+- **README: the Docker examples use the published image and a named volume (TRDD-409Z8F6H).** Two examples pulled the upstream image `agentlens/agentlens`, and the persistent examples bind-mounted `~/.agentlens`, the data folder a native AgentlensPro server owns; exactly one server may own a data folder. They now run `ghcr.io/emasoft/agentlenspro` with `-v agentlenspro-data:/data`. Data already in `~/.agentlens` does not move into `agentlenspro-data`, so an upgrade that follows the old examples starts without that history.
+
+## [2.34.0] - 2026-11-20
 
 ### Upgrade notes
 
