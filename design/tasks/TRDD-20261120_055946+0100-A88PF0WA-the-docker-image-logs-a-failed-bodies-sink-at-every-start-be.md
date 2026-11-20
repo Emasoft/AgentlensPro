@@ -1,10 +1,10 @@
 ---
 trdd-id: A88PF0WA
 title: The Docker image logs a failed bodies sink at every start because /data/otel-bodies is never created
-column: backburner
+column: dev
 status: tasked
 created: 2026-11-20T05:59:46+0100
-updated: 2026-11-20T06:04:12+0100
+updated: 2026-11-20T06:14:08+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -24,6 +24,7 @@ approval-datetime: 2026-11-20T05:59:46+0100
 ## Approval log
 
 - 2026-11-20T05:59:46+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-11-20T06:13:59+0100 — column → dev by main-agent@agentlenspro. Dockerfile fix and a volume check dispatched
 
 ## Problem
 
@@ -36,3 +37,7 @@ Effect, INFERRED not measured: every Docker deployment reports a failed sink (th
 - [ ] Decide where the dir is made: in the Dockerfile (mkdir -p /data/otel-bodies, owned by agentlens) or by alcore at boot; record why.
 - [ ] A container started from the fixed image logs no 'bodies sink precondition FAILED' line, and /api/server-stats reports no sink problem.
 - [ ] The answer for a native fresh install (same line or not) is recorded.
+
+## Process log
+
+2026-11-20 decision (box 1): create the dir in the Dockerfile (mkdir -p /data/otel-bodies, chown -R agentlens:agentlens /data), not in alcore at boot. Why: probe_sink exists to report an unmounted sink volume (TRDD-4FMHW124); a boot-time create_dir_all would turn an unmounted volume into an empty directory on the wrong disk and hide that failure on native installs. Docker copies the image's /data into a new named or anonymous volume; a bind-mounted /data gets no copy, so the CHANGELOG tells the user to create otel-bodies there. Box 3, VERIFIED by reading code, not by a run: alcore never creates the dir (server_stats.rs:425-440), and src/telemetryConfig.ts:597 creates it during the telemetry install, so a native install logs the same line only until --install-otel or setup has run.
