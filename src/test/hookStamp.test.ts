@@ -136,14 +136,8 @@ suite('hook stamp (item 5B) — unstamped and older registrations are replaced',
 
 suite('hook stamp (item 5B) — a newer stamp is never edited by an older CLI', () => {
   let f: Fx
-  let savedHome: string | undefined
-  // reviewModInstalled() reads os.homedir(), which follows $HOME: pin it to the fixture, or a review mod installed in the developer's real home
-  // changes which entries exist and the exec'd-argv assertion below would depend on the machine (autoSetup.test.ts convergeHooks does the same).
-  setup(() => { f = makeFx(); savedHome = process.env.HOME; process.env.HOME = f.home })
-  teardown(() => {
-    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome
-    f.cleanup()
-  })
+  setup(() => { f = makeFx() })
+  teardown(() => { f.cleanup() })
 
   test('hookDriftList: empty for a newer stamp; names `stamp X -> Y` for an older one and `unstamped -> Y` for a bare one', () => {
     writeHooks(f, hooksAt(NEWER))

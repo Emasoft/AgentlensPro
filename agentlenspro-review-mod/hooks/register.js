@@ -98,11 +98,40 @@ const pendingAtom = atom({ plugin: "agentlenspro-review-mod", key: "pendingRevie
 // The head of that injection: the agent must know it is the harness review of its own previous turn, and what to do.
 // 0.6.0: the same store also carries the reviews of SUBAGENT turns, each tagged "subagent <type> <id>" in its report header.
 const REVIEW_HEAD = "[agentlenspro-review-mod] A harness adversarial review follows (the user sees it too): untagged reviews your PREVIOUS turn (\"interrupted turn\" = the user cut it short), \"subagent <type> <id>\" reviews that subagent's turn (its header says if it was blocked or held once, or its handback refused once), and a note says when a turn was not reviewed. Address every BLOCKER first, apply each finding or state why you reject it, and do not spawn a review fork."
+// TRDD-RGF48XSW, increment 3b: the agentlenspro review-gate and review-supervisor settings hooks stand down for a turn only
+// when the main transcript shows, after that turn's prompt entry, the context this mod's prompt.submit added, known by a
+// string of it that starts with "[agentlenspro-review-mod]". So EVERY prompt.submit adds context (queued prompts too: they
+// fire at queue time): the report or the debt line when there is one, else this line. It is written by this hooks module
+// only, never by a command hook (hooks/show.py): a command hook still runs when this module failed to register, and a line
+// written then would stand the gate down in a session whose review never runs. Every prompt carries it, so it is short. It
+// says only that the mod is loaded, never that a turn was reviewed or passed: it also follows exempt, deferred and still
+// running reviews. One word follows the prefix because a bare tag tells the model nothing.
+const LIVE_LINE = "[agentlenspro-review-mod] active"
+// False from the first statement of register() until its last one (TRDD-RGF48XSW): prompt.submit adds nothing while it is
+// false, so neither the line nor a report (which carries the same prefix) tells the agentlenspro gate that a review runs
+// when the Stop or SubagentStop review was never registered.
+let engineRegistered = false
 // The main conversation's transcript path and cwd, from classic.* payloads (turn.complete carries neither).
 const sessionAtom = atom({ plugin: "agentlenspro-review-mod", key: "lastSession" }, null)
 
 // Blocking rounds in the current turn; reset when a new prompt starts a turn.
 let roundsThisTurn = 0
+// The main turn that already got its self-review block (failClosed, TRDD-RGF48XSW), by its prompt id, or NO_PROMPT_ID when
+// its Stop carried none; null when none did since the last reset. A review that could not run and a deferral that could not
+// be stored block ONE stop of that turn, and its next such stop goes through. A Stop with another prompt id is another turn
+// and gets its own block, even when no turn.complete came between (round 3). Also reset at turn.complete, never at
+// UserPromptSubmit (a key never reset would let every later turn through when no prompt id is given).
+const NO_PROMPT_ID = "(no prompt_id)"
+let selfReviewFor = null
+// Self-review blocks since the last turn.complete: the bound that does not rest on the prompt id (failClosed). At
+// SELF_REVIEW_MAX every such stop goes through until turn.complete resets the count.
+const SELF_REVIEW_MAX = 2
+let selfReviewBlocks = 0
+// The debt of a main turn whose deferral the session state refused (failClosed, deferFromTimer): the reason, or null. The
+// next main review (reviewAtStop) takes it as a debt and clears it once that review's report reached the model
+// (paidMemDebt). It lives in this module only, so a reload of the module loses it; /clear, /resume and /branch drop it
+// (classic.SessionStart), as the engine resets the stored debt then.
+let unstoredDebt = null
 // The prompt that opened the current turn (classic.UserPromptSubmit); decides the janitor / agent-message exemptions.
 let turnPrompt = null
 // The proposal marker line, mirrored from src/cli/reviewGateTriggers.ts PROPOSAL_LINE (bold or heading prefix, any dash).
@@ -895,9 +924,9 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
   let verdict = null // "PASS" or "BLOCK" once the review finished AND its report is stored for the model; null = it did not finish
   try {
     const session = await read($, sessionAtom)
-    if (!session) { await defer($, "interrupted turn: no transcript path seen yet"); return }
+    if (!session) { await deferFromTimer($, "interrupted turn: no transcript path seen yet"); return }
     const scan = await scanTurn($, session, true)
-    if (!scan.ok) { await defer($, `interrupted turn: ${scan.why}`); return }
+    if (!scan.ok) { await deferFromTimer($, `interrupted turn: ${scan.why}`); return }
     if (!scan.work && !scan.proposal) return
     // A turn cut after a Stop review (a BLOCK continuation interrupted before any new work or proposal): that review's
     // report already reached the model, so a second report of the same work would be a double delivery.
@@ -918,14 +947,14 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
       calls.push(callRecord("review (interrupted, completion)", COMPLETION_MODEL, c))
       res = c.isAnswered ? verdictOf(c, cap) : { ok: false, why: `fork: ${res.why}; completion: ${c.reason}` }
     }
-    if (!res.ok) { await defer($, `interrupted turn: ${res.why}`, null, scan.proposal); return }
+    if (!res.ok) { await deferFromTimer($, `interrupted turn: ${res.why}`, scan.proposal); return }
     const text = `${measure ? measure + "\n\n" : ""}[AGENTLENSPRO-REVIEW-REPORT] (run by the harness, interrupted turn)\n${res.text}`
     await storeForModel($, text, res.block)
     heldReport = text
     verdict = res.block ? "BLOCK" : "PASS"
     $.ui.status(res.block ? "review: interrupted turn — BLOCK, findings go to the next prompt" : "review: interrupted turn — PASS")
   } catch (err) {
-    await defer($, `interrupted turn: ${errText(err)}`)
+    await deferFromTimer($, `interrupted turn: ${errText(err)}`)
   } finally {
     // The box is held, not printed: one plain row now (interruptedRow), the report and the box in the next main-thread Stop
     // display. It is held in session state (heldAtom) as the rows that Stop prints.
@@ -949,11 +978,10 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
 // changed nothing. `proposal` is whether the deferred turn had a proposal: true, false, or null when the scan did not run.
 // 0.7.13 (TRDD-ASXUW08U): the model is told too, in ONE line at the next prompt (debtTold false until prompt.submit has
 // told it; deferredLine). Up to 0.7.12 it got nothing: on 2026-11-17 a proposer waited for a review and a measurement
-// that did not come.
+// that did not come. The row, the status line and the count come AFTER the debt is stored (TRDD-RGF48XSW, round 3): a
+// write that throws must not leave a "deferred (not dropped)" row on screen, and the caller says what happened instead
+// (failClosed for a Stop, deferFromTimer for the interrupted-turn timer).
 async function defer($, why, sink = null, proposal = null) {
-  note($, sink, "yellow", `REVIEW DEFERRED to the next stop (not dropped): ${why}`)
-  $.ui.status(`review: deferred — ${why}`)
-  try { const n = (await $.store.get("deferred")) || 0; await $.store.set("deferred", n + 1) } catch { /* the message above records it */ }
   // The debt is merged into the record as it is at write time (update's own prev, not an earlier read): the record may
   // hold a report still waiting for the model (0.5.2), and a stale copy would drop it.
   await update($, pendingAtom, (prev) => ({
@@ -963,6 +991,36 @@ async function defer($, why, sink = null, proposal = null) {
     debtTold: false,
     debtProposal: mergeProposal(prev && prev.debt ? (prev.debtProposal ?? null) : undefined, proposal),
   }))
+  // After the write, nothing may throw: failClosed would read a throw as a refused store and block for a self-review
+  // although the debt was stored.
+  try {
+    note($, sink, "yellow", `REVIEW DEFERRED to the next stop (not dropped): ${why}`)
+    $.ui.status(`review: deferred — ${why}`)
+  } catch { /* the debt is stored; the row is all that is lost */ }
+  try { const n = (await $.store.get("deferred")) || 0; await $.store.set("deferred", n + 1) } catch { /* the message above records it */ }
+}
+
+// A debt the session state refused, kept in this module (unstoredDebt) for the next main review. A new reason is added to
+// one not paid yet, never put in its place: the interrupted-turn timer and a Stop can each leave one, and the reviewer
+// should hear both. `key` (the failure, without the store error, whose text can differ on every stop) decides whether the
+// reason is already there, and DEBT_MAX bounds the text: past it, new reasons are left out.
+const DEBT_MAX = 4000
+function keepDebt(reason, key = reason) {
+  if (!unstoredDebt) { unstoredDebt = reason; return }
+  if (unstoredDebt.includes(key) || unstoredDebt.length >= DEBT_MAX) return
+  unstoredDebt = `${unstoredDebt}; ${reason}`
+}
+
+// The interrupted-turn review runs from a timer ($.clock.after), where a throw ends the review with no row and no debt. A
+// deferral the session state refuses is therefore kept in memory (keepDebt), as failClosed does for a Stop, and one yellow
+// row says so. It does not rethrow the store error (TRDD-RGF48XSW, round 3: up to then reviewInterrupted called defer() bare).
+async function deferFromTimer($, why, proposal = null) {
+  try {
+    await defer($, why, null, proposal)
+  } catch (err) {
+    keepDebt(`${why}; the deferral could not be stored (${errText(err)})`, `${why}; the deferral could not be stored`)
+    note($, null, "yellow", `REVIEW FAILED and NOT DEFERRED: ${why}; the deferral could not be stored: ${errText(err)}; the debt is kept in memory for the next main review (lost on a reload of the mod, /clear, /resume or /branch)`)
+  }
 }
 
 // What the debt knows of the deferred turns' proposals, after one more deferral: a seen proposal makes it true, two known
@@ -985,13 +1043,37 @@ function deferredLine(why, proposal) {
   return `[agentlenspro-review-mod] REVIEW DEFERRED: the harness deferred its review of your earlier turn (${reason}); it reviews that work at your next stop that is not a janitor turn. Do not spawn a review fork.${tail}`
 }
 
+// The ONE block a main turn gets when its review could not run and its deferral could not be stored either (TRDD-RGF48XSW).
+// This mod does not review that turn: the model is asked to review its own turn in its reply. An agentlenspro without the
+// veto stands its gate down for the turn (the prompt.submit line is in the transcript), so no harness review covers it; one
+// with the veto (TRDD-BFF6P9Z3) finds this text in the transcript at the next stop and runs its gate for the turn, which may
+// ask for a review fork: the one fork this text allows. Tool calls and edits that fix what the self-review finds are allowed
+// (main agent, round 3). This mod lets the next stop of the turn through, but failClosed keeps the turn as a debt in memory
+// (unstoredDebt), so the next review of this mod also covers that work, the fixes included, unless the module is reloaded or
+// the conversation is left first. "Latest work": on two of the three paths that reach this block the earlier stops of the
+// turn were blocked by harness reviews or re-checks (the BLOCK rounds) and only what followed them is unreviewed. The prefix
+// up to "could not be deferred (" is the 0.7.14 text, which tests/fail-closed.test.ts pins.
+// VETO KEYS (TRDD-BFF6P9Z3): "[agentlenspro-review-mod] The review could not run (" and "has NO harness review" are
+// REVIEW_MOD_VETO_KEY_1 and REVIEW_MOD_VETO_KEY_2 of src/cli/reviewModLive.ts (isVeto). Its rule, on the Stop feedback rows
+// of the transcript: KEY_1 at the START OF A LINE of the row text (the text start, or right after "\n"), and KEY_2 anywhere
+// after it to the end of the text. So this text must keep KEY_1 as its very first characters: Claude Code puts
+// "Stop hook feedback:\n" in front of it, and the classic.Stop hook joins it after the other hooks block text with "\n\n",
+// so it starts a line either way. Rewording either key, or putting text in front of KEY_1 on its line, breaks the veto (the
+// mod test is stricter on purpose: KEY_1 must be the very first characters), and the gate then stands down for a turn this
+// mod did not review: change both sides together. tests/fail-closed.test.ts pins both keys and that position;
+// src/test/reviewModLive.test.ts checks this template against the reader keys.
+function selfReviewBlock(why, storeErr) {
+  return `[agentlenspro-review-mod] The review could not run (${why}) and could not be deferred (${storeErr}), so this turn's latest work has NO harness review. Review your own turn now, in your reply: (1) the strongest reason NOT to keep what this turn did, (2) the most likely way it is wrong, then fix each point (tool calls and edits are allowed) or state why you reject it. Do not spawn a review fork of your own, with one exception: if an agentlenspro review gate with the veto (TRDD-BFF6P9Z3) is installed, it runs for this turn, and if it asks for a review fork at a later stop of this turn, spawn it as the gate says. This mod lets the next stop of this turn through without a review of its own and keeps this turn as a debt in memory, so its next review, at a later stop, also covers this turn's work and your fixes, unless the mod is reloaded or the conversation is left (/clear, /resume, /branch) first.`
+}
+
 // One main-thread, non-janitor Stop: scan, measure (proposal only), review. Returns the mod's block text, or null to let
 // the stop through. Every user-only row (reports, BLOCK ones included, usage, failures) goes to `sink`; the returned
 // block text keeps the RAW report, because it reaches the model.
 async function reviewAtStop($, e, sink) {
   // A review that could not run must not let the stop through (owner: "unskippable"). It blocks and the next
   // stop retries, up to MAX_ROUNDS per turn; past that it is deferred (the engine's own 9-block cap
-  // would end the turn anyway, and an endless block would wedge the session).
+  // would end the turn anyway, and an endless block would wedge the session). A deferral that cannot be stored gets ONE
+  // self-review block per turn instead (selfReviewBlock), and the stop after it goes through.
   // Whether this turn has a proposal, once the scan ran (null before): a deferral hands it to the debt (TRDD-ASXUW08U).
   let proposalSeen = null
   const failClosed = async (why) => {
@@ -1000,14 +1082,49 @@ async function reviewAtStop($, e, sink) {
       note($, sink, "yellow", `REVIEW FAILED, stop blocked for a retry (round ${roundsThisTurn}/${MAX_ROUNDS}): ${why}`)
       return `[agentlenspro-review-mod] The review could not run (${why}); end your turn again and the harness retries it at the next stop. Do not spawn a review fork.`
     }
-    await defer($, `${why}; ${MAX_ROUNDS} retries this turn failed`, sink, proposalSeen)
-    return null
+    // Past the cap the review becomes a debt the next stop must clear. A debt that cannot be stored would drop the review
+    // (TRDD-RGF48XSW: up to 0.7.13 that throw escaped the hook, and a hook that throws is skipped, so the stop went through
+    // unreviewed). This catch is the only block source once the rounds reach the cap, and three paths reach it: the review
+    // never ran, or two BLOCK rounds and then the cap deferral threw, or the cap deferral of a waiting interrupted BLOCK threw;
+    // on the last two `why` is the store error. Up to this fix every later stop of the turn was blocked again until the
+    // engine's block cap let one through, and since the agentlenspro gate stands down for a turn that carries this mod's
+    // prompt.submit line, nobody reviewed it. Now the stop is blocked ONCE with a request that the model review its own turn
+    // (owner 2026-09-03: "it must NEVER BE STOPPED OR BYPASSED, no matter what"), the next stop of the turn goes through
+    // (selfReviewFor, the turn's prompt id), and the debt is kept in memory (unstoredDebt) for the next main review. Every
+    // stop still tries defer() first, so a store that recovered gets a real debt.
+    try {
+      await defer($, `${why}; ${MAX_ROUNDS} retries this turn failed`, sink, proposalSeen)
+      return null
+    } catch (err) {
+      const storeErr = errText(err)
+      keepDebt(`${why}; the deferral could not be stored (${storeErr}); that turn had no harness review, only a self-review request to the agent`, `${why}; the deferral could not be stored`)
+      // The turn is told apart by its prompt id (BaseHookInput.prompt_id: one id from a user prompt until the next), so a
+      // turn that never reached turn.complete cannot let the next turn's first such stop through. A Stop with no id falls
+      // back to NO_PROMPT_ID, which only the turn.complete reset clears. That the id stays the same across a block
+      // continuation is measured 3/3 on Claude Code 2.1.332 only (same prompt_id at the blocked Stop and the next one, no
+      // turn.complete between: the TRDD-BFF6P9Z3 stop-block probe, Fact 2), so
+      // a second bound does not rest on it: past SELF_REVIEW_MAX self-review blocks since the last turn.complete every such
+      // stop goes through, so a changing id on another version cannot loop to the engine's block cap.
+      // `e &&` first: this runs inside a catch, so a throw here would escape the hook, which is then skipped and the stop goes through unreviewed.
+      const turnKey = e && typeof e.prompt_id === "string" && e.prompt_id !== "" ? e.prompt_id : NO_PROMPT_ID
+      if (selfReviewFor === turnKey || selfReviewBlocks >= SELF_REVIEW_MAX) {
+        note($, sink, "yellow", `REVIEW FAILED and NOT DEFERRED, stop let through: this turn got a SELF-REVIEW only, no review by this mod (${why}; the deferral could not be stored: ${storeErr}); an agentlenspro with the veto (TRDD-BFF6P9Z3) runs its gate for this turn; the next main review covers its work if the mod is not reloaded and the conversation is not left first`)
+        return null
+      }
+      selfReviewFor = turnKey
+      selfReviewBlocks++
+      note($, sink, "yellow", `REVIEW FAILED and NOT DEFERRED, stop blocked again: ${why}; the deferral could not be stored: ${storeErr}. This turn gets a SELF-REVIEW only (by the same model, weaker than a harness review), no review by this mod; an agentlenspro with the veto (TRDD-BFF6P9Z3) runs its gate for this turn. This mod lets the next stop of this turn through.`)
+      return selfReviewBlock(why, storeErr)
+    }
   }
   const calls = []
-  // Read before any review call: the turn under review is the main agent's, Stop is the event, so its cache writes bill as the main conversation's (1h).
-  const reviewed = reviewedTurn("main", "main")
-  if (reviewed) reviewed.cache = await mainCacheState($, e.cwd, e.session_id, reviewed.startedAt)
+  let reviewed = null
   try {
+    // Read before any review call: the turn under review is the main agent's, Stop is the event, so its cache writes bill as
+    // the main conversation's (1h). Inside the try (TRDD-RGF48XSW): up to 0.7.13 these two ran before it, where a throw would
+    // escape failClosed (neither throws today: mainCacheState catches its own errors and reviewedTurn only reads a Map).
+    reviewed = reviewedTurn("main", "main")
+    if (reviewed) reviewed.cache = await mainCacheState($, e.cwd, e.session_id, reviewed.startedAt)
     await rememberSession($, e)
     const session = await read($, sessionAtom)
     if (!session) return await failClosed("no transcript path")
@@ -1022,7 +1139,9 @@ async function reviewAtStop($, e, sink) {
     if (proposalFromLast) scan.proposal = true
     proposalSeen = scan.proposal
     const pendingBlock = pending && pending.block ? pending.text : null
-    const debt = pending && pending.debt ? pending.debtWhy : null
+    // A debt kept in memory because the session state refused it (unstoredDebt, set by failClosed) is a debt too.
+    const memDebt = unstoredDebt
+    const debt = [pending && pending.debt ? pending.debtWhy : null, memDebt].filter(Boolean).join("; ") || null
     // Clears what this stop deals with: the record read at its start (its BLOCK goes into this review or into the block
     // string, its debt into this review). A report still waiting for the model that is not a BLOCK is kept for the next
     // prompt.submit (a PASS stored by an earlier Stop of this turn, or an interrupted turn's PASS); a record written after
@@ -1065,6 +1184,10 @@ async function reviewAtStop($, e, sink) {
     calls.push(...res.calls)
     if (!res.ok) return await failClosed(`the review fork failed (${res.why})`)
     reviewedMark = { work: workAt, proposal: scan.proposalIndex, msg: lastMessage }
+    // The debt kept in memory (the one read at this stop's start) was in this review's prompt. It is paid once the report
+    // reached the model: stored for the next prompt (PASS) or in the block string (BLOCK). A store that throws first keeps
+    // it for the retry, which a stored debt would not survive (clearPending has cleared it by then).
+    const paidMemDebt = () => { if (unstoredDebt === memDebt) unstoredDebt = null }
     await clearPending()
     const report = `${measure ? measure + "\n\n" : ""}[AGENTLENSPRO-REVIEW-REPORT] (run by the harness)\n${res.text}`
     // The user sees every report, PASS and BLOCK (before 0.5.0 a BLOCK report reached only the model); the sink copy and
@@ -1077,9 +1200,11 @@ async function reviewAtStop($, e, sink) {
       // model turn per changing turn). It goes, RAW (no colour, no usage), into the one store the next prompt.submit
       // delivers from; a BLOCK report is never stored, since the block string below already gives it to the model.
       await storeForModel($, report, false)
+      paidMemDebt()
       return null
     }
     roundsThisTurn++
+    paidMemDebt()
     $.ui.status(`review: BLOCK (round ${roundsThisTurn}/${MAX_ROUNDS})`)
     return `[agentlenspro-review-mod] The review of this turn found BLOCKERS; fix each finding or state why you reject it. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`
   } catch (err) {
@@ -1131,15 +1256,28 @@ function acquireSlot($, ms) {
     slotsInUse++
     return Promise.resolve(true)
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const w = { resolve, settled: false }
     slotQueue.push(w)
-    $.clock.after(ms, () => {
+    // A timer that cannot be set rejects the wait and takes the waiter out of the queue, so a released slot is never handed
+    // to a waiter nobody waits for (TRDD-RGF48XSW). The caller hands that turn to the parent (gateSubagentTurn).
+    const refused = (err) => {
       if (w.settled) return
       w.settled = true
       slotQueue.splice(slotQueue.indexOf(w), 1)
-      resolve(false)
-    })
+      reject(err)
+    }
+    try {
+      const timer = $.clock.after(ms, () => {
+        if (w.settled) return
+        w.settled = true
+        slotQueue.splice(slotQueue.indexOf(w), 1)
+        resolve(false)
+      })
+      if (timer && typeof timer.then === "function") timer.then(undefined, refused)
+    } catch (err) {
+      refused(err)
+    }
   })
 }
 function releaseSlot() {
@@ -1320,7 +1458,17 @@ async function gateSubagentTurn($, ctx, sink, st, tag) {
   }
   // Guard (d), slots: at most MAX_CONCURRENT_SUBAGENT_REVIEWS reviews in flight; the others wait in arrival order. A wait
   // past SLOT_WAIT_MS hands this turn to the parent instead (never a silent drop), and ends this turn's reviews.
-  if (!(await acquireSlot($, SLOT_WAIT_MS))) {
+  // A wait that cannot be set up (its timer refused) is handed to the parent the same way (TRDD-RGF48XSW): up to 0.7.13 that
+  // throw escaped the hook, which the engine then skipped, so the agent went on unreviewed and the parent was not told.
+  let slot
+  try { slot = await acquireSlot($, SLOT_WAIT_MS) } catch (err) {
+    // The same state as a wait that ran out: this turn's reviews end here, and the parent is told once, not at every stop.
+    st.rounds = MAX_ROUNDS
+    st.quiet = true
+    await skipSubagent($, sink, tag, `its wait for a review slot could not be set up (${errText(err)}), so its review is queued to you: review its handback yourself`)
+    return null
+  }
+  if (!slot) {
     st.rounds = MAX_ROUNDS
     st.quiet = true
     await skipSubagent($, sink, tag, `no review slot freed within ${SLOT_WAIT_MS / 60000} min (${MAX_CONCURRENT_SUBAGENT_REVIEWS} subagent reviews run at a time), so its review is queued to you: review its handback yourself`)
@@ -1334,12 +1482,14 @@ async function gateSubagentTurn($, ctx, sink, st, tag) {
 // read by the next MAIN Stop as an interrupted main turn's). The usage table goes to the display only.
 async function reviewSubagent($, ctx, turn, sink, st, tag) {
   const calls = []
-  // Read before any review call: the turn under review is the agent's own, SubagentStop is the event, so its cache writes bill as a subagent's (5m).
-  const reviewed = reviewedTurn(ctx.agentId, "subagent", tag.slice(0, tag.lastIndexOf(" "))) // no cache-state call: that is the main conversation's, and a subagent's writes are 5m
+  let reviewed = null
   const notReviewed = async (why) => { await skipSubagent($, sink, tag, why); return null }
   const { rows, lastMessage } = turn
   const atHandback = ctx.handback !== null
   try {
+    // Read before any review call: the turn under review is the agent's own, SubagentStop is the event, so its cache writes
+    // bill as a subagent's (5m). Inside the try (TRDD-RGF48XSW): a throw here goes to notReviewed, which tells the parent.
+    reviewed = reviewedTurn(ctx.agentId, "subagent", tag.slice(0, tag.lastIndexOf(" "))) // no cache-state call: that is the main conversation's, and a subagent's writes are 5m
     const at = displayPath(ctx.cwd, ctx.sessionId, ctx.agentId)
     if (!at) return await notReviewed(`no scan path (cwd ${JSON.stringify(ctx.cwd)}, session_id ${JSON.stringify(ctx.sessionId)})`)
     // $.fs has no remove: the copy is emptied once read, and show.py deletes it (this stop's) or sweeps it (after 120 s).
@@ -1400,6 +1550,8 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
 }
 
 export const register = (on, options) => {
+  // The FIRST statement (TRDD-RGF48XSW): false until the last one, so a register() that throws part way leaves no line.
+  engineRegistered = false
   // The user's plugin option (plugin.json userConfig show_reviewed_turn, default true): off leaves the "turn under review" rows out of the box.
   showReviewedTurn = options?.show_reviewed_turn !== false
   // One record per model request, in-process: the transcript file lags (Stop fires before the final reply is written) and repeats a message's usage on every
@@ -1426,6 +1578,9 @@ export const register = (on, options) => {
     // documentation, does not reset $.state.
     // Only the sources that leave the conversation (/clear, /resume, /branch) drop a held box, and one row says so (dropHeld).
     await dropHeld($, e && e.source)
+    // The debt kept in memory (unstoredDebt) goes with the conversation it belongs to, as the stored one does: by the mods
+    // documentation $.state is reset for /clear, /resume and /branch, and a module variable outlives them.
+    if (LEAVING_COMMAND.has(e && e.source)) unstoredDebt = null
     try { await rememberSession($, e) } catch (err) { $.ui.status(`review: session not remembered — ${errText(err)}`) }
     return next(e)
   })
@@ -1447,7 +1602,13 @@ export const register = (on, options) => {
   // it is delivered once, on the first prompt.submit only: typed, mod-submitted and hand-back prompts all fire this
   // event (probes M9/M11). A janitor prompt receives it too: the agent must see it, and a janitor turn's own Stop
   // stores nothing. The usage table is never stored or injected: it stays on the user's screen only.
+  // 0.7.14 (TRDD-RGF48XSW, increment 3b): EVERY prompt.submit adds context, LIVE_LINE when there is no report and no
+  // debt line, appended after the context of the mods above it as before (the agentlenspro reader looks for the prefix on
+  // any string of the attachment). Nothing at all is added until register() has registered every hook, the Stop and
+  // SubagentStop reviews included (engineRegistered), nor when the store cannot be read: the gate then reviews that turn
+  // too (a double review, the accepted failure). A report not delivered then stays in the store for a later prompt.
   on("prompt.submit", async ($, e, next) => {
+    if (!engineRegistered) return next(e)
     try {
       let pending = null
       let debtLine = null
@@ -1459,8 +1620,7 @@ export const register = (on, options) => {
         if (!pending && !debtLine) return prev
         return { ...prev, ...(pending ? { injected: true } : {}), ...(debtLine ? { debtTold: true } : {}) }
       })
-      if (!pending && !debtLine) return next(e)
-      const added = [...(debtLine ? [debtLine] : []), ...(pending ? [`${REVIEW_HEAD}\n\n${pending.text}`] : [])]
+      const added = !pending && !debtLine ? [LIVE_LINE] : [...(debtLine ? [debtLine] : []), ...(pending ? [`${REVIEW_HEAD}\n\n${pending.text}`] : [])]
       return next({ ...e, context: [...((e && e.context) || []), ...added] })
     } catch (err) {
       $.ui.status(`review: review not injected — ${errText(err)}`)
@@ -1472,7 +1632,7 @@ export const register = (on, options) => {
     // The Stop review's mark is captured before the reset: an interrupted turn whose work that review already covered
     // (a BLOCK continuation cut with nothing new) is not reviewed again, so the same work never yields two reports.
     const mark = reviewedMark
-    if (e && !e.agentId) { roundsThisTurn = 0; reviewedMark = { work: -1, proposal: -1, msg: null } }
+    if (e && !e.agentId) { roundsThisTurn = 0; selfReviewFor = null; selfReviewBlocks = 0; reviewedMark = { work: -1, proposal: -1, msg: null } }
     // The prompt is captured now: a new prompt may overwrite turnPrompt before the timer fires.
     // The aborted turn's usage is snapshotted now too (an interrupted turn fires no Stop), before the bucket is dropped. The aborted request may have
     // reported no usage, so it is then a lower bound. The usage of a finished turn or agent is dropped here; Stop and SubagentStop have already read it.
@@ -1604,4 +1764,7 @@ export const register = (on, options) => {
     st.denied = true
     return { deny: denial }
   })
+
+  // The LAST statement (TRDD-RGF48XSW): every hook above is registered, so prompt.submit may now tell the gate a review runs.
+  engineRegistered = true
 }

@@ -44,7 +44,7 @@ import { dataDirFrom } from '../dataDir'
 import { packageVersion } from '../packageVersion'
 import {
   CLI_BIN, GATE_CMD, GATE_EVENTS, GATE_MATCHER, HOOK_CMD, HOOK_EVENTS, HookMatcher,
-  INSTALLED_EVENTS, REVIEW_CMD, REVIEW_EVENTS, SUPERVISOR_CMD, SUPERVISOR_EVENTS, isStaleGeneration, reviewModInstalled,
+  INSTALLED_EVENTS, REVIEW_CMD, REVIEW_EVENTS, SUPERVISOR_CMD, SUPERVISOR_EVENTS, isStaleGeneration,
   hooksVerdict, parseOurCommand, stampedCommand, statuslineDrift, installStatusline,
   installHooks, installSkill, isOurHookCommand, rebuildEventMatchers, resolveOnPath,
   HOOK_TIMEOUT_SEC, sha256File, SKILL_NAMES, findPackageRoot, skillFiles, skillTreeHash, installAgents, AGENT_NAMES, agentSurfaceState, skillSurfaceState,
@@ -387,13 +387,6 @@ export function hooksConverged(s: Settings): boolean {
   return true
 }
 
-/** The count message of the review-gate and supervisor checks; the `want === 1` text is the long-standing one. */
-function entryCountMessage(ev: string, cmd: string, want: number, found: number): string {
-  return want === 1
-    ? `${ev}: expected exactly one '${cmd}' entry, found ${found}`
-    : `${ev}: expected no '${cmd}' entry while the review mod is installed, found ${found}`
-}
-
 /** Independent post-install assertion: exactly one v2 entry per event, zero stale entries. */
 /** Independent post-install assertion: exactly one v2 entry per event, zero stale entries, every
  *  agentlenspro entry at HOOK_TIMEOUT_SEC (a command match alone would pass a leftover 30s registration). */
@@ -422,14 +415,12 @@ export function verifyHooksState(s: Settings, running: string): string | null {
     const bad = stampProblem(ev, GATE_CMD, gates)
     if (bad) return bad
   }
-  // WHY: rebuildEventMatchers (hookInstall.ts) registers the review gate and the review supervisor ONLY when the
-  // review mod is NOT installed (the mod runs the review itself; both hooks would give the model contradictory
-  // orders). The verifier must expect the same, or a converge with the mod present reports "expected exactly one
-  // 'agentlenspro review-gate' entry, found 0" on every run.
-  const wantReviewEntries = reviewModInstalled() ? 0 : 1
+  // WHY exactly one: the review gate and the review supervisor are registered whether or not the review mod is installed. They stand down by
+  // themselves at RUN time, only when the transcript of the turn they judge holds the review mod prompt.submit attachment (reviewModLive.ts, TRDD-RGF48XSW):
+  // settings hooks reload live while the mod loads at session start, so an install-time test of the mod would drop the review from every running session without it.
   for (const ev of REVIEW_EVENTS) {
     const reviews = entriesOf(ev, REVIEW_CMD)
-    if (reviews.length !== wantReviewEntries) return entryCountMessage(ev, REVIEW_CMD, wantReviewEntries, reviews.length)
+    if (reviews.length !== 1) return `${ev}: expected exactly one '${REVIEW_CMD}' entry, found ${reviews.length}`
     const bad = stampProblem(ev, REVIEW_CMD, reviews)
     if (bad) return bad
   }
@@ -438,7 +429,7 @@ export function verifyHooksState(s: Settings, running: string): string | null {
   // gate that has stopped firing; an unverified supervisor is a watchdog nobody watches.
   for (const ev of SUPERVISOR_EVENTS) {
     const sups = entriesOf(ev, SUPERVISOR_CMD)
-    if (sups.length !== wantReviewEntries) return entryCountMessage(ev, SUPERVISOR_CMD, wantReviewEntries, sups.length)
+    if (sups.length !== 1) return `${ev}: expected exactly one '${SUPERVISOR_CMD}' entry, found ${sups.length}`
     const bad = stampProblem(ev, SUPERVISOR_CMD, sups)
     if (bad) return bad
   }
@@ -458,9 +449,8 @@ export function verifyHooksState(s: Settings, running: string): string | null {
 }
 
 /** The command string of `base` as registered in settings.json, so a verify runs what the hook runner will run (under keep-newer that is the
- *  newer CLI's stamp, not the running version's). When settings.json holds no entry of that base (the review gate and supervisor are not
- *  registered while the review mod is installed, a missing or unparseable file) the command is stamped with the running version: the verify
- *  still proves the binary answers that command. */
+ *  newer CLI's stamp, not the running version's). When settings.json holds no entry of that base (a missing or unparseable file) the command is
+ *  stamped with the running version: the verify still proves the binary answers that command. */
 function registeredCommand(state: Settings | 'absent' | 'unparseable', base: string, running: string): string {
   if (state !== 'absent' && state !== 'unparseable') {
     for (const matchers of Object.values(settingsHooks(state))) {
@@ -1043,10 +1033,10 @@ const stepData: StepDef = {
 }
 
 // TRDD-RGF48XSW: the review mod ships inside the installed package and is loaded through env.CLAUDE_CODE_PLUGIN_DIRS in the user settings.json (never an
-// npm postinstall script, never a marketplace). This step runs BEFORE stepHooks: reviewModInstalled() decides whether the hooks step registers the
-// review gate and supervisor, so writing the entry after the hooks step would register them and strip them again on the next run (2 runs to converge,
-// and the review running twice in between). It never reads the kill switch: the owner ordered that the disabled state never disables the adversarial
-// review, so this repair runs under any switch exactly like the hooks. A marketplace copy of the mod is reported, never removed: the command is the owner's to run.
+// npm postinstall script, never a marketplace). It never reads the kill switch: the owner ordered that the disabled state never disables the adversarial
+// review (RBBEX59R), so this repair runs under any switch exactly like the hooks. The hooks do not depend on this step: the review gate and supervisor are always
+// registered and stand down at run time, when the transcript of the turn they judge holds the mod prompt.submit attachment (reviewModLive.ts). A marketplace
+// copy of the mod is reported, never removed: the command is the owner's to run.
 const stepReviewMod: StepDef = {
   name: 'review-mod',
   async run(ctx) {

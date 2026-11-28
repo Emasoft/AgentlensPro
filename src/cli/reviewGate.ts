@@ -26,6 +26,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { readStdin } from './hookHandlers'
+import { reviewModLive } from './reviewModLive'
 import { DELEGATE_DENY_REASON } from './delegateGate'
 import {
   commandWriteReason, isNeverGatedTarget, textArms, PROPOSAL_MARKER, commandWriteReasons, recordWrite,
@@ -1251,6 +1252,10 @@ export async function runReviewGate(argv: string[]): Promise<number> {
     return 0
   }
   const evt = input?.hook_event_name ?? input?.hookEventName
+  // The review mod ran in the turn this hook judges (its prompt.submit output is recorded in the transcript, a hook_additional_context attachment): stand
+  // down, exit 0, nothing on stdout, no gate state written (TRDD-RGF48XSW; reviewModLive.ts says why this is decided at run time and from the transcript).
+  // Hook mode only: the --json-verdict paths above are the mod own scanner calls and never reach here.
+  if (reviewModLive(input, readTranscriptTail)) return 0
   let out: string | null = null
   if (evt === 'SubagentStop') {
     out = await runSubagentGate(input)

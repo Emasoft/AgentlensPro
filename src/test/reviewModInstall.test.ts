@@ -1,6 +1,6 @@
 // TRDD-RGF48XSW: the review mod ships inside the installed npm package and is loaded through env.CLAUDE_CODE_PLUGIN_DIRS of the user settings.json.
 // Everything here is REAL files in a temp HOME (real safeConfigEdit transactions, real skill and hook installers); the real home and the real
-// ~/.claude are never touched: every reviewModInstalled() call passes the fixture home or runs with HOME pointed at it.
+// ~/.claude are never touched: every run points HOME at the fixture or passes the fixture paths.
 import * as assert from "assert"
 import * as fs from "fs"
 import * as os from "os"
@@ -8,7 +8,7 @@ import * as path from "path"
 import { Ctx, REPAIR_STEPS, resolveCtx, runSetup } from "../cli/setup"
 import { Step, detectDrift, ensureInstalled } from "../cli/autoSetup"
 import {
-  PLUGIN_DIRS_KEY, REVIEW_CMD, REVIEW_MOD_DIR, desiredPluginDirs, installAgents, installHooks, installReviewModDir, installSkills, reviewModDirDrift, reviewModInstalled,
+  PLUGIN_DIRS_KEY, REVIEW_CMD, REVIEW_MOD_DIR, SUPERVISOR_CMD, desiredPluginDirs, installAgents, installHooks, installReviewModDir, installSkills, reviewModDirDrift,
 } from "../cli/hookInstall"
 import { agentlensDisabled, armKillSwitch } from "../cli/killSwitch"
 import { ensureTelemetryConfig } from "../telemetryConfig"
@@ -57,7 +57,7 @@ const writeSettings = (f: Fx, obj: unknown): void => {
 const entry = (f: Fx): string | undefined => readSettings(f).env?.[PLUGIN_DIRS_KEY]
 const runStep = async (f: Fx): Promise<{ result: { verify: string; action: string; detail?: string; found: string }; acted: boolean }> => REPAIR_STEPS["review-mod"].run(f.ctx)
 
-/** Run `body` with HOME pointed at the fixture (os.homedir() is what reviewModInstalled() defaults to) and the kill-switch dir pointed at it too. */
+/** Run `body` with HOME pointed at the fixture and the kill-switch dir pointed at it too. */
 async function withEnv(f: Fx, body: () => Promise<void>): Promise<void> {
   const saved = { HOME: process.env.HOME, DIR: process.env.AGENTLENS_DATA_DIR, DIS: process.env.AGENTLENS_DISABLED }
   process.env.HOME = f.home
@@ -203,7 +203,7 @@ suite("review mod in the package — drift detection (missing, stale, broken)", 
     } finally { f.cleanup() }
   })
 
-  test("setup runs the review mod step before the hooks step (the hooks step reads reviewModInstalled)", async () => {
+  test("setup runs the review mod step before the hooks step, and a dry-run writes nothing", async () => {
     const f = makeFx()
     try {
       const o = await runSetup({
@@ -219,49 +219,49 @@ suite("review mod in the package — drift detection (missing, stale, broken)", 
   })
 })
 
-suite("review mod in the package — reviewModInstalled and the hooks that depend on it", () => {
-  test("reviewModInstalled is false before the install, true after it, and false again for an entry whose directory has no plugin.json", async () => {
-    const f = makeFx()
-    try {
-      assert.strictEqual(reviewModInstalled(f.home), false)
-      await runStep(f)
-      assert.strictEqual(reviewModInstalled(f.home), true)
-      writeSettings(f, { env: { [PLUGIN_DIRS_KEY]: `/gone/${REVIEW_MOD_DIR}` } })
-      assert.strictEqual(reviewModInstalled(f.home), false)
-    } finally { f.cleanup() }
-  })
-
-  test("a marketplace copy in installed_plugins.json still counts, and the step reports the double load with the exact remove command", async () => {
+suite("review mod in the package — the hooks do not depend on the mod", () => {
+  test("a marketplace copy in installed_plugins.json: the step reports the double load with the exact remove command and never edits the registry", async () => {
     const f = makeFx()
     try {
       const reg = path.join(f.home, ".claude", "plugins", "installed_plugins.json")
       fs.mkdirSync(path.dirname(reg), { recursive: true })
       fs.writeFileSync(reg, JSON.stringify({ plugins: { [`${REVIEW_MOD_DIR}@some-market`]: [] } }))
-      assert.strictEqual(reviewModInstalled(f.home), true)
+      const before = fs.readFileSync(reg)
       const r = await runStep(f)
       assert.strictEqual(r.result.verify, "PASS")
       assert.ok(r.result.detail?.includes(`claude plugin uninstall ${REVIEW_MOD_DIR}@some-market`), r.result.detail)
       assert.ok(/load twice/.test(r.result.detail ?? ""))
-      assert.ok(fs.existsSync(reg), "the marketplace registry is only reported on, never edited")
+      assert.ok(fs.readFileSync(reg).equals(before), "the marketplace registry is only reported on, never edited")
     } finally { f.cleanup() }
   })
 
-  test("one launch converges: the review gate hook entries the mod replaces are stripped in the SAME launch that writes the entry", async () => {
+  test("the hooks register the review gate and the supervisor with the mod entry present: a launch that writes the entry keeps them (no session loses its review)", async () => {
     const f = makeFx()
     try {
-      await withEnv(f, async () => {
-        await installBaseline(f)
-        assert.ok(reviewEntries(readSettings(f)) > 0, "the baseline registers the review gate while no mod is installed")
-        assert.strictEqual(reviewModInstalled(), false)
-        const lines: string[] = []
-        assert.strictEqual(await ensureInstalled("launch", "budget", { ctx: f.ctx, stderr: l => { lines.push(l) } }), null)
-        assert.ok(lines.some(l => l.includes("restored review mod")), lines.join("|"))
-        assert.ok(lines.some(l => l.includes("restored hooks")), lines.join("|"))
-        assert.strictEqual(reviewModInstalled(), true)
-        assert.strictEqual(entry(f), MOD)
-        assert.strictEqual(reviewEntries(readSettings(f)), 0, "a command-hook review beside the mod would run the review twice")
-        assert.deepStrictEqual(detectDrift(f.ctx).drifts, [], "a second launch has nothing left to repair")
-      })
+      await installBaseline(f)
+      const registered = reviewEntries(readSettings(f))
+      assert.ok(registered > 0, "the baseline registers the review gate")
+      const lines: string[] = []
+      assert.strictEqual(await ensureInstalled("launch", "budget", { ctx: f.ctx, stderr: l => { lines.push(l) } }), null)
+      assert.ok(lines.some(l => l.includes("restored review mod")), lines.join("|"))
+      assert.ok(!lines.some(l => l.includes("restored hooks")), "writing the entry makes no hook drift: " + lines.join("|"))
+      assert.strictEqual(entry(f), MOD)
+      assert.strictEqual(reviewEntries(readSettings(f)), registered, "the review gate and supervisor entries are untouched by the mod entry")
+      assert.deepStrictEqual(detectDrift(f.ctx).drifts, [], "a second launch has nothing left to repair")
+    } finally { f.cleanup() }
+  })
+
+  test("installHooks registers the review gate and the supervisor on every review event when the mod entry already stands", async () => {
+    const f = makeFx()
+    try {
+      await installReviewModDir({ settingsPath: f.settingsPath, repoRoot: REPO_ROOT })
+      await installHooks(false, { settingsPath: f.settingsPath, pathEnv: f.pathEnv, log: quiet })
+      const s = readSettings(f)
+      assert.strictEqual(entry(f), MOD)
+      for (const ev of ["Stop", "SubagentStop", "UserPromptSubmit"]) {
+        const cmds = (s.hooks?.[ev] ?? []).flatMap(m => m.hooks ?? []).map(h => h.command ?? "")
+        assert.ok(cmds.some(c => c.startsWith(REVIEW_CMD) || c.startsWith(SUPERVISOR_CMD)), `${ev}: ${cmds.join(" | ")}`)
+      }
     } finally { f.cleanup() }
   })
 })

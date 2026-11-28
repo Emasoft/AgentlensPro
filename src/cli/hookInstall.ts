@@ -230,20 +230,6 @@ export function reviewModMarketplaceKeys(home: string): string[] {
   }
 }
 
-/** True when the agentlenspro-review-mod plugin is installed (TRDD-KZCSO0R2). That mod runs the adversarial
- *  review and the measurement ITSELF at every Stop; the review-gate and review-supervisor hooks tell the MODEL
- *  to spawn review forks, so registering both would give the model contradictory orders and double the cost.
- *  Installed means: an entry of env.CLAUDE_CODE_PLUGIN_DIRS in the user settings.json ending in agentlenspro-review-mod whose
- *  .claude-plugin/plugin.json exists (the package install, TRDD-RGF48XSW), or a marketplace copy in Claude Codes own installed-plugins
- *  registry. An unreadable file counts as not installed. */
-export function reviewModInstalled(home: string = os.homedir()): boolean {
-  try {
-    const settings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')) as Record<string, unknown>
-    if (pluginDirList(envOf(settings)[PLUGIN_DIRS_KEY]).some((e) => isReviewModEntry(e) && hasPluginManifest(e))) return true
-  } catch { /* no readable settings: fall through to the registry */ }
-  return reviewModMarketplaceKeys(home).length > 0
-}
-
 // WHY a version stamp on every hook registration (owner order: a version number in every installed extension, and an out-of-date one is
 // overwritten at the first run after an update; TRDD-YL3EWT6N item 5B): without one, an older CLI cannot recognise a newer CLI's registration
 // and overwrites it whenever the two versions register different shapes. ONE writer (stampedCommand) and ONE parser (parseOurCommand).
@@ -399,11 +385,11 @@ export function rebuildEventMatchers(
     out.rebuilt.push(gateMatcher(stampedCommand(GATE_CMD, version)))
     out.installed = true
   }
-  if (!uninstall && REVIEW_EVENTS.includes(ev) && !reviewModInstalled()) {
+  if (!uninstall && REVIEW_EVENTS.includes(ev)) {
     out.rebuilt.push(reviewGateMatcher(stampedCommand(REVIEW_CMD, version)))
     out.installed = true
   }
-  if (!uninstall && SUPERVISOR_EVENTS.includes(ev) && !reviewModInstalled()) {
+  if (!uninstall && SUPERVISOR_EVENTS.includes(ev)) {
     out.rebuilt.push(reviewSupervisorMatcher(stampedCommand(SUPERVISOR_CMD, version)))
     out.installed = true
   }
@@ -501,10 +487,10 @@ export function buildEventOps(
   if (!uninstall && GATE_EVENTS.includes(ev)) {
     ops.push({ op: 'append_unique', path: ['hooks', ev], value: gateMatcher(gateCmd), unique_by_substring: gateCmd })
   }
-  if (!uninstall && REVIEW_EVENTS.includes(ev) && !reviewModInstalled()) {
+  if (!uninstall && REVIEW_EVENTS.includes(ev)) {
     ops.push({ op: 'append_unique', path: ['hooks', ev], value: reviewGateMatcher(reviewCmd), unique_by_substring: reviewCmd })
   }
-  if (!uninstall && SUPERVISOR_EVENTS.includes(ev) && !reviewModInstalled()) {
+  if (!uninstall && SUPERVISOR_EVENTS.includes(ev)) {
     ops.push({ op: 'append_unique', path: ['hooks', ev], value: reviewSupervisorMatcher(supervisorCmd), unique_by_substring: supervisorCmd })
   }
   // delegate-gate registration removed until TRDD-SA99VCPZ closes (six accepted review

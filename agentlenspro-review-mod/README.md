@@ -23,7 +23,9 @@ At every main-thread **Stop**:
 4. **VERDICT: BLOCK** → the stop is blocked with the report; the model must address each finding in the same
    turn. **VERDICT: PASS** → the stop goes through, and the report is injected into the model's context with
    the next prompt (typed, sent by a mod, or a hand-back; janitor prompts included), raw and once, with a head
-   asking the model to apply each finding or say why it rejects it.
+   asking the model to apply each finding or say why it rejects it. Since 0.7.14 every prompt carries the mod's
+   context, appended after any other mod's: that report or a deferral line when one is waiting, otherwise the one line
+   `[agentlenspro-review-mod] active`.
 5. The user sees every report too (PASS and BLOCK), plus the token usage and cost of the review calls and any
    review failure. The **usage table is shown to the user only** and never reaches the model. The report is plain
    text; the token usage is one closed box in the token-reporter plugin's frame and colours, printed last. The mod
@@ -141,8 +143,11 @@ and (d) alone bounds it to 2 reviews.
 - The `agentlenspro` CLI on PATH, with `work` and `proposal` in `review-gate --json-verdict`
   (AgentlensPro TRDD-KZCSO0R2). An older CLI is refused on the status line rather than reviewing less.
 - `python3` on PATH for the Stop command hook `hooks/show.py` (standard library only).
-- When this mod is installed, remove the settings hooks `agentlenspro review-gate` (Stop, SubagentStop) and
-  `agentlenspro review-supervisor`: they ask the model to spawn review forks, which this mod replaces.
+- The settings hooks `agentlenspro review-gate` (Stop, SubagentStop) and `agentlenspro review-supervisor` (UserPromptSubmit,
+  Stop) stay registered. An agentlenspro with the matching reader (TRDD-RGF48XSW) stands them down for a turn whose main
+  transcript shows the prompt context of this mod after the prompt of the turn, and runs them otherwise. A turn this mod
+  leaves unreviewed while they stand down is reviewed by neither (see the known hole under 0.7.14). With an older
+  agentlenspro, remove them by hand: they ask the model to spawn review forks, which this mod replaces.
 
 ## Install
 
@@ -151,8 +156,62 @@ setup is to write.
 
 ## Changes
 
-### Unreleased (after 0.7.13)
+### 0.7.14
 
+- **Every prompt now carries the mod's context** (TRDD-RGF48XSW, increment 3b). When no report and no deferral line is
+  waiting, `prompt.submit` adds the one line `[agentlenspro-review-mod] active` (32 characters). It says only that the mod
+  is loaded, never that a turn was reviewed or passed. The mod's entries are appended after any other mod's context, as
+  before. The `agentlenspro review-gate` and `review-supervisor` settings hooks of an agentlenspro with the matching reader
+  stand down for a turn only when the main transcript shows that context after the turn's prompt (see Requirements).
+  - The line comes from the hooks module only, never from the command hook `hooks/show.py`. A command hook still runs when
+    the module failed to register, and a line written then would stand the gate down in a session whose review never runs.
+  - Nothing is added until `register()` has run to its last statement, past the Stop and SubagentStop reviews (a module
+    flag), nor when the report store cannot be read: the gate then reviews that turn too.
+  - The Stop path fails closed in more places (one known hole, below). A deferral that cannot be stored blocks the stop again; up to 0.7.13 that
+    throw escaped the hook, which the engine skipped, so the stop went through unreviewed. A subagent whose wait for a
+    review slot cannot be set up is handed to the parent, like one that waited too long. The usage reads of the main and
+    the subagent review moved inside their `try`.
+  - Not run live: a prompt typed while a turn runs (its `prompt.submit` fires at queue time, by the measurement in the
+    contract) and a session with another `prompt.submit` mod loaded.
+  - Not tested: the slot-wait guard (no test makes `$.clock.after` throw or reject: the rig never fills the review slots,
+    and its mock clock owns that event), and the two usage reads moved into their `try` (neither can throw today).
+  - Known hole, narrowed, owner-visible: when a review cannot run three times in one turn, or a turn that used its two
+    blocking rounds cannot defer, AND the deferral cannot be stored, the stop is blocked ONCE more with a self-review
+    request. The block text says that the turn's latest work has no harness review and could not be deferred. It asks the
+    model to review its own turn in its reply: the strongest reason not to keep what it did, the most likely way it is
+    wrong, then a fix or a stated rejection of each point. Tool calls and edits that fix a point are allowed; a review fork
+    of its own is not, with one exception: if an agentlenspro gate with the veto asks for a review fork at a later stop of
+    that turn, the model spawns it as the gate says. This mod lets the next stop of that turn through; up to this change
+    every later stop was blocked again until the engine's own block cap (not measured here) let one through.
+    - "That turn" is told apart by the Stop's `prompt_id`, so a turn that never reached `turn.complete` cannot let the
+      next turn's first such stop through. By the type documentation the id is one per user prompt; that it stays the same
+      across a block continuation is measured 3/3 on Claude Code 2.1.332 only (a probe, TRDD-BFF6P9Z3). A Stop with no
+      `prompt_id` falls back to the `turn.complete` reset. A second bound does not rest on the id: after two self-review
+      blocks since the last `turn.complete`, every such stop goes through, so an id that changed on every stop could not
+      loop to the engine's block cap.
+    - A self-review by the same model is weaker than a harness review, and nothing checks that it was done. An agentlenspro
+      with the veto (TRDD-BFF6P9Z3) is built to run its gate for that turn: it looks for the block text in the transcript
+      at the next stop and then does not stand down (row shapes measured with a stand-in text in a probe, n=3, Claude Code
+      2.1.332; neither the real self-review path nor the reader on the real text has run live). Without the veto the gate
+      stands down for it too, and the self-review alone remains. The veto looks for the first key
+      (`[agentlenspro-review-mod] The review could not run (`) at the start of a line of the Stop feedback row and the
+      second (`has NO harness review`) after it to the end of the row text, so the block text keeps the first key as its
+      very first characters; rewording either key, or text put in front of the first on its line, breaks the veto (the mod
+      test is stricter on purpose: it wants the first key as the very first characters). The mod tests
+      pin copies of the keys and that position; a test in `src/test/reviewModLive.test.ts` checks the `selfReviewBlock`
+      template of `hooks/register.js` against the reader keys, and one that runs the real text through the reader is to
+      run there too.
+    - Yellow rows say that the deferral could not be stored, that the turn got a self-review only and no review by this mod,
+      and that an agentlenspro with the veto (TRDD-BFF6P9Z3) runs its gate for the turn. `defer()` now prints
+      its `REVIEW DEFERRED to the next stop (not dropped)` row and bumps its count only after the debt is stored, so this
+      path no longer shows that false row first.
+    - The debt is kept in the module's memory, so the next main review also reviews that work, the self-review's fixes
+      included. A reload of the mod loses it, and /clear, /resume and /branch drop it.
+    - The interrupted-turn review (a timer) does the same when its deferral cannot be stored: one yellow row and the debt
+      kept in memory. Up to this change that throw left the timer with no row and no debt.
+    - A proposal on this path gets no measurement and no deferred line.
+    - Not run live. Tested in `tests/fail-closed.test.ts` with a refused session-state write; the same file pins the two veto
+      keys and that the first one opens the block text.
 - **A report over the hook output limit is no longer lost from the screen** (TRDD-14468RRX, owner 2026-11-28: "make
   sure the report is always read in full by the agent"). `hooks/show.py` saves the whole display, colour off, under
   `.claude/tmp/agentlenspro-review-mod/reports/` before it cuts anything, and the line that marks the cut names that file
@@ -174,8 +233,10 @@ setup is to write.
   - A cut answer whose verdict line says PASS is still treated as a PASS: only the line is added.
   - The main review, a `$.model.fork`, is not checked: its cap is not known to the mod.
 - **The README no longer gives a marketplace install line** (see Install).
-- Tests: `tests/full-report.test.ts` (new, 5), `tests/cut-answer.test.ts` (new, 5), `tests/test_show.py` (7 new, 4
-  updated; run it under `/usr/bin/python3` 3.9 too, since `hooks.json` runs a bare `python3`).
+- Tests: `tests/full-report.test.ts` (new, 5), `tests/cut-answer.test.ts` (new, 5), `tests/live-line.test.ts` (new, 4),
+  `tests/register-order.test.ts` (new, 1), `tests/fail-closed.test.ts` (new, 13), `tests/test_show.py` (7 new, 4 updated;
+  run it under `/usr/bin/python3` 3.9 too, since `hooks.json` runs a bare `python3`), and one assertion of
+  `tests/deferred-review.test.ts` (a prompt after the deferral line now gets the line).
 
 ### 0.7.13
 

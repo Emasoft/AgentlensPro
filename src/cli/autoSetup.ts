@@ -134,9 +134,8 @@ export function detectDrift(ctx: Ctx): Detection {
       if (!otel.converged) drifts.push({ piece: "telemetry env", step: "otel-env", reason: otel.found })
     }
     // TRDD-RGF48XSW: the review mod entry of the installed package in env.CLAUDE_CODE_PLUGIN_DIRS (missing, another path such as an old clone, or a
-    // directory with no .claude-plugin/plugin.json). BEFORE the hooks drift on purpose: repairs run in this order, and the hooks step reads
-    // reviewModInstalled() live, so it strips the review gate entries the mod replaces in the same launch. No kill-switch test here: the disabled
-    // state never disables the adversarial review (owner order). A package that ships no mod is no drift here; setup reports it.
+    // directory with no .claude-plugin/plugin.json). No kill-switch test here: the disabled state never disables the adversarial review (owner order).
+    // A package that ships no mod is no drift here; setup reports it.
     const modDrift = reviewModDirDrift(settings === "absent" ? {} : settings, ctx.repoRoot)
     if (modDrift !== null) drifts.push({ piece: "review mod", step: "review-mod", reason: modDrift })
     // Item 5B: hook registrations stamped newer than this CLI are kept, not drift (the repair would never touch them, so counting them would re-run it on
@@ -225,6 +224,14 @@ async function defaultRepair(step: Step, ctx: Ctx): Promise<RepairOutcome> {
   return { ok: result.verify === "PASS", detail: result.detail ?? result.found }
 }
 
+/** The one stderr line of a repaired drift (the ensureInstalled loop). The detail follows the
+ *  piece for otel-env and for review-mod: the latter carries the marketplace double-load warning (setup.ts stepReviewMod), which must reach the user at
+ *  the one moment the entry is written. */
+function restoredLine(d: Drift, r: RepairOutcome): string {
+  return r.ok
+    ? `agentlenspro: restored ${d.piece} (${d.reason})${d.step === "otel-env" || d.step === "review-mod" ? ` — ${r.detail}` : ""}`
+    : `agentlenspro: could not restore ${d.piece} (${r.detail}) — run \`agentlenspro setup\``
+}
 /** The first failing step of a setup run as "<step>: <detail>" (the detail falls back to what was found); undefined when no step failed. */
 export function firstFailedStep(steps: StepResult[]): string | undefined {
   const row = steps.find(s => s.verify === "FAIL")
@@ -441,11 +448,7 @@ export async function ensureInstalled(trigger: Trigger, verb: string, deps: Auto
               + "  To opt out of that capture, disable agentlenspro: run `agentlenspro disable`.")
           }
         }
-        // review-mod: the detail carries the marketplace double-load warning (setup.ts stepReviewMod), which must reach the user at the one moment the entry is written.
-        say(r.ok ? `agentlenspro: restored ${d.piece} (${d.reason})${d.step === "otel-env" || d.step === "review-mod" ? ` — ${r.detail}` : ""}` : `agentlenspro: could not restore ${d.piece} (${r.detail}) — run \`agentlenspro setup\``)
-        // Writing the entry flips reviewModInstalled(), which decides the review gate entries of the hooks step; detectDrift judged hooks BEFORE this write,
-        // so re-judge them now and queue the hooks repair in this same launch (drifts is iterated live): one launch converges, the review never runs twice.
-        if (r.ok && d.step === "review-mod" && !drifts.some(x => x.step === "hooks")) drifts.push(...detectDrift(ctx).drifts.filter(x => x.step === "hooks"))
+        say(restoredLine(d, r))
         // A forced telemetry overwrite that cannot complete (managed file needs an administrator): stop.
         if (!r.ok && d.step === "otel-env" && conflicts.length > 0) return EXIT.CONFIG
       }

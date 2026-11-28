@@ -20,9 +20,10 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { readCurrentTurn, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, agentCannotSpawn } from './reviewGate'
+import { readCurrentTurn, readTranscriptTail, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, agentCannotSpawn } from './reviewGate'
 import type { AssistantContentBlock } from './reviewGate'
 import { textArms, recordWrite } from './reviewGateTriggers'
+import { reviewModLive } from './reviewModLive'
 
 export interface SupervisorScan {
   /** Consequential actions (edits, write-shaped commands, marked proposals) seen in this turn. */
@@ -218,6 +219,8 @@ async function readStdin(stream: NodeJS.ReadStream): Promise<Buffer> {
 export async function runReviewSupervisor(): Promise<number> {
   let input: SupervisorInput = {}
   try { input = JSON.parse((await readStdin(process.stdin)).toString('utf8')) as SupervisorInput } catch { /* keep defaults */ }
+  // The review mod ran in the turn this hook judges (transcript attachment, TRDD-RGF48XSW): nothing to supervise, and nothing to say on stdout. See reviewModLive.ts.
+  if (reviewModLive(input, readTranscriptTail)) return 0
   const transcript = typeof input?.transcript_path === 'string' ? input.transcript_path : ''
   const event = String(input?.hook_event_name ?? input?.hookEventName ?? '')
   const transcriptExists = transcript !== '' && fs.existsSync(transcript)
