@@ -487,7 +487,8 @@ async function dropHeld($, source) {
 // both receive (the mod's classic.Stop `e` is the JSON the command hook reads on stdin): <cwd>/DISPLAY_DIR/<session_id>.txt.
 // Owner decision 0.5.1: no HOME, no USERPROFILE, no CLAUDE_PLUGIN_DATA (this process cannot read it). The folder is a
 // temp folder: the mod writes a `*` .gitignore in it so nothing shows in git status, and show.py deletes every file there
-// older than 120 s (STALE_SECONDS). The file is written on EVERY main-thread Stop, empty when there is nothing to show, so a file an
+// older than 120 s (STALE_SECONDS); it never enters its reports/ subfolder, where it keeps the whole copy of a display over the
+// hook output cap (TRDD-14468RRX). The file is written on EVERY main-thread Stop, empty when there is nothing to show, so a file an
 // earlier Stop left behind is overwritten before show.py reads it (show.py also drops a file older than 120 s).
 const DISPLAY_DIR = ".claude/tmp/agentlenspro-review-mod"
 const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/
@@ -743,8 +744,15 @@ async function runMeasure($, session, lastMessage, subject = null) {
   calls.push(...planned.calls)
   const plan = planned.r
   if (!plan.isAnswered) return { text: `MEASURE could not plan: ${plan.reason}`, calls }
-  const items = (extractJsonArray(plan.text) || []).slice(0, MAX_ASSUMPTIONS)
-  if (items.length === 0) return { text: `MEASURE planned no runnable assumption. Raw plan:\n${plan.text.slice(0, 2000)}`, calls }
+  const listed = extractJsonArray(plan.text) || []
+  const items = listed.slice(0, MAX_ASSUMPTIONS)
+  // TRDD-14468RRX (owner: "make sure the report is always read in full"): up to 0.7.13 the assumptions past MAX_ASSUMPTIONS
+  // were dropped with no word. They are still not run, and the report says how many; the line is added by the mod on both
+  // arms below, because the judge is told to write "exactly these lines" and would drop a note put among the rows.
+  const skipped = listed.length - items.length
+  const notRun = skipped > 0 ? `\n${skipped} more assumption${skipped === 1 ? "" : "s"} not run (the harness runs at most ${MAX_ASSUMPTIONS})` : ""
+  // clip, not a bare slice: a cut raw plan says it was cut and how long it was (TRDD-14468RRX).
+  if (items.length === 0) return { text: `MEASURE planned no runnable assumption. Raw plan:\n${clip(plan.text, 2000)}`, calls }
   const rows = []
   for (const it of items) {
     const argv = it && it.argv
@@ -771,7 +779,7 @@ async function runMeasure($, session, lastMessage, subject = null) {
   calls.push(...judged.calls)
   const verdicts = judged.r
   const head = `[AGENTLENSPRO-MEASURE-REPORT] (run by the harness${subject ? `, ${subject.label}` : ""})`
-  return { text: verdicts.isAnswered ? `${head}\n${verdicts.text}` : `${head}\nverdict step failed (${verdicts.reason}); raw rows:\n${rows.join("\n\n")}`, calls }
+  return { text: (verdicts.isAnswered ? `${head}\n${verdicts.text}` : `${head}\nverdict step failed (${verdicts.reason}); raw rows:\n${rows.join("\n\n")}`) + notRun, calls }
 }
 
 // ── REVIEW ─────────────────────────────────────────────────────────────────────────────────────

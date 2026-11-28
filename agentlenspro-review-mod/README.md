@@ -31,9 +31,16 @@ At every main-thread **Stop**:
    `<cwd>/.claude/tmp/agentlenspro-review-mod/<session_id>.txt` (cwd and session id from the Stop payload),
    before the other Stop hooks run, and the plugin's Stop command hook `hooks/show.py` prints that file as a
    `systemMessage` (drawn as `Stop says: ...`, never sent to the model) and deletes it. The folder holds temp
-   files only: a `*` `.gitignore` keeps it out of git status, and every run deletes any file there older than
-   120 seconds (a leftover of a crashed session). A message past the 10,000-character hook limit loses whole report
-   lines from its end, replaced by `… report truncated`; the usage box is never cut, and nothing dropped is kept.
+   files only, apart from its `reports/` subfolder (below): a `*` `.gitignore` keeps it out of git status, and every run
+   deletes any file there older than 120 seconds (a leftover of a crashed session). A message past the 10,000-character
+   hook limit is first saved whole, colour off, as
+   `<cwd>/.claude/tmp/agentlenspro-review-mod/reports/<YYYYMMDD_HHMMSS±HHMM>-<session_id>.txt` (`<session_id>__<agent_id>`
+   for a subagent; the 120-second sweep never enters `reports/`, and nothing deletes a saved report); then whole report lines are dropped from
+   its end and replaced by one line that names that file, `… report cut to fit the hook output limit; the whole report:
+   <path>`. The usage box is never cut. When the copy cannot be written, the line reads `… report truncated; the whole
+   report could not be saved (<reason>)` and names no file. The model never gets the cut copy: the block string and the
+   injected context, as the mod returns them, carry the review whole (TRDD-14468RRX); whether the engine shortens a long
+   one after that is not tested.
    When the message opens with held interrupted-turn boxes (below), those are cut first, whole usage boxes before
    report lines, so this turn's verdict, findings and usage box come first (0.7.13). This Stop's own file, when it
    is older than 120 seconds as the hook runs, is not shown: one line says it was dropped and why. If the file cannot be written (no cwd in the payload, a
@@ -144,6 +151,22 @@ claude plugin install agentlenspro-review-mod@emasoft-plugins
 ```
 
 ## Changes
+
+### Unreleased (after 0.7.13)
+
+- **A report over the hook output limit is no longer lost from the screen** (TRDD-14468RRX, owner 2026-11-28: "make
+  sure the report is always read in full by the agent"). `hooks/show.py` saves the whole display, colour off, under
+  `.claude/tmp/agentlenspro-review-mod/reports/` before it cuts anything, and the line that marks the cut names that file
+  (up to 0.7.13 the cut lines were deleted). The model's copies were already whole and are now pinned by
+  `tests/full-report.test.ts`: the block string of a BLOCK and the context injected for a PASS hold the review text
+  character for character, as the mod returns them (what the engine does with a long one is not tested).
+- **A measure plan longer than 8 assumptions says how many were not run** (`N more assumptions not run (the harness runs
+  at most 8)`), and a raw plan longer than 2,000 characters says it was cut and how long it was. Up to 0.7.13 both were cut
+  with no word.
+- Not changed: the output cap of the two `$.model.complete` reviews (subagent review, interrupted-turn fallback) stays at
+  4,000 tokens until the owner decides; the host reports no stop reason, so a review cut at that cap is not detected.
+- Tests: `tests/full-report.test.ts` (new, 5), `tests/test_show.py` (7 new, 4 updated; run it under `/usr/bin/python3`
+  3.9 too, since `hooks.json` runs a bare `python3`).
 
 ### 0.7.13
 
