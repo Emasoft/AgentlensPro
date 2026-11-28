@@ -4,7 +4,7 @@ title: Ship the review mod inside the npm package and run every install from the
 column: dev
 status: tasked
 created: 2026-11-28T02:49:12+0100
-updated: 2026-11-28T07:51:52+0100
+updated: 2026-11-28T15:12:49+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: infra
@@ -41,6 +41,8 @@ implementation-commits: [fb9d3c3d, 8625a039]
 - Correction 2026-11-28 (review finding): three statements above were the PLAN of the 3b commit: the stand-down contract (now the section «Stand-down contract (increment 3b)» of this card), the fifth shipped file types/index.d.ts, and "never a missing one". The last is withdrawn: the gate stands down when the mod's line is in the turn, and the mod's own Stop path is fail-closed (a review that cannot run blocks and retries, then defers with a debt into the next review), so the turns left unreviewed are the owner-sanctioned exemptions (janitor turns, agent-message turns that wrote nothing), a deferral in a session's last turn, a turn whose review could not run and whose deferral could not be stored (narrowed in 3b: the mod blocks one stop with a self-review request and keeps the debt in memory, and the gate veto of TRDD-BFF6P9Z3 is built to make the gate run for that turn (checked by unit tests, not run live; what stays open is on that card)), and a mod Stop handler that never runs (closed in 3b, 8625a039: the line is emitted only after the Stop handlers are registered).
 - UBS on 8625a039 (2026-11-28): no pre-commit scan ran (the machine-wide hook scans only the mods-expert-developer repositories). A scan after the commit of its 16 code files found 0 critical issues, but its JavaScript taint pass stopped at its analysis limit on src/cli/autoSetup.ts and src/cli/hookInstall.ts (exit 2, partial); a scan of each of those two files alone completed with 0 critical issues and exit 0.
 - Before the PR of this branch (contribution conventions): a CHANGELOG entry and a version bump in package.json for the user-facing changes of 3b, the types ship and the foreign-telemetry commit: setup runs the review-mod step before the telemetry step; a launch or a server start under a foreign telemetry setup writes the review mod entry; the server-start skip line now says the review mod entry is the exception.
+- Correction 2026-11-28 (deploy of increment 4): no tag v2.34.1 exists: git tag -l lists v2.34.0 as the last v2.34 tag, git ls-remote --tags origin 'v2.34*' lists only v2.34.0, and npm view agentlenspro version answers 2.34.0. The line above saying tag v2.34.1 is not on origin implied a local tag. 2.34.1 exists only as a CHANGELOG entry and commit f772f167. This branch bumps the package to 2.35.0 (7b408473), so the installed tarball carries a version no other build reports.
+- Increment 4 rollback, written before the install (2026-11-28): builds_dev/rgf-deploy-20261128/ (gitignored) holds a copy of the four clone binaries (bin-native/, with their sha256 in bin-sha-before.txt), the settings.json taken before setup (settings-before.json) and the two launchd plists. If npm install -g of the tarball fails or the installed CLI does not run: npm rm -g agentlenspro, then npm link from the clone folder, then agentlenspro server start. If the server start of the installed package fails after the old server stopped: node <clone>/standalone/cli.js server start starts the clone build against the clone binaries without relinking. safeConfigEdit also keeps its own backup of every settings write.
 
 ## Approval log
 

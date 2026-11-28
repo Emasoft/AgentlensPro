@@ -6,6 +6,22 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
+## [2.35.0] - 2026-11-28
+
+### Added
+
+- **The npm package ships the review mod, and setup loads it from the installed package (TRDD-RGF48XSW).** The tarball carries five files of `agentlenspro-review-mod` (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/register.js`, `hooks/show.py`, `types/index.d.ts`); its tests and `tsconfig.json` are not shipped. `agentlenspro setup` and the first-run check of the CLI write the installed package's mod folder into `env.CLAUDE_CODE_PLUGIN_DIRS` of `~/.claude/settings.json` through `safeConfigEdit`, and replace an entry of ours that names another folder, so the entry follows a package move or upgrade. Nothing runs at `npm install` time. In a test with an isolated Claude Code config folder, Claude Code loaded the mod from that entry as `agentlenspro-review-mod@inline` when a session started. A copy of the mod installed from a plugin marketplace is a separate plugin and keeps loading until it is disabled.
+
+### Changed
+
+- **The review-gate and review-supervisor hooks are always registered, and stand down only for a turn the review mod ran in (TRDD-RGF48XSW, TRDD-BFF6P9Z3).** Each hook reads the session transcript and exits without output only when the turn it judges holds a prompt.submit line of the review mod that starts with `[agentlenspro-review-mod]`, and no veto; in every other case it runs as before. Review mod 0.7.14 writes `[agentlenspro-review-mod] active` on a prompt where it has no report or deferral to deliver. When its review cannot run past its retries and the deferral cannot be stored, it blocks one stop with a self-review request, and that request makes the gate judge the turn.
+- **setup installs the review mod entry before it checks the telemetry setup, and a foreign telemetry setup no longer keeps it out (TRDD-RGF48XSW).** A launch or a server start under a foreign telemetry setup now writes the review mod entry; everything else a foreign setup stops stays stopped. The line `server start` prints when it skips the install names the review mod entry as the exception.
+- **Review mod: an over-limit report is saved whole and the screen names its file, and completion reviews run at 10000 output tokens (TRDD-14468RRX).** The measure report counts the assumptions it dropped, and a review answer cut at the token limit says that it was cut.
+
+### Fixed
+
+- **`check-dist-contents` fails on any file under `bin-native/` that is not a release binary (TRDD-19GRY114).** A backup copy left next to a binary would otherwise ship in the tarball.
+
 ## [2.34.1] - 2026-11-20
 
 ### Changed
