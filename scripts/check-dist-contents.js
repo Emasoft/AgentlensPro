@@ -94,6 +94,20 @@ function main() {
     process.exit(1)
   }
 
+  // TRDD-19GRY114: `files` lists bin-native/ as a directory, so a local `npm pack` ships EVERYTHING
+  // in it — a dev checkout's alcore.*.bak backups bloated the pack to 191 MB (9 of 13 bin-native
+  // entries were backups). CI never sees this (clean checkout), so the layout is asserted here:
+  // every packed bin-native path must be bin-native/<platform>-<arch>/<one of the four binaries>.
+  // Keep the binary list in lockstep with BINARIES in scripts/verify-bin-native.js.
+  const NATIVE_OK = /^bin-native\/[a-z0-9]+-[a-z0-9_]+\/(alcore|alstore|alscan|allogscan)$/
+  const strayNative = files.filter((p) => p.startsWith('bin-native/') && !NATIVE_OK.test(p))
+  if (strayNative.length) {
+    console.error('check-dist-contents: FAIL — bin-native/ holds files that are not release binaries.\n')
+    for (const p of strayNative) console.error(`  ${p}  — not bin-native/<platform>-<arch>/{alcore,alstore,alscan,allogscan}`)
+    console.error(`\n${strayNative.length} stray file(s). Move them out of bin-native/ (e.g. builds_dev/); they would ship in the tarball.`)
+    process.exit(1)
+  }
+
   // bin-native/ is populated by CI (the build-binaries matrix), so it is legitimately absent in a
   // dev checkout. Report which state we are in rather than failing — a check that fails locally
   // for a CI-only artifact gets disabled, and then it never runs anywhere.
