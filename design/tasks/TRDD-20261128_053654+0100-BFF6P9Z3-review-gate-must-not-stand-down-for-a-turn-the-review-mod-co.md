@@ -1,10 +1,10 @@
 ---
 trdd-id: BFF6P9Z3
 title: Review gate must not stand down for a turn the review mod could neither review nor defer
-column: dev
+column: testing
 status: tasked
 created: 2026-11-28T05:36:54+0100
-updated: 2026-11-28T06:59:35+0100
+updated: 2026-11-28T07:26:09+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -17,6 +17,7 @@ mandated-by: none
 approved: true
 approval-judge: main-agent@agentlenspro
 approval-datetime: 2026-11-28T05:36:54+0100
+implementation-commits: [8625a039]
 ---
 
 # Review gate must not stand down for a turn the review mod could neither review nor defer
@@ -30,3 +31,4 @@ Owner order 2026-09-03, verbatim, as quoted at src/cli/reviewGate.ts: «it must 
 ## Decisions
 
 - 2026-11-28, owner, verbatim: «decide yourself on the other issues, but base your decisions on verified facts.» Decision of the main agent on open point (1), for 3b: accepted. Fact: decideGate (src/cli/reviewGate.ts) returns no demand for a turn with no work, so the gate has never asked a review fork for a turn that only answered; the veto is built to keep the gate from standing down on this path (checked by unit tests, not run live), which would keep the coverage the gate had before the mod, with the self-review request on top. Whether the gate should demand a fork for a vetoed turn with no work stays open: there is no data yet on why mod reviews fail in practice.
+- 2026-11-28: the column testing means the code is committed (8625a039) with its unit tests and waits for the live check of TRDD-RGF48XSW increment 4; the veto has not run live.

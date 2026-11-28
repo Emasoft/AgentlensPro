@@ -53,7 +53,8 @@
     "agentlenspro-review-mod/.claude-plugin/plugin.json",
     "agentlenspro-review-mod/hooks/hooks.json",
     "agentlenspro-review-mod/hooks/register.js",
-    "agentlenspro-review-mod/hooks/show.py"
+    "agentlenspro-review-mod/hooks/show.py",
+    "agentlenspro-review-mod/types/index.d.ts"
   ],
   "scripts": {
     "prepublishOnly": "pnpm run package",
