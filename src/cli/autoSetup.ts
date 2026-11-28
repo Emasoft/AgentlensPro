@@ -38,7 +38,7 @@
 // `agentlenspro disable` is never lifted here (its reason is kept, and so is its collection-off effect).
 
 import * as path from "path"
-import { AGENT_NAMES, KeptSurface, SKILL_NAMES, agentSurfaceState, announceKeptSurfaces, hooksVerdict, keptHooksSurface, keptStatuslineSurface, resolveOnPath, skillFiles, skillSurfaceState, skillTreeHash, statuslineDrift } from "./hookInstall"
+import { AGENT_NAMES, KeptSurface, SKILL_NAMES, agentSurfaceState, announceKeptSurfaces, hooksVerdict, keptHooksSurface, keptStatuslineSurface, resolveOnPath, reviewModDirDrift, skillFiles, skillSurfaceState, skillTreeHash, statuslineDrift } from "./hookInstall"
 import { packageVersion } from "../packageVersion"
 import * as fs from "fs"
 import { EXIT } from "./cliErrors"
@@ -133,6 +133,12 @@ export function detectDrift(ctx: Ctx): Detection {
       staleEnv = otel.staleEnv
       if (!otel.converged) drifts.push({ piece: "telemetry env", step: "otel-env", reason: otel.found })
     }
+    // TRDD-RGF48XSW: the review mod entry of the installed package in env.CLAUDE_CODE_PLUGIN_DIRS (missing, another path such as an old clone, or a
+    // directory with no .claude-plugin/plugin.json). BEFORE the hooks drift on purpose: repairs run in this order, and the hooks step reads
+    // reviewModInstalled() live, so it strips the review gate entries the mod replaces in the same launch. No kill-switch test here: the disabled
+    // state never disables the adversarial review (owner order). A package that ships no mod is no drift here; setup reports it.
+    const modDrift = reviewModDirDrift(settings === "absent" ? {} : settings, ctx.repoRoot)
+    if (modDrift !== null) drifts.push({ piece: "review mod", step: "review-mod", reason: modDrift })
     // Item 5B: hook registrations stamped newer than this CLI are kept, not drift (the repair would never touch them, so counting them would re-run it on
     // every launch); they join the kept list that ensureInstalled announces once per (installed, running) pair.
     const hooksV = settings === "absent" ? null : hooksVerdict(settings, packageVersion())
@@ -435,7 +441,11 @@ export async function ensureInstalled(trigger: Trigger, verb: string, deps: Auto
               + "  To opt out of that capture, disable agentlenspro: run `agentlenspro disable`.")
           }
         }
-        say(r.ok ? `agentlenspro: restored ${d.piece} (${d.reason})${d.step === "otel-env" ? ` — ${r.detail}` : ""}` : `agentlenspro: could not restore ${d.piece} (${r.detail}) — run \`agentlenspro setup\``)
+        // review-mod: the detail carries the marketplace double-load warning (setup.ts stepReviewMod), which must reach the user at the one moment the entry is written.
+        say(r.ok ? `agentlenspro: restored ${d.piece} (${d.reason})${d.step === "otel-env" || d.step === "review-mod" ? ` — ${r.detail}` : ""}` : `agentlenspro: could not restore ${d.piece} (${r.detail}) — run \`agentlenspro setup\``)
+        // Writing the entry flips reviewModInstalled(), which decides the review gate entries of the hooks step; detectDrift judged hooks BEFORE this write,
+        // so re-judge them now and queue the hooks repair in this same launch (drifts is iterated live): one launch converges, the review never runs twice.
+        if (r.ok && d.step === "review-mod" && !drifts.some(x => x.step === "hooks")) drifts.push(...detectDrift(ctx).drifts.filter(x => x.step === "hooks"))
         // A forced telemetry overwrite that cannot complete (managed file needs an administrator): stop.
         if (!r.ok && d.step === "otel-env" && conflicts.length > 0) return EXIT.CONFIG
       }

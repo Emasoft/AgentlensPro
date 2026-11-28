@@ -49,7 +49,11 @@
     "media/help-mascot.png",
     "bin-native/",
     "skills/",
-    "agents/"
+    "agents/",
+    "agentlenspro-review-mod/.claude-plugin/plugin.json",
+    "agentlenspro-review-mod/hooks/hooks.json",
+    "agentlenspro-review-mod/hooks/register.js",
+    "agentlenspro-review-mod/hooks/show.py"
   ],
   "scripts": {
     "prepublishOnly": "pnpm run package",

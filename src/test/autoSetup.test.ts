@@ -13,7 +13,7 @@ import { EXIT } from '../cli/cliErrors'
 import { ensureServer } from '../cli/serverControl'
 import { runDisableCli, runEnableCli } from '../cli/disableCli'
 import { FOREIGN_REASON, HOOK_PATH_VERBS, disableForForeignTelemetry, enableIfForeign, isAllAccountsStatus, killSwitchArmedForForeign } from '../cli/foreignTelemetry'
-import { AGENT_NAMES, REVIEW_CMD, REVIEW_EVENTS, SKILL_NAMES, SUPERVISOR_CMD, SUPERVISOR_EVENTS, installAgents, installHooks, installSkills, parseOurCommand, skillFiles } from '../cli/hookInstall'
+import { AGENT_NAMES, REVIEW_CMD, REVIEW_EVENTS, SKILL_NAMES, SUPERVISOR_CMD, SUPERVISOR_EVENTS, installAgents, installHooks, installReviewModDir, installSkills, parseOurCommand, skillFiles } from '../cli/hookInstall'
 import { agentlensDisabled, armKillSwitch, disarmKillSwitch, killSwitchHalf, killSwitchPath, noRevivePath, overrideKillSwitchEnv } from '../cli/killSwitch'
 import { beginLaunchNotices, endLaunchNotices, pushNotice, takeNotices } from '../cli/launchNotices'
 import { DISPATCHED_VERBS, HOT_PATH_BUDGET_MS, cliMain } from '../cli/main'
@@ -70,6 +70,8 @@ function makeFx(processEnv: NodeJS.ProcessEnv = {}): Fx {
 async function installAll(f: Fx): Promise<void> {
   installSkills({ repoRoot: REPO_ROOT, skillsDir: f.skillsDir, log: quiet })
   installAgents({ repoRoot: REPO_ROOT, agentsDir: f.agentsDir, log: quiet })
+  // TRDD-RGF48XSW: the review mod entry is part of the converged install (detectDrift reports a missing one as the review-mod drift).
+  await installReviewModDir({ settingsPath: f.settingsPath, repoRoot: REPO_ROOT })
   await installHooks(false, { settingsPath: f.settingsPath, pathEnv: f.pathEnv, log: quiet })
   await ensureTelemetryConfig({
     settingsPath: f.settingsPath, markerPath: f.markerPath, dataDir: f.dataDir, otlpPort: 4318,
@@ -128,7 +130,14 @@ function fixtureSuite(installFirst: boolean): { f: () => Fx } {
   let fx: Fx
   let savedDir: string | undefined
   let savedDisabled: string | undefined
+  let savedHome: string | undefined
+  let emptyHome: string
   setup(async () => {
+    // reviewModInstalled() defaults to os.homedir(): HOME is pointed at an EMPTY dir (no settings.json, no installed_plugins.json) so the hook
+    // expectations of this suite never depend on the developer machine holding the review mod entry (TRDD-RGF48XSW). Before installAll, which registers the hooks.
+    savedHome = process.env.HOME
+    emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'al-emptyhome-'))
+    process.env.HOME = emptyHome
     fx = makeFx()
     if (installFirst) await installAll(fx)
     savedDir = process.env.AGENTLENS_DATA_DIR
@@ -140,6 +149,8 @@ function fixtureSuite(installFirst: boolean): { f: () => Fx } {
     overrideKillSwitchEnv(false)
     if (savedDir === undefined) delete process.env.AGENTLENS_DATA_DIR; else process.env.AGENTLENS_DATA_DIR = savedDir
     if (savedDisabled === undefined) delete process.env.AGENTLENS_DISABLED; else process.env.AGENTLENS_DISABLED = savedDisabled
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome
+    fs.rmSync(emptyHome, { recursive: true, force: true })
     fx.cleanup()
   })
   return { f: () => fx }
@@ -327,13 +338,13 @@ suite('autoSetup — every launch checks presence + drift and repairs only what 
     assert.strictEqual(fs.readFileSync(f.settingsPath, 'utf8'), '{ not json')
   })
 
-  test('ORDER: with everything broken the repairs run telemetry first, then hooks, then skills', async () => {
+  test('ORDER: with everything broken the repairs run telemetry first, then the review mod, hooks, then skills', async () => {
     const f = s.f()
     fs.rmSync(f.settingsPath)
     fs.rmSync(path.join(f.skillsDir, SKILL_NAMES[0]), { recursive: true })
     const r = recorder()
     await maybeAutoSetup(['budget'], { ctx: f.ctx, repair: r.repair, stderr: lines().say })
-    assert.deepStrictEqual(r.calls, ['otel-env', 'hooks', 'skill'])
+    assert.deepStrictEqual(r.calls, ['otel-env', 'review-mod', 'hooks', 'skill'])
   })
 
   test('every excluded verb (hook-path, server, daemon, setup, disable, enable, telemetry) never repairs and stays silent', async () => {
@@ -409,7 +420,7 @@ suite('autoSetup — every launch checks presence + drift and repairs only what 
       assert.deepStrictEqual(r.calls, [])
       await maybeAutoSetup([], { ctx: empty.ctx, repair: r.repair, fullSetup: async () => { full++; return { ok: true } }, stderr: lines().say })
       assert.strictEqual(full, 1, 'a bare launch must not start a full setup')
-      assert.deepStrictEqual(r.calls, ['otel-env', 'hooks', 'skill'])
+      assert.deepStrictEqual(r.calls, ['otel-env', 'review-mod', 'hooks', 'skill'])
     } finally { empty.cleanup() }
   })
 
@@ -1584,7 +1595,7 @@ suite('server start — the install heals itself when the server is started (TRD
       const r2 = recorder()
       await autoSetupOnServerStart(['server', 'start'], { ctx, repair: r2.repair, stderr: lines().say, fullSetup: async () => { full++; return { ok: true } } })
       assert.strictEqual(full, 0, 'a server start never runs the first-run full setup (it starts a server)')
-      assert.deepStrictEqual(r2.calls, ['otel-env', 'hooks', 'skill'], 'nothing installed + Claude present: the per-piece repairs, never a full setup')
+      assert.deepStrictEqual(r2.calls, ['otel-env', 'review-mod', 'hooks', 'skill'], 'nothing installed + Claude present: the per-piece repairs, never a full setup')
     } finally { e.cleanup() }
   })
 

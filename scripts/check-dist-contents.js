@@ -108,6 +108,25 @@ function main() {
     process.exit(1)
   }
 
+  // TRDD-RGF48XSW: the review mod ships INSIDE the package (the first-run step points env.CLAUDE_CODE_PLUGIN_DIRS at the installed copy; the owner
+  // ordered extensions installed from the npm package, never by a postinstall script). Exactly four files of it ship: the plugin manifest, hooks.json,
+  // register.js and show.py. A directory entry in `files` would also ship its tests/, types, tsconfig.json and __pycache__, so the packed list is
+  // asserted both ways: all four present, nothing else of agentlenspro-review-mod/. types/index.d.ts is deliberately NOT shipped: plugin.json names it, `claude plugin validate` rejects the mod without it, but a copy of these four files alone lists as agentlenspro-review-mod@inline, Status: loaded (measured, reports_dev/sonnet-worker/rgf-list-four.txt).
+  const MOD_FILES = [
+    'agentlenspro-review-mod/.claude-plugin/plugin.json',
+    'agentlenspro-review-mod/hooks/hooks.json',
+    'agentlenspro-review-mod/hooks/register.js',
+    'agentlenspro-review-mod/hooks/show.py',
+  ]
+  const missingMod = MOD_FILES.filter((p) => !files.includes(p))
+  const strayMod = files.filter((p) => p.startsWith('agentlenspro-review-mod/') && !MOD_FILES.includes(p))
+  if (missingMod.length || strayMod.length) {
+    console.error('check-dist-contents: FAIL — the review mod in the tarball is not exactly its four files.\n')
+    for (const p of missingMod) console.error(`  ${p}  — not in the tarball`)
+    for (const p of strayMod) console.error(`  ${p}  — must not ship (list the four files in package.json "files", never the directory)`)
+    process.exit(1)
+  }
+
   // bin-native/ is populated by CI (the build-binaries matrix), so it is legitimately absent in a
   // dev checkout. Report which state we are in rather than failing — a check that fails locally
   // for a CI-only artifact gets disabled, and then it never runs anywhere.

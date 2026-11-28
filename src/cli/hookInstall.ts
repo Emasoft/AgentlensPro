@@ -133,19 +133,117 @@ export const INSTALLED_EVENTS: readonly string[] = [
 // install log line) still need their own edit, because they say something different about each
 // command rather than treating them as a set. Checked by enumerating every reference to the *_CMD
 // constants across src/, standalone/ and skills/; do that again rather than trusting this sentence.
+export const CURRENT_CMDS: readonly string[] = [HOOK_CMD, GATE_CMD, REVIEW_CMD, SUPERVISOR_CMD, DELEGATE_CMD]
+
+
+// ── The review mod ships INSIDE the npm package and is loaded through CLAUDE_CODE_PLUGIN_DIRS (TRDD-RGF48XSW) ──
+// WHY: the owner ordered that the extensions are installed from the installed npm package at first execution (never by an npm postinstall
+// script) and that this is "not a plugin and not a marketplace". Claude Code loads every directory named in env.CLAUDE_CODE_PLUGIN_DIRS
+// (absolute paths, path.delimiter separated) as `<name>@inline`; measured 2026-11-28 in an isolated CLAUDE_CONFIG_DIR, report
+// reports_dev/sonnet-worker/20261128_025027+0100-plugindirs-probe.md. The entry names the installed package, so a package move or an upgrade
+// is followed by the next launch (detectDrift in autoSetup.ts) and an old clone path is replaced, never kept beside the current one.
+export const REVIEW_MOD_DIR = 'agentlenspro-review-mod'
+export const PLUGIN_DIRS_KEY = 'CLAUDE_CODE_PLUGIN_DIRS'
+
+const pluginDirList = (value: unknown): string[] => (typeof value === 'string' ? value.split(path.delimiter).filter((e) => e.trim() !== '') : [])
+const isReviewModEntry = (entry: string): boolean => path.basename(entry) === REVIEW_MOD_DIR
+const hasPluginManifest = (dir: string): boolean => fs.existsSync(path.join(dir, '.claude-plugin', 'plugin.json'))
+
+function envOf(settings: Record<string, unknown>): Record<string, unknown> {
+  return settings.env && typeof settings.env === 'object' ? settings.env as Record<string, unknown> : {}
+}
+
+/** The review mod directory of the package at `repoRoot`, or null when that package does not ship it (no .claude-plugin/plugin.json). */
+export function reviewModShipped(repoRoot: string): string | null {
+  const dir = path.join(repoRoot, REVIEW_MOD_DIR)
+  return hasPluginManifest(dir) ? dir : null
+}
+
+/** The ONE function that says what env.CLAUDE_CODE_PLUGIN_DIRS must be: `current` with every entry of ours replaced by `modDir` (kept at the
+ *  position of the first one, never duplicated, appended when there was none). Foreign entries stay verbatim and in order. `current` is returned
+ *  unchanged when it already holds exactly one entry of ours naming `modDir`, so a trailing slash or an empty segment never re-fires the step. */
+export function desiredPluginDirs(current: unknown, modDir: string): string {
+  const list = pluginDirList(current)
+  const ours = list.filter(isReviewModEntry)
+  if (typeof current === 'string' && ours.length === 1 && path.resolve(ours[0]) === path.resolve(modDir)) return current
+  const out: string[] = []
+  let placed = false
+  for (const e of list) {
+    if (!isReviewModEntry(e)) { out.push(e); continue }
+    if (!placed) { out.push(modDir); placed = true }
+  }
+  if (!placed) out.push(modDir)
+  return out.join(path.delimiter)
+}
+
+/** Why settings.json does not name the shipped review mod yet (missing, or stale: another path, a second entry, a directory with no
+ *  .claude-plugin/plugin.json), or null when it does. Null as well when the package ships no mod: there is nothing to install. */
+export function reviewModDirDrift(settings: Record<string, unknown>, repoRoot: string): string | null {
+  const shipped = reviewModShipped(repoRoot)
+  if (shipped === null) return null
+  const value = envOf(settings)[PLUGIN_DIRS_KEY]
+  if (typeof value === 'string' && desiredPluginDirs(value, shipped) === value) return null
+  const ours = pluginDirList(value).filter(isReviewModEntry)
+  if (ours.length === 0) return `env.${PLUGIN_DIRS_KEY} does not name the review mod`
+  const broken = ours.filter((e) => !hasPluginManifest(e))
+  return `env.${PLUGIN_DIRS_KEY} holds ${ours.join(', ')} instead of ${shipped}${broken.length > 0 ? `; no .claude-plugin/plugin.json in ${broken.join(', ')}` : ''}`
+}
+
+/** Install (or repoint) the review mod entry of the package at `repoRoot`, through safeConfigEdit only. Refuses an unparseable settings file and
+ *  an env.CLAUDE_CODE_PLUGIN_DIRS that is not a string. The set op carries the value computed from this read: the key is one string, so no
+ *  predicate op can express the edit, and another tool changing the same list between the read and the commit is overwritten. */
+export async function installReviewModDir(opts: { settingsPath: string; repoRoot: string; log?: (line: string) => void }): Promise<{ changed: boolean }> {
+  const shipped = reviewModShipped(opts.repoRoot)
+  if (shipped === null) throw new Error(`refusing: ${path.join(opts.repoRoot, REVIEW_MOD_DIR)} has no .claude-plugin/plugin.json — the package is incomplete`)
+  let settings: Record<string, unknown> = {}
+  if (fs.existsSync(opts.settingsPath)) {
+    try { settings = JSON.parse(fs.readFileSync(opts.settingsPath, 'utf8')) as Record<string, unknown> }
+    catch { throw new Error(`refusing: ${opts.settingsPath} is not parseable JSON — fix it before editing the plugin dirs`) }
+  }
+  const current = envOf(settings)[PLUGIN_DIRS_KEY]
+  if (current !== undefined && typeof current !== 'string') throw new Error(`refusing: env.${PLUGIN_DIRS_KEY} in ${opts.settingsPath} is not a string — fix it by hand`)
+  const desired = desiredPluginDirs(current, shipped)
+  if (desired === current) return { changed: false }
+  const result = await safeConfigEdit(opts.settingsPath, 'json', [{ op: 'set', path: ['env', PLUGIN_DIRS_KEY], value: desired }], { createIfMissing: true })
+  if (result.changed) (opts.log ?? (() => { /* quiet */ }))(`review mod: env.${PLUGIN_DIRS_KEY} names ${shipped} (${opts.settingsPath})`)
+  return { changed: result.changed }
+}
+
+/** The ops that remove the review mod entries (and only them) from `settings`: the key is deleted when nothing else is left in the list. */
+export function reviewModUninstallOps(settings: Record<string, unknown>): SafeEditOp[] {
+  const value = envOf(settings)[PLUGIN_DIRS_KEY]
+  const list = pluginDirList(value)
+  const rest = list.filter((e) => !isReviewModEntry(e))
+  if (typeof value !== 'string' || rest.length === list.length) return []
+  return rest.length === 0
+    ? [{ op: 'delete', path: ['env', PLUGIN_DIRS_KEY] }]
+    : [{ op: 'set', path: ['env', PLUGIN_DIRS_KEY], value: rest.join(path.delimiter) }]
+}
+
+/** The keys of Claude Code installed-plugins registry that name a marketplace copy of the review mod (`agentlenspro-review-mod@<marketplace>`). */
+export function reviewModMarketplaceKeys(home: string): string[] {
+  try {
+    const reg = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')) as { plugins?: Record<string, unknown> }
+    return Object.keys(reg?.plugins ?? {}).filter((k) => k.startsWith(`${REVIEW_MOD_DIR}@`))
+  } catch {
+    return []
+  }
+}
+
 /** True when the agentlenspro-review-mod plugin is installed (TRDD-KZCSO0R2). That mod runs the adversarial
  *  review and the measurement ITSELF at every Stop; the review-gate and review-supervisor hooks tell the MODEL
  *  to spawn review forks, so registering both would give the model contradictory orders and double the cost.
- *  Read from Claude Code's own installed-plugins registry; an unreadable registry means not installed. */
+ *  Installed means: an entry of env.CLAUDE_CODE_PLUGIN_DIRS in the user settings.json ending in agentlenspro-review-mod whose
+ *  .claude-plugin/plugin.json exists (the package install, TRDD-RGF48XSW), or a marketplace copy in Claude Codes own installed-plugins
+ *  registry. An unreadable file counts as not installed. */
 export function reviewModInstalled(home: string = os.homedir()): boolean {
   try {
-    const reg = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'plugins', 'installed_plugins.json'), 'utf8')) as { plugins?: Record<string, unknown> }
-    return Object.keys(reg?.plugins ?? {}).some((k) => k.startsWith('agentlenspro-review-mod@'))
-  } catch {
-    return false
-  }
+    const settings = JSON.parse(fs.readFileSync(path.join(home, '.claude', 'settings.json'), 'utf8')) as Record<string, unknown>
+    if (pluginDirList(envOf(settings)[PLUGIN_DIRS_KEY]).some((e) => isReviewModEntry(e) && hasPluginManifest(e))) return true
+  } catch { /* no readable settings: fall through to the registry */ }
+  return reviewModMarketplaceKeys(home).length > 0
 }
-export const CURRENT_CMDS: readonly string[] = [HOOK_CMD, GATE_CMD, REVIEW_CMD, SUPERVISOR_CMD, DELEGATE_CMD]
+
 // WHY a version stamp on every hook registration (owner order: a version number in every installed extension, and an out-of-date one is
 // overwritten at the first run after an update; TRDD-YL3EWT6N item 5B): without one, an older CLI cannot recognise a newer CLI's registration
 // and overwrites it whenever the two versions register different shapes. ONE writer (stampedCommand) and ONE parser (parseOurCommand).
@@ -516,6 +614,12 @@ export async function installHooks(uninstall: boolean, opts: InstallHooksOptions
     // user's own settings.json (S3-F5 TOCTOU, TRDD-T0CT9U4X). The one exception is an entry no
     // literal needle can express; buildEventOps says so explicitly rather than stripping nothing.
     ops.push(...buildEventOps(ev, matchers, uninstall, running))
+  }
+  // TRDD-RGF48XSW: the uninstall removes the review mod plugin dir entry too (only it), in the same transaction as the hook entries.
+  if (uninstall) {
+    const modOps = reviewModUninstallOps(settings)
+    if (modOps.length > 0) log(`removing the review mod entry from env.${PLUGIN_DIRS_KEY}`)
+    ops.push(...modOps)
   }
   // env.SPYGLASS_DIR only feeds the spyglass hook commands — dead once those are removed.
   const env = settings.env as Record<string, unknown> | undefined

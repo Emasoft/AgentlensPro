@@ -48,6 +48,7 @@ import {
   hooksVerdict, parseOurCommand, stampedCommand, statuslineDrift, installStatusline,
   installHooks, installSkill, isOurHookCommand, rebuildEventMatchers, resolveOnPath,
   HOOK_TIMEOUT_SEC, sha256File, SKILL_NAMES, findPackageRoot, skillFiles, skillTreeHash, installAgents, AGENT_NAMES, agentSurfaceState, skillSurfaceState,
+  PLUGIN_DIRS_KEY, REVIEW_MOD_DIR, installReviewModDir, reviewModDirDrift, reviewModMarketplaceKeys, reviewModShipped,
 } from './hookInstall'
 import { alcoreBin, alcoreServeArgs, ALCORE_MIMALLOC_PURGE_DELAY_MS, resolveBinNativeDir, statsOwnership } from './serverControl'
 
@@ -1041,6 +1042,46 @@ const stepData: StepDef = {
   },
 }
 
+// TRDD-RGF48XSW: the review mod ships inside the installed package and is loaded through env.CLAUDE_CODE_PLUGIN_DIRS in the user settings.json (never an
+// npm postinstall script, never a marketplace). This step runs BEFORE stepHooks: reviewModInstalled() decides whether the hooks step registers the
+// review gate and supervisor, so writing the entry after the hooks step would register them and strip them again on the next run (2 runs to converge,
+// and the review running twice in between). It never reads the kill switch: the owner ordered that the disabled state never disables the adversarial
+// review, so this repair runs under any switch exactly like the hooks. A marketplace copy of the mod is reported, never removed: the command is the owner's to run.
+const stepReviewMod: StepDef = {
+  name: 'review-mod',
+  async run(ctx) {
+    const state = readSettingsFresh(ctx.settingsPath)
+    if (state === 'unparseable') {
+      return { result: { step: this.name, found: `${ctx.settingsPath} is not parseable JSON`, action: 'refused', verify: 'FAIL', detail: 'fix the file manually, then re-run setup — never start fresh over user config' }, acted: false }
+    }
+    const shipped = reviewModShipped(ctx.repoRoot)
+    if (shipped === null) {
+      return { result: { step: this.name, found: `${path.join(ctx.repoRoot, REVIEW_MOD_DIR)} has no .claude-plugin/plugin.json`, action: 'refused', verify: 'FAIL', detail: 'package is incomplete' }, acted: false }
+    }
+    const settings = state === 'absent' ? {} : state
+    const drift = reviewModDirDrift(settings, ctx.repoRoot)
+    const found = drift ?? `env.${PLUGIN_DIRS_KEY} names ${shipped}`
+    if (ctx.dryRun) {
+      return { result: { step: this.name, found, action: drift === null ? 'none' : `would: set env.${PLUGIN_DIRS_KEY} to ${shipped} via safeConfigEdit`, verify: 'SKIP', detail: 'dry-run' }, acted: false }
+    }
+    let acted = false
+    if (drift !== null) {
+      await installReviewModDir({ settingsPath: ctx.settingsPath, repoRoot: ctx.repoRoot, log: ctx.log })
+      acted = true
+    }
+    // VERIFY — a fresh read of the file, judged by the same function as the detection.
+    const after = readSettingsFresh(ctx.settingsPath)
+    if (after === 'absent' || after === 'unparseable') return { result: { step: this.name, found, action: acted ? 'installed' : 'none', verify: 'FAIL', detail: `post-state ${after}` }, acted }
+    const left = reviewModDirDrift(after, ctx.repoRoot)
+    if (left !== null) return { result: { step: this.name, found, action: acted ? 'installed' : 'none', verify: 'FAIL', detail: left }, acted }
+    // Claude Code loads BOTH the inline entry and a marketplace copy: two reviews per turn. Reported on every run of the step, so it shows in the
+    // setup table and, through the launch repair detail (autoSetup.ts), once when the entry is written.
+    const copies = reviewModMarketplaceKeys(ctx.home)
+    const warning = copies.length === 0 ? '' : `; WARNING: the mod would load twice, once from the package and once from the marketplace copy ${copies.join(', ')} — remove the marketplace copy: ${copies.map(k => `claude plugin uninstall ${k}`).join(' ; ')}`
+    return { result: { step: this.name, found, action: acted ? 'installed' : 'none', verify: 'PASS', detail: `env.${PLUGIN_DIRS_KEY} names ${shipped}${warning}` }, acted }
+  },
+}
+
 const stepHooks: StepDef = {
   name: 'hooks',
   async run(ctx) {
@@ -1869,6 +1910,7 @@ function printDetection(ctx: Ctx): void {
     const stale = allHooks.filter(h => isStaleGeneration(h.command)).length
     lines.push(`  settings: ${ours} agentlens hook entr${ours === 1 ? 'y' : 'ies'} (${stale} stale generation(s))`)
   }
+  lines.push(`  review mod: ${reviewModShipped(ctx.repoRoot) === null ? 'NOT in this package' : reviewModDirDrift(state === 'absent' || state === 'unparseable' ? {} : state, ctx.repoRoot) ?? 'current'}`)
   lines.push(`  data:     ${ctx.dataDir} — ${fs.existsSync(ctx.dataDir) ? `${storeSpanCount(ctx.dataDir)} stored span(s)` : 'absent'}`)
   lines.push(`  ports:    ui:${ctx.uiPort} mcp:${ctx.mcpPort} otlp:${ctx.otlpPort}`)
   for (const l of lines) ctx.log(l)
@@ -1878,11 +1920,11 @@ function printDetection(ctx: Ctx): void {
 
 // stepOtel runs BEFORE hooks and skills: the telemetry verdict comes first, so a foreign setup stops the run
 // before anything else is installed (owner order 2026-10-02; the same order as autoSetup.ensureInstalled).
-const STEPS: StepDef[] = [stepEnvironment, stepData, stepSpoolMigration, stepOtel, stepHooks, stepStatusline, stepSkill, stepOldPackage, stepServerGuarded, stepSelfTest, stepMemoryCheck]
+const STEPS: StepDef[] = [stepEnvironment, stepData, stepSpoolMigration, stepOtel, stepReviewMod, stepHooks, stepStatusline, stepSkill, stepOldPackage, stepServerGuarded, stepSelfTest, stepMemoryCheck]
 
-/** The four steps the auto-launch path may run on their own (autoSetup.ts) — a partial repair must
+/** The five steps the auto-launch path may run on their own (autoSetup.ts) — a partial repair must
  *  not start the server or run the self-test, which is what a full runSetup would do. */
-export const REPAIR_STEPS = { hooks: stepHooks, statusline: stepStatusline, skill: stepSkill, 'otel-env': stepOtel } as const
+export const REPAIR_STEPS = { hooks: stepHooks, 'review-mod': stepReviewMod, statusline: stepStatusline, skill: stepSkill, 'otel-env': stepOtel } as const
 
 /** Full hook drift list, per event: what differs (timeout old→new, command form, missing). Read-only. */
 export function hookDriftList(settingsPath: string): Array<{ event: string; problem: string }> {

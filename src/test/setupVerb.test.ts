@@ -372,6 +372,9 @@ suite('setup — fail-fast refusals (no silent continue)', () => {
       // this test is about. Without one the ENVIRONMENT step now fails first (the Node floor is
       // read from engines.node and is never guessed), and the skill step would never run.
       fs.writeFileSync(path.join(bogusRoot, 'package.json'), JSON.stringify({ engines: { node: '>=20.9.0' } }))
+      // The review mod step runs before the hooks and skill steps (TRDD-RGF48XSW): a bogus root without the mod manifest would stop the run there first.
+      fs.mkdirSync(path.join(bogusRoot, 'agentlenspro-review-mod', '.claude-plugin'), { recursive: true })
+      fs.writeFileSync(path.join(bogusRoot, 'agentlenspro-review-mod', '.claude-plugin', 'plugin.json'), '{}')
       try {
         const ports = { ui: await freePort(), mcp: await freePort(), otlp: await freePort() }
         const outcome = await runSetup(setupOpts(f, ports, { repoRoot: bogusRoot }))
