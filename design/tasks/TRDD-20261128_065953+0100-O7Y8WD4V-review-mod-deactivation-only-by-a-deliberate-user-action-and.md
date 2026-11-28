@@ -4,7 +4,7 @@ title: Review mod deactivation only by a deliberate user action, and discouraged
 column: design
 status: tasked
 created: 2026-11-28T06:59:53+0100
-updated: 2026-11-28T07:11:05+0100
+updated: 2026-11-28T07:45:28+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -26,3 +26,7 @@ Owner order 2026-11-28, verbatim: «the review mod must always be installed and 
 ## Approval log
 
 - 2026-11-28T06:59:53+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Findings
+
+- 2026-11-28, read by the main agent in src/cli/autoSetup.ts and src/cli/main.ts. Paths that never repair the review mod entry: (a) the verbs the launch check skips (AUTOSETUP_EXCLUDED_VERBS: the hook-path verbs, the read-only verbs, server, daemon, setup, disable, enable, telemetry, help); of these, setup runs the mod step itself, enable runs ensureInstalled itself, and server or daemon start runs its own check; (b) AGENTLENS_NO_AUTOSETUP=1, a deliberate opt-out; (c) a server start with Claude Code absent; (d) the fast path (no drift) and a held repair lock (another process repairs). Since the foreign-telemetry commit of TRDD-RGF48XSW the three foreign returns of ensureInstalled (a launch; a server start with a foreign setup; a server start under a switch armed for one) repair the entry first. The review gate has no kill-switch check: runReviewGate in src/cli/reviewGate.ts, and the main.ts dispatch of review-gate runs none before it (the launch check skips the verb). Still to read: what removes the entry (the uninstall-hooks flag) and whether that path warns.

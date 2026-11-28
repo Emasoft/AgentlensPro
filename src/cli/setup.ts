@@ -1033,8 +1033,9 @@ const stepData: StepDef = {
 }
 
 // TRDD-RGF48XSW: the review mod ships inside the installed package and is loaded through env.CLAUDE_CODE_PLUGIN_DIRS in the user settings.json (never an
-// npm postinstall script, never a marketplace). It never reads the kill switch: the owner ordered that the disabled state never disables the adversarial
-// review (RBBEX59R), so this repair runs under any switch exactly like the hooks. The hooks do not depend on this step: the review gate and supervisor are always
+// npm postinstall script, never a marketplace). It never reads the kill switch and it runs under a foreign telemetry setup: the owner ordered that the
+// review gate is never stopped or bypassed (2026-09-03) and that the disabled state never turns the review off (RBBEX59R). The entry is not telemetry and
+// moves no skill, so it is exempt from the telemetry-first stop. The hooks do not depend on this step: the review gate and supervisor are always
 // registered and stand down at run time, when the transcript of the turn they judge holds the mod prompt.submit attachment (reviewModLive.ts). A marketplace
 // copy of the mod is reported, never removed: the command is the owner's to run.
 const stepReviewMod: StepDef = {
@@ -1908,9 +1909,11 @@ function printDetection(ctx: Ctx): void {
 
 // ── Runner ──────────────────────────────────────────────────────────────────────────────────
 
-// stepOtel runs BEFORE hooks and skills: the telemetry verdict comes first, so a foreign setup stops the run
-// before anything else is installed (owner order 2026-10-02; the same order as autoSetup.ensureInstalled).
-const STEPS: StepDef[] = [stepEnvironment, stepData, stepSpoolMigration, stepOtel, stepReviewMod, stepHooks, stepStatusline, stepSkill, stepOldPackage, stepServerGuarded, stepSelfTest, stepMemoryCheck]
+// Order (owner orders): the telemetry verdict comes first (2026-10-02, the same order as autoSetup.ensureInstalled), so a foreign setup stops the run
+// before anything else is installed; stepOtel therefore runs BEFORE hooks and skills. ONE exception, stepReviewMod, which runs BEFORE stepOtel: the
+// review gate is never stopped or bypassed (2026-09-03, RBBEX59R: the off switch never turns the review off) and the mod entry is not telemetry, so a
+// foreign telemetry setup must not keep the review mod from being installed. Everything else stays behind the telemetry verdict.
+const STEPS: StepDef[] = [stepEnvironment, stepData, stepSpoolMigration, stepReviewMod, stepOtel, stepHooks, stepStatusline, stepSkill, stepOldPackage, stepServerGuarded, stepSelfTest, stepMemoryCheck]
 
 /** The five steps the auto-launch path may run on their own (autoSetup.ts) — a partial repair must
  *  not start the server or run the self-test, which is what a full runSetup would do. */

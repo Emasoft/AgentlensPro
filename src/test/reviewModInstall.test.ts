@@ -10,7 +10,9 @@ import { Step, detectDrift, ensureInstalled } from "../cli/autoSetup"
 import {
   PLUGIN_DIRS_KEY, REVIEW_CMD, REVIEW_MOD_DIR, SUPERVISOR_CMD, desiredPluginDirs, installAgents, installHooks, installReviewModDir, installSkills, reviewModDirDrift,
 } from "../cli/hookInstall"
+import { EXIT } from "../cli/cliErrors"
 import { agentlensDisabled, armKillSwitch } from "../cli/killSwitch"
+import { FOREIGN_REASON, killSwitchArmedForForeign } from "../cli/foreignTelemetry"
 import { ensureTelemetryConfig } from "../telemetryConfig"
 import { freePort } from "./helpers/freePort"
 
@@ -203,7 +205,7 @@ suite("review mod in the package — drift detection (missing, stale, broken)", 
     } finally { f.cleanup() }
   })
 
-  test("setup runs the review mod step before the hooks step, and a dry-run writes nothing", async () => {
+  test("setup --dry-run lists the review mod step and writes nothing", async () => {
     const f = makeFx()
     try {
       const o = await runSetup({
@@ -213,13 +215,12 @@ suite("review mod in the package — drift detection (missing, stale, broken)", 
       })
       const names = o.steps.map(s => s.step)
       assert.ok(names.includes("review-mod") && names.includes("hooks"), names.join(","))
-      assert.ok(names.indexOf("review-mod") < names.indexOf("hooks"), names.join(","))
       assert.ok(!fs.existsSync(f.settingsPath), "a dry-run wrote settings.json")
     } finally { f.cleanup() }
   })
 })
 
-suite("review mod in the package — the hooks do not depend on the mod", () => {
+suite("review mod in the package — the hooks do not depend on the mod, and a foreign telemetry setup does not stop it", () => {
   test("a marketplace copy in installed_plugins.json: the step reports the double load with the exact remove command and never edits the registry", async () => {
     const f = makeFx()
     try {
@@ -262,6 +263,98 @@ suite("review mod in the package — the hooks do not depend on the mod", () => 
         const cmds = (s.hooks?.[ev] ?? []).flatMap(m => m.hooks ?? []).map(h => h.command ?? "")
         assert.ok(cmds.some(c => c.startsWith(REVIEW_CMD) || c.startsWith(SUPERVISOR_CMD)), `${ev}: ${cmds.join(" | ")}`)
       }
+    } finally { f.cleanup() }
+  })
+
+  test("a FOREIGN telemetry setup (owner orders 2026-09-03 and 2026-10-02): the launch writes the mod entry, still exits CONFIG, parks the skills and installs nothing else", async () => {
+    const f = makeFx()
+    try {
+      await withEnv(f, async () => {
+        await installBaseline(f)
+        const cfg = readSettings(f)
+        cfg.env = { ...cfg.env, OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.corp.example/v1" }
+        writeSettings(f, cfg)
+        assert.strictEqual(entry(f), undefined)
+        const lines: string[] = []
+        assert.strictEqual(await ensureInstalled("launch", "budget", { ctx: f.ctx, stderr: l => { lines.push(l) } }), EXIT.CONFIG, lines.join("|"))
+        assert.ok(lines.some(l => l.startsWith("agentlenspro: restored review mod (")), lines.join("|"))
+        assert.strictEqual(entry(f), MOD, "the review mod entry is written under the foreign setup")
+        assert.strictEqual(readSettings(f).env?.OTEL_EXPORTER_OTLP_ENDPOINT, "https://otel.corp.example/v1", "the foreign value is never overwritten")
+        assert.ok(fs.existsSync(path.join(f.dataDir, "disabled-surfaces")), "everything else of the foreign stop still happens: the skills are parked")
+      })
+    } finally { f.cleanup() }
+  })
+
+  test("a FOREIGN telemetry setup whose review mod repair THROWS: one could-not-restore line, and the skills are still parked and the launch still exits CONFIG", async () => {
+    const f = makeFx()
+    try {
+      await withEnv(f, async () => {
+        await installBaseline(f)
+        const cfg = readSettings(f)
+        cfg.env = { ...cfg.env, OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.corp.example/v1" }
+        writeSettings(f, cfg)
+        const lines: string[] = []
+        const code = await ensureInstalled("launch", "budget", {
+          ctx: f.ctx, stderr: l => { lines.push(l) },
+          repair: async () => { throw new Error("settings write failed") },
+        })
+        assert.strictEqual(code, EXIT.CONFIG, lines.join("|"))
+        assert.ok(lines.some(l => l.startsWith("agentlenspro: could not restore review mod (settings write failed)")), lines.join("|"))
+        assert.ok(fs.existsSync(path.join(f.dataDir, "disabled-surfaces")), "the foreign stop still parks the skills")
+      })
+    } finally { f.cleanup() }
+  })
+
+  test("a FOREIGN telemetry setup on a SERVER start: the mod entry is written, the skip line still prints, and nothing is parked", async () => {
+    const f = makeFx()
+    try {
+      await withEnv(f, async () => {
+        await installBaseline(f)
+        const cfg = readSettings(f)
+        cfg.env = { ...cfg.env, OTEL_EXPORTER_OTLP_ENDPOINT: "https://otel.corp.example/v1" }
+        writeSettings(f, cfg)
+        assert.strictEqual(entry(f), undefined)
+        const lines: string[] = []
+        assert.strictEqual(await ensureInstalled("server", "server start", { ctx: f.ctx, stderr: l => { lines.push(l) } }), null, lines.join("|"))
+        assert.ok(lines.some(l => l.startsWith("agentlenspro: restored review mod (")), lines.join("|"))
+        assert.ok(lines.some(l => l.startsWith("agentlenspro: install check skipped except for the review mod entry: another telemetry setup is in place")), lines.join("|"))
+        assert.strictEqual(entry(f), MOD, "the review mod entry is written on a server start under the foreign setup")
+        assert.strictEqual(readSettings(f).env?.OTEL_EXPORTER_OTLP_ENDPOINT, "https://otel.corp.example/v1", "the foreign value is never overwritten")
+        assert.ok(!fs.existsSync(path.join(f.dataDir, "disabled-surfaces")), "a server start parks nothing")
+      })
+    } finally { f.cleanup() }
+  })
+
+  test("a SERVER start under a switch armed for a FOREIGN setup: only the review mod entry is repaired, and the switch stays armed", async () => {
+    const f = makeFx()
+    try {
+      await withEnv(f, async () => {
+        await installBaseline(f)
+        armKillSwitch(FOREIGN_REASON, f.dataDir)
+        const lines: string[] = []
+        const calls: Step[] = []
+        const code = await ensureInstalled("server", "server start", {
+          ctx: f.ctx, stderr: l => { lines.push(l) },
+          repair: async step => { calls.push(step); return { ok: true, detail: "spy" } },
+        })
+        assert.strictEqual(code, null, lines.join("|"))
+        assert.deepStrictEqual(calls, ["review-mod"], lines.join("|"))
+        assert.ok(lines.some(l => l.startsWith("agentlenspro: restored review mod (")), lines.join("|"))
+        assert.strictEqual(killSwitchArmedForForeign(f.dataDir), true, "a server start lifts no switch")
+      })
+    } finally { f.cleanup() }
+  })
+  test("setup runs the review mod step BEFORE the telemetry step (the one exception to telemetry-first), so a foreign setup cannot keep it out", async () => {
+    const f = makeFx()
+    try {
+      const o = await runSetup({
+        dryRun: true, home: f.home, dataDir: f.dataDir, settingsPath: f.settingsPath, skillsDir: f.ctx.skillsDir, agentsDir: f.ctx.agentsDir,
+        repoRoot: REPO_ROOT, pathEnv: f.pathEnv, uiPort: await freePort(), mcpPort: await freePort(), otlpPort: await freePort(), log: quiet,
+        telemetryProbe: { managedSettingsPaths: [f.managedPath], processEnv: {} },
+      })
+      const names = o.steps.map(s => s.step)
+      assert.ok(names.indexOf("review-mod") >= 0 && names.indexOf("review-mod") < names.indexOf("otel-env"), names.join(","))
+      assert.ok(names.indexOf("otel-env") < names.indexOf("hooks"), names.join(","))
     } finally { f.cleanup() }
   })
 })

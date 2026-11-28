@@ -352,8 +352,10 @@ suite('setup — fail-fast refusals (no silent continue)', () => {
       const ports = { ui: await freePort(), mcp: await freePort(), otlp: await freePort() }
       const outcome = await runSetup(setupOpts(f, ports))
       assert.strictEqual(outcome.exitCode, 1, 'must exit non-zero')
-      // The telemetry step runs FIRST (owner order 2026-10-02), so it is the one that refuses the unparseable file.
-      assert.strictEqual(stepOf(outcome, 'otel-env').verify, 'FAIL')
+      // The review mod step runs before the telemetry step (TRDD-RGF48XSW: the one exception to telemetry-first, owner orders 2026-09-03 and 2026-10-02) and
+      // reads settings.json too, so it is the one that refuses the unparseable file; the telemetry step is then not run.
+      assert.strictEqual(stepOf(outcome, 'review-mod').verify, 'FAIL')
+      assert.strictEqual(stepOf(outcome, 'otel-env').action, 'not run')
       assert.strictEqual(fs.readFileSync(f.settingsPath, 'utf8'), truncated, 'the unparseable file must not be touched')
       for (const name of ['hooks', 'skill', 'old-package', 'server', 'final-test']) {
         assert.strictEqual(stepOf(outcome, name).action, 'not run', `${name} must not run after the failure (fail-fast)`)

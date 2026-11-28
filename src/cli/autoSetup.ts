@@ -134,8 +134,8 @@ export function detectDrift(ctx: Ctx): Detection {
       if (!otel.converged) drifts.push({ piece: "telemetry env", step: "otel-env", reason: otel.found })
     }
     // TRDD-RGF48XSW: the review mod entry of the installed package in env.CLAUDE_CODE_PLUGIN_DIRS (missing, another path such as an old clone, or a
-    // directory with no .claude-plugin/plugin.json). No kill-switch test here: the disabled state never disables the adversarial review (owner order).
-    // A package that ships no mod is no drift here; setup reports it.
+    // directory with no .claude-plugin/plugin.json). No kill-switch test here: the disabled state never disables the adversarial review (owner order),
+    // and under a foreign telemetry setup ensureInstalled still repairs it (repairReviewModUnderForeign, on a launch and on a server start). A package that ships no mod is no drift here; setup reports it.
     const modDrift = reviewModDirDrift(settings === "absent" ? {} : settings, ctx.repoRoot)
     if (modDrift !== null) drifts.push({ piece: "review mod", step: "review-mod", reason: modDrift })
     // Item 5B: hook registrations stamped newer than this CLI are kept, not drift (the repair would never touch them, so counting them would re-run it on
@@ -224,13 +224,25 @@ async function defaultRepair(step: Step, ctx: Ctx): Promise<RepairOutcome> {
   return { ok: result.verify === "PASS", detail: result.detail ?? result.found }
 }
 
-/** The one stderr line of a repaired drift (the ensureInstalled loop). The detail follows the
+/** The one stderr line of a repaired drift (ensureInstalled loop, and repairReviewModUnderForeign). The detail follows the
  *  piece for otel-env and for review-mod: the latter carries the marketplace double-load warning (setup.ts stepReviewMod), which must reach the user at
  *  the one moment the entry is written. */
 function restoredLine(d: Drift, r: RepairOutcome): string {
   return r.ok
     ? `agentlenspro: restored ${d.piece} (${d.reason})${d.step === "otel-env" || d.step === "review-mod" ? ` — ${r.detail}` : ""}`
     : `agentlenspro: could not restore ${d.piece} (${r.detail}) — run \`agentlenspro setup\``
+}
+/** The ONE repair a foreign telemetry setup does not stop (TRDD-RGF48XSW): the review mod entry in env.CLAUDE_CODE_PLUGIN_DIRS. Owner orders: the review
+ *  gate is never stopped or bypassed (2026-09-03), the off switch never turns the review off (2026-11-03, TRDD-RBBEX59R), and the review mod must
+ *  always be installed and active (2026-11-28). It is not telemetry and parks nothing, so every foreign return of ensureInstalled runs it first, on a
+ *  launch and on a server start; everything else a foreign setup stops stays stopped (owner order 2026-10-02). Never throws: a throwing repair (a
+ *  settings write that fails) is reported in the restoredLine line, and the caller still does what it does next (the park and the arming). */
+async function repairReviewModUnderForeign(drifts: Drift[], ctx: Ctx, deps: AutoSetupDeps, say: (line: string) => void): Promise<void> {
+  const modDrift = drifts.find(d => d.step === "review-mod")
+  if (!modDrift) return
+  let r: RepairOutcome
+  try { r = await (deps.repair ?? defaultRepair)("review-mod", ctx) } catch (e) { r = { ok: false, detail: (e as Error).message.slice(0, 160) } }
+  say(restoredLine(modDrift, r))
 }
 /** The first failing step of a setup run as "<step>: <detail>" (the detail falls back to what was found); undefined when no step failed. */
 export function firstFailedStep(steps: StepResult[]): string | undefined {
@@ -285,7 +297,9 @@ const SERVER_START_SUBVERBS: ReadonlySet<string> = new Set(["start", "restart"])
  *  the per-launch check (maybeAutoSetup) because they are also reached from hooks; this runs for
  *  `server|daemon start|restart` only, and main.ts runs it AFTER the verb resolves (once the server answers, or once
  *  the `--supervise` child is spawned), so it never delays the start. Same gates as a launch — AGENTLENS_NO_AUTOSETUP,
- *  a switch armed for a foreign setup (an operator switch no longer gates it: it stops only collection), and here also "Claude Code absent". Never throws and never blocks, delays or fails the start:
+ *  a switch armed for a foreign setup (an operator switch no longer gates it: it stops only collection), and here also "Claude Code absent".
+ *  Under a foreign setup, or a switch armed for one, a server start still repairs the review mod entry and nothing else
+ *  (repairReviewModUnderForeign). Never throws and never blocks, delays or fails the start:
  *  it reports on stderr, in this order (the fourth and fifth items repeat for each repaired piece, in repair order, so the converged lines come immediately before their own otel-env step line, not before every other piece's line):
  *  - the stale-env warning, once, first: under Claude Code (CLAUDECODE=1) the shell value of a key whose settings.json value is ours differs from it (not gated on the trigger, so it fires for trigger "server"; it follows the D13 foreign-armed skip, so a server start under a foreign-armed flag never prints it);
  *  - one line per kept skill or agent (TRDD-YL3EWT6N item 4: the installed copy is newer than the shipped one, or an edited copy of the same version), only the first time for a given kind, name, installed stamp and shipped stamp (announceKeptSurfaces, hookInstall.ts);
@@ -328,7 +342,11 @@ export async function ensureInstalled(trigger: Trigger, verb: string, deps: Auto
     // successful launch lifts the flag, and before d2 the same launch installed fresh copies anyway, so it is accepted. A server start
     // never lifts, so a mismatch it created would persist until some launch or `enable` ran, however long the server stays up.
     // The read takes ctx.dataDir, the dir being converged, never the env default (TRDD-RBBEX59R R1).
-    if (trigger === "server" && killSwitchArmedForForeign(ctx.dataDir)) return null
+    if (trigger === "server" && killSwitchArmedForForeign(ctx.dataDir)) {
+      // The review mod entry is the one repair this skip does not cover (repairReviewModUnderForeign): it lifts no switch and restores no skill.
+      await repairReviewModUnderForeign(detectDrift(ctx).drifts, ctx, deps, say)
+      return null
+    }
 
     // STEP 1 — the telemetry verdict, before any other action.
     const first = detectDrift(ctx)
@@ -345,11 +363,15 @@ export async function ensureInstalled(trigger: Trigger, verb: string, deps: Auto
       // place to arm the kill-switch (that would refuse the very start the operator asked for). One line, then the
       // server starts; the next ordinary launch or `agentlenspro setup` reports the conflict in full.
       if (trigger === "server") {
-        say("agentlenspro: install check skipped: another telemetry setup is in place — run `agentlenspro setup` to see it")
+        await repairReviewModUnderForeign(first.drifts, ctx, deps, say)
+        say("agentlenspro: install check skipped except for the review mod entry: another telemetry setup is in place — run `agentlenspro setup` to see it")
         return null
       }
       const shell = first.conflicts.some(c => c.scope === "shell")
       if (!ctx.forceInstall || shell) {
+        // The ONE repair a foreign setup does not stop (repairReviewModUnderForeign, above); the 2026-10-02 order still holds for every other piece,
+        // and the return value below stays EXIT.CONFIG. It runs before the park and the arming, which still happen when it fails.
+        await repairReviewModUnderForeign(first.drifts, ctx, deps, say)
         // STEP 2a — FOREIGN and no (usable) --force-install-telemetry: park the skills, arm the kill-switch only if none stands,
         // write nothing, print the remedies, stop.
         // No "already armed, skip" shortcut (TRDD-RBBEX59R D15): disableForForeignTelemetry is idempotent on the park (a no-op when
