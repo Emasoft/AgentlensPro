@@ -8,7 +8,7 @@
 // classic.SessionStart, whatever its source; a real /clear, /resume or /branch does.
 import { expect, mock } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
-import type { On } from 'claude-code'
+import type { On, SessionMessage } from 'claude-code'
 
 export const CWD = '/nonexistent/agentlenspro-review-mod-test'
 export const SESSION = 'test-session-1'
@@ -63,15 +63,24 @@ export type Rig = {
   heldWrites: { at: string; lines: string[] }[][]
   // The context entries each prompt.submit carried when it reached the bottom of the hook chain (what the model reads).
   contexts: string[][]
+  // What every $.model.complete answers (TRDD-14468RRX): its text and usage.output_tokens; null = no text (empty-reply).
+  completeAnswer: { text: string; outputTokens: number } | null
+  // The maxTokens each $.model.complete call passed, in order.
+  completeMaxTokens: (number | undefined)[]
+  // The rows $.session.messages({ agentId }) answers for a subagent (any agent id).
+  agentRows: SessionMessage[]
+  // Every file write the mod made, path and text, in order: the display file of a subagent is among them (TRDD-14468RRX).
+  writes: { path: string; text: string }[]
 }
 
 export function rig(on: On, reviewText: string | null): Rig {
-  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, forkDelays: [], heldWrites: [], contexts: [] }
+  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], agentRows: [], writes: [] }
   // Events the mod passes on with next(e).
   on('turn.complete', () => ({ text: '' }))
   on('classic.UserPromptSubmit', () => ({}))
   on('classic.SessionStart', () => ({}))
   on('classic.Stop', () => ({}))
+  on('classic.SubagentStop', () => ({}))
   on('session.start', () => ({ cwd: CWD }))
   on('prompt.submit', ($, e) => {
     seen.contexts.push([...(e.context ?? [])])
@@ -113,13 +122,19 @@ export function rig(on: On, reviewText: string | null): Rig {
       ? { value: { isAnswered: false as const, reason: 'empty-reply' as const, usage: NO_USAGE } }
       : { value: { isAnswered: true as const, text, usage: USAGE } }
   })
-  on('model.complete', () => {
+  on('model.complete', ($, e) => {
     seen.called.push('model.complete')
-    return { value: { isAnswered: false as const, reason: 'empty-reply' as const, usage: NO_USAGE } }
+    seen.completeMaxTokens.push(e.maxTokens)
+    // completeAnswer null: the completion answers with no text (empty-reply), as every completion did before 14468RRX.
+    const answer = seen.completeAnswer
+    return answer === null
+      ? { value: { isAnswered: false as const, reason: 'empty-reply' as const, usage: NO_USAGE } }
+      : { value: { isAnswered: true as const, text: answer.text, usage: { ...USAGE, output_tokens: answer.outputTokens } } }
   })
-  on('session.messages', () => {
+  on('session.messages', ($, e) => {
     seen.called.push('session.messages')
-    return { value: [] }
+    // A subagent's own rows when the call names an agent; the main conversation reads as empty.
+    return { value: e.agentId ? seen.agentRows : [] }
   })
   on('session.model', () => {
     seen.called.push('session.model')
@@ -144,6 +159,7 @@ export function rig(on: On, reviewText: string | null): Rig {
   })
   on('fs.write', ($, e) => {
     seen.called.push('fs.write')
+    seen.writes.push({ path: e.path, text: e.text })
     if (e.path.endsWith(DISPLAY_NAME)) seen.displays.push(e.text)
     return { value: undefined }
   })

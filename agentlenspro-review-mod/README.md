@@ -130,7 +130,7 @@ and (d) alone bounds it to 2 reviews.
   prompt cache (at a 400k context, about 40k input-equivalent tokens per fork) plus its answer.
 - Subagent cost: one uncached `claude-sonnet-5-5` completion per reviewed subagent turn (three with a proposal),
   each about the agent's messages (up to ~60,000 characters) plus the git context (up to 40,000 characters) plus
-  its answer (up to 4,000 tokens), times the fan-out, plus one extra subagent turn per block or refused handback.
+  its answer (up to 10,000 tokens), times the fan-out, plus one extra subagent turn per block or refused handback.
   The usage table prices it with the `claude-sonnet-5` rates (pricing.ts has no `claude-sonnet-5-5` row; the
   longest-prefix rule picks `claude-sonnet-5`).
 - The fork repeats the main thread's last request, which does not contain the final answer; the final
@@ -146,9 +146,8 @@ and (d) alone bounds it to 2 reviews.
 
 ## Install
 
-```bash
-claude plugin install agentlenspro-review-mod@emasoft-plugins
-```
+The mod is to ship inside the agentlenspro npm package and load through `CLAUDE_CODE_PLUGIN_DIRS`, which the agentlenspro
+setup is to write.
 
 ## Changes
 
@@ -163,10 +162,20 @@ claude plugin install agentlenspro-review-mod@emasoft-plugins
 - **A measure plan longer than 8 assumptions says how many were not run** (`N more assumptions not run (the harness runs
   at most 8)`), and a raw plan longer than 2,000 characters says it was cut and how long it was. Up to 0.7.13 both were cut
   with no word.
-- Not changed: the output cap of the two `$.model.complete` reviews (subagent review, interrupted-turn fallback) stays at
-  4,000 tokens until the owner decides; the host reports no stop reason, so a review cut at that cap is not detected.
-- Tests: `tests/full-report.test.ts` (new, 5), `tests/test_show.py` (7 new, 4 updated; run it under `/usr/bin/python3`
-  3.9 too, since `hooks.json` runs a bare `python3`).
+- **The completion reviews have a cap of 10,000 tokens, and an answer that reached it says so** (TRDD-14468RRX). The
+  subagent review and the interrupted-turn fallback are `$.model.complete` calls. Their cap was 4,000 tokens and is 10,000
+  by owner order of 2026-11-28 ("put it at 10000"); left out, the host default would be 1,024. The host reports no stop
+  reason, so an answer whose `usage.output_tokens` reached the cap is taken as cut. It reaches the model and the user with
+  the first line `[review answer cut at the output limit of 10000 tokens; findings after the cut are missing]`.
+  - There is no retry.
+  - An answer that ended exactly at the cap is marked too.
+  - The proxy has not been checked against a live host. The host types document `usage.output_tokens` only as "Tokens the
+    call generated", and no real call has been seen to reach the cap.
+  - A cut answer whose verdict line says PASS is still treated as a PASS: only the line is added.
+  - The main review, a `$.model.fork`, is not checked: its cap is not known to the mod.
+- **The README no longer gives a marketplace install line** (see Install).
+- Tests: `tests/full-report.test.ts` (new, 5), `tests/cut-answer.test.ts` (new, 5), `tests/test_show.py` (7 new, 4
+  updated; run it under `/usr/bin/python3` 3.9 too, since `hooks.json` runs a bare `python3`).
 
 ### 0.7.13
 

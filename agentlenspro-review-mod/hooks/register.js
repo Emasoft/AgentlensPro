@@ -79,6 +79,13 @@ const MAX_ROUNDS = 2
 // usage table could only print "rate unknown for sonnet"; with the full id lookupRates prices it. claude-sonnet-5-5 has its
 // own RATES row (read $0.10/MTok; it used to prefix-fall to the claude-sonnet-5 row, whose $0.20 read is 2x high for it).
 const COMPLETION_MODEL = "claude-sonnet-5-5"
+// The output cap (maxTokens) of every $.model.complete this mod makes: the subagent review and measurement (complete) and the
+// interrupted-turn fallback. ONE constant, because the cut check (verdictOf) compares the answer with the cap its call passed.
+// 10000 by owner order 2026-11-28 ("put it at 10000", TRDD-14468RRX), replacing 4000. Left out, the host default would be 1024,
+// which cuts a review short. The host allows up to 64000 or the model's output limit (claude-sonnet-5-5: 128K), whichever is
+// lower. The reply is not streamed: the subagent call's 300 s timeoutMs bounds how long a long answer may take; the
+// interrupted-turn fallback passes none, so only the provider's own limit (10 min, mods docs) bounds it.
+const COMPLETION_MAX_TOKENS = 10000
 const DIFF_MAX = 40000
 const OBS_MAX = 4000
 const MAX_ASSUMPTIONS = 8
@@ -691,7 +698,9 @@ function callRecord(label, model, r) {
   return r.isAnswered ? { label, model, usage: r.usage } : { label, model, reason: r.reason }
 }
 
-// Returns { r, calls }: r is the final result, calls every attempt (the api-error retry bills on its own).
+// Returns { r, calls, cap }: r is the final result, calls every attempt (the api-error retry bills on its own), cap null: a
+// fork request takes no maxTokens and its output cap is the host's, not known to the mod, so the cut check of verdictOf does
+// not run for the main review (TRDD-14468RRX: out of scope until that cap can be read).
 async function fork($, prompt, label) {
   let r = await $.model.fork({ prompt })
   const calls = [callRecord(label, null, r)]
@@ -699,20 +708,22 @@ async function fork($, prompt, label) {
     r = await $.model.fork({ prompt })
     calls.push(callRecord(`${label} retry`, null, r))
   }
-  return { r, calls }
+  return { r, calls, cap: null }
 }
 
 // A subagent's review and measurement (0.6.0): one completion on an explicit model, retried once on an API error like a
-// fork. maxTokens is set because the default (1024) cuts a review short.
+// fork. maxTokens is set because the default (1024) cuts a review short. Returns { r, calls, cap }: cap is the maxTokens the
+// call passed, the one value the cut check reads (verdictOf), so the two cannot drift apart.
 async function complete($, prompt, label) {
-  const ask = () => $.model.complete({ model: COMPLETION_MODEL, prompt, maxTokens: SUBAGENT_MAX_TOKENS, timeoutMs: SUBAGENT_TIMEOUT_MS })
+  const cap = COMPLETION_MAX_TOKENS
+  const ask = () => $.model.complete({ model: COMPLETION_MODEL, prompt, maxTokens: cap, timeoutMs: SUBAGENT_TIMEOUT_MS })
   let r = await ask()
   const calls = [callRecord(label, COMPLETION_MODEL, r)]
   if (!r.isAnswered && r.reason === "api-error") {
     r = await ask()
     calls.push(callRecord(`${label} retry`, COMPLETION_MODEL, r))
   }
-  return { r, calls }
+  return { r, calls, cap }
 }
 
 // The model caller of one review cycle: the main thread forks (its conversation is in the prompt cache), a subagent
@@ -829,10 +840,33 @@ function parseVerdict(text) {
   return { ok: false, why: `unreadable verdict line: ${line.slice(0, 80)}` }
 }
 
+// The first line of a review answer that reached the output cap of its call (TRDD-14468RRX, coordinator 2026-11-28: such an
+// answer is never delivered as a complete review).
+const cutLine = (cap) => `[review answer cut at the output limit of ${cap} tokens; findings after the cut are missing]`
+
+// parseVerdict over a model answer, with the cut check. WHY a token count and not a stop reason: the host gives a mod's model
+// call no stop reason (ModelCompleteResult has none), so a completion whose usage.output_tokens reached the maxTokens the call
+// passed (`cap`) is taken as cut there, and the cut line goes ahead of its text, so the model, the user's display and the
+// report all carry it. An answer that ended exactly at the cap is marked too: the two cannot be told apart. No retry, by order.
+// `cap` null = a $.model.fork (the main review): its request takes no maxTokens and its cap is the host's, not known here, so
+// no check runs for it. A cut answer with no readable verdict says so in the reason it was not reviewed.
+function verdictOf(r, cap) {
+  // Fail loud, never quietly unchecked (coordinator 2026-11-28): a cap that is neither a positive number nor null (a caller that
+  // lost it) would make `>=` false and drop the cut line with no word. Every caller runs inside a try whose catch ends the review
+  // with the reason shown: reviewAtStop (failClosed), reviewSubagent (notReviewed), reviewInterrupted (defer). No path passes such
+  // a cap today (complete() returns the constant, fork() null), so no test reaches this line.
+  if (cap !== null && !(typeof cap === "number" && cap > 0)) throw new Error(`cut check: cap ${JSON.stringify(cap)} is not a positive number or null`)
+  const text = r.text.trim()
+  const cut = cap !== null && r.usage.output_tokens >= cap
+  const v = parseVerdict(cut ? `${cutLine(cap)}\n${text}` : text)
+  return cut && !v.ok ? { ...v, why: `${v.why} (the answer was cut at the output limit of ${cap} tokens)` } : v
+}
+
 async function runReview($, args, label = "review") {
   const f = await callModel($, args.subject, reviewPrompt(args), label)
   if (!f.r.isAnswered) return { ok: false, why: f.r.reason, calls: f.calls }
-  return { ...parseVerdict(f.r.text.trim()), calls: f.calls }
+  // f.cap is the maxTokens the call passed (a completion) or null (a fork, whose cap is not known): verdictOf.
+  return { ...verdictOf(f.r, f.cap), calls: f.calls }
 }
 
 // Puts a report the model has not seen into the ONE store (pendingAtom) that prompt.submit delivers from (0.5.2). A report
@@ -878,9 +912,11 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
       // A fork from the aborted conversation can fail; fall back to a plain completion over the transcript.
       let excerpt = ""
       try { excerpt = JSON.stringify((await $.session.messages()).slice(-40)).slice(-60000) } catch (err) { excerpt = `(messages unavailable: ${errText(err)})` }
-      const c = await $.model.complete({ model: COMPLETION_MODEL, system: reviewPrompt({ interrupted: true, lastMessage: null, scan, measure, pending: null, git, round: 1 }), prompt: `The interrupted conversation's last messages (JSON):\n${excerpt}`, maxTokens: 4000 })
+      // One local cap for the call and for the cut check, so the two cannot drift apart (verdictOf, TRDD-14468RRX).
+      const cap = COMPLETION_MAX_TOKENS
+      const c = await $.model.complete({ model: COMPLETION_MODEL, system: reviewPrompt({ interrupted: true, lastMessage: null, scan, measure, pending: null, git, round: 1 }), prompt: `The interrupted conversation's last messages (JSON):\n${excerpt}`, maxTokens: cap })
       calls.push(callRecord("review (interrupted, completion)", COMPLETION_MODEL, c))
-      res = c.isAnswered ? parseVerdict(c.text.trim()) : { ok: false, why: `fork: ${res.why}; completion: ${c.reason}` }
+      res = c.isAnswered ? verdictOf(c, cap) : { ok: false, why: `fork: ${res.why}; completion: ${c.reason}` }
     }
     if (!res.ok) { await defer($, `interrupted turn: ${res.why}`, null, scan.proposal); return }
     const text = `${measure ? measure + "\n\n" : ""}[AGENTLENSPRO-REVIEW-REPORT] (run by the harness, interrupted turn)\n${res.text}`
@@ -1061,7 +1097,6 @@ async function reviewAtStop($, e, sink) {
 // the agent's own `$.session.messages({ agentId })` rows (measured working at SubagentStop for typed agents), not the
 // agent_transcript_path file, whose last record is often not written yet when the hook runs (probe-060 A3). An agent
 // that ends with text is reviewed at its SubagentStop; one that reports with SubagentHandback at that tool call.
-const SUBAGENT_MAX_TOKENS = 4000
 const SUBAGENT_TIMEOUT_MS = 300000
 const MAX_CONCURRENT_SUBAGENT_REVIEWS = 2
 // How long a subagent turn waits for a review slot before its review is handed to the parent: 10 minutes.
