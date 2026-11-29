@@ -20,7 +20,7 @@ import { spawn, spawnSync } from 'child_process'
 import { agentlensDisabled, armKillSwitch } from '../cli/killSwitch'
 import { REVIVE_LOCK_TTL_MS } from '../cli/hookHandlers'
 import {
-  parseStatuslineArgs, innerNeedsShell, toStatuslineRecord, captureStatusline, STATUSLINE_EV, SUBAGENT_STATUSLINE_EV, STATUSLINE_ENDPOINT,
+  parseStatuslineArgs, toStatuslineRecord, captureStatusline, STATUSLINE_EV, SUBAGENT_STATUSLINE_EV, STATUSLINE_ENDPOINT,
 } from '../cli/statuslineCapture'
 import { freePort } from './helpers/freePort'
 import {
@@ -415,26 +415,27 @@ suite('statusline capture — N failed POSTs under the armed switch start exactl
   })
 })
 
-suite('statusline capture — inner command: shell always, exec when plain (gh#26, TRDD-41SD57RL)', () => {
+suite('statusline capture — inner command always runs through $SHELL -c (gh#26, TRDD-41SD57RL)', () => {
   const cliJs = path.join(__dirname, '..', '..', '..', 'standalone', 'cli.js')
   const available = fs.existsSync(cliJs)
   const env = { ...process.env, AGENTLENS_UI_URL: 'http://127.0.0.1:1', AGENTLENS_STATUSLINE_TIMEOUT_MS: '150' }
 
-  test('innerNeedsShell: plain words qualify for exec, any shell syntax keeps the plain script', () => {
-    for (const plain of ['/bin/echo hi', 'node  script.js  --flag value', '/usr/bin/true', 'python3 ~/.claude/statusline.py']) {
-      assert.strictEqual(innerNeedsShell(plain), false, plain)
-    }
-    // One probe per character of the documented set, plus a leading env assignment and empty input.
-    for (const syn of ['a | b', 'a & b', 'a ; b', 'a < f', 'a > f', '(a)', 'echo $HOME', 'echo `x`', 'a\\ b',
-      'echo "a b"', "echo 'a b'", 'ls *.js', 'ls ?', 'ls [a]', 'echo {a,b}', 'ls ~', 'cat a~/b', 'ls ~user/x', 'a # c', 'FOO=1 a', 'a --x=y',
-      'a\nb', '', '   ']) {
-      assert.strictEqual(innerNeedsShell(syn), true, JSON.stringify(syn))
+  test('the shell runs a lone simple command in place: its parent is the wrapper, no shell between', function () {
+    if (!available) return this.skip()
+    // The cancel path forwards a signal to our child and relies on that child being the program
+    // (measured 2026-11-29 for sh, zsh and bash). The inner sh prints its parent pid; it is the
+    // wrapper's own pid only when the outer shell replaced itself with the inner command.
+    for (const shell of ['/bin/sh', '/bin/zsh', '/bin/bash'].filter(s => fs.existsSync(s))) {
+      const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', "/bin/sh -c 'echo $PPID'"], {
+        input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: shell },
+      })
+      assert.strictEqual(r.stdout.trim(), String(r.pid), `${shell} ran the lone command in place`)
     }
   })
 
-  test('a plain command is exec\'d: the shell replaces itself, so the wrapper\'s child is the program', async function () {
+  test('a cancel sent to the wrapper alone ends the inner program', async function () {
     if (!available) return this.skip()
-    this.timeout(15_000)
+    this.timeout(30_000)
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'al-sl-exec-'))
     const snapFile = path.join(dir, 'ps.txt')
     const child = spawn(process.execPath, [cliJs, 'statusline', '--inner', 'sleep 30'], {
@@ -445,17 +446,18 @@ suite('statusline capture — inner command: shell always, exec when plain (gh#2
       child.stdin.end(JSON.stringify(SAMPLE))
       const exited = new Promise<{ code: number | null; signal: string | null }>(r => child.on('exit', (code, signal) => r({ code, signal })))
       let seen = ''
-      for (let i = 0; i < 60 && !sleepPid; i++) {
+      // Poll up to 10 s: on a loaded host node, the shell and sleep can take seconds to start.
+      for (let i = 0; i < 200 && !sleepPid; i++) {
         await new Promise(r => setTimeout(r, 50))
         // Snapshot the process table to a file, then parse the file (never pgrep / ps | grep).
-        fs.writeFileSync(snapFile, spawnSync('ps', ['-eo', 'pid,ppid,command'], { encoding: 'utf-8' }).stdout)
+        fs.writeFileSync(snapFile, spawnSync('ps', ['-ww', '-eo', 'pid,ppid,command'], { encoding: 'utf-8' }).stdout)
         const rows = fs.readFileSync(snapFile, 'utf-8').split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(m => m !== null)
         const kids = rows.filter(m => Number(m![2]) === child.pid)
         seen = kids.map(m => m![3]).join(' | ')
-        const hit = kids.find(m => m![3].startsWith('sleep'))
+        const hit = kids.find(m => /^(\S*\/)?sleep(\s|$)/.test(m![3]))
         if (hit) sleepPid = Number(hit[1])
       }
-      assert.ok(sleepPid > 1, `the wrapper's child must be the exec'd program (command starting with sleep), not the shell; saw: ${seen}`)
+      assert.ok(sleepPid > 1, `the wrapper's child must be the program itself (the shell ran the lone command in place); saw: ${seen || '(none)'}`)
       child.kill('SIGTERM')
       const res = await exited
       assert.strictEqual(res.code, 128 + 15, `exit code is 128+SIGTERM, got ${JSON.stringify(res)}`)
@@ -497,7 +499,16 @@ suite('statusline capture — inner command: shell always, exec when plain (gh#2
     assert.strictEqual(dead.stdout, '')
   })
 
-  test('a plain command that is not a binary exits 127, as `exec missing` does under sh', function () {
+  test('an inner command killed by a signal is reported as 128+n, as a shell reports it', function () {
+    if (!available) return this.skip()
+    // The shell kills itself, so the wrapper sees a signal and no exit code; the old handler reported 0.
+    const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'kill -9 $$'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/bin/sh' },
+    })
+    assert.strictEqual(r.status, 128 + 9)
+  })
+
+  test('a command that is not a binary exits 127, as the shell reports it', function () {
     if (!available) return this.skip()
     const missing = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'agentlens-no-such-command-xyz'], {
       input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/bin/sh' },

@@ -276,55 +276,36 @@ export function parseStatuslineArgs(argv: string[]): { inner: string | null; sub
   return { inner, subagent }
 }
 
-/** True when `inner` must go through a shell: any shell syntax at all (pipe, redirect, quote, glob,
- *  expansion, comment, escape, `VAR=x cmd` assignment via `=`, newline) or nothing to run.
- *  WHY quoting forces the shell: splitting `printf "a b"` correctly needs a quote parser, and
- *  this file deliberately has none — a hand-rolled one would drift from the shell's own rules and
- *  silently mangle a user's status line. Anything not provably plain goes to the shell, as before. */
-export function innerNeedsShell(inner: string): boolean {
-  // A word-start `~/` is plain: the shell still expands it under `exec` (runInner always runs the shell), so it needs no
-  // quote parser, and `python3 ~/.claude/statusline.py`, the command the issue measured, can take the exec form (gh#26).
-  return inner.trim() === '' || /[|&;<>()$`\\"'*?[\]{}~#=\n\r]/.test(inner.replace(/(^|\s)~\//g, '$1/'))
-}
-
-/** Words `exec <word> ...` cannot run: shell builtins and reserved words. A command starting with one
- *  keeps its plain form (`exit 3` must exit 3, not fail to exec). */
-const EXEC_UNSAFE_WORDS: ReadonlySet<string> = new Set([
-  'exit', 'return', 'cd', 'set', 'unset', 'export', 'readonly', 'local', 'declare', 'typeset', 'eval', 'exec',
-  'source', '.', ':', 'read', 'wait', 'trap', 'shift', 'alias', 'unalias', 'ulimit', 'umask', 'builtin', 'command',
-  'type', 'times', 'hash', 'jobs', 'fg', 'bg', 'break', 'continue', 'if', 'then', 'else', 'elif', 'fi', 'for',
-  'while', 'until', 'do', 'done', 'case', 'esac', 'function', 'time', '!',
-])
-
 /** Signals on which an in-flight inner command is reaped with us, and their numbers for the
  *  conventional 128+n exit code. */
 const REAPED_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGHUP', 'SIGINT']
 
 /** Run the inner status-line command with our stdin, inheriting stdout so its bytes reach Claude
- *  Code untouched. Resolves with its exit code.
+ *  Code untouched. Resolves with its exit code; an inner command killed by a signal resolves
+ *  128+n, the status a shell reports for it.
  *
- *  WHY `$SHELL -c` ALWAYS, and `exec` for a plain command (gh#26 item 1, TRDD-41SD57RL). A direct
- *  spawn of argv[0] would skip what `$SHELL -c` does first: zsh reads ~/.zshenv, bash reads
- *  $BASH_ENV (PATH, pyenv, Homebrew python) and `~` is expanded, so it can run a DIFFERENT `python3`
- *  with no signal. So the shell always starts; for a plain command whose first word is not a
- *  builtin or keyword the script is `exec <inner>`: the shell does everything it did before, then
- *  REPLACES ITSELF with the program, which is one process fewer per refresh at steady state.
+ *  WHY `$SHELL -c` ALWAYS (gh#26 item 1, TRDD-41SD57RL). A direct spawn of argv[0] would skip what
+ *  `$SHELL -c` does first: zsh reads ~/.zshenv, bash reads $BASH_ENV (PATH, pyenv, Homebrew python)
+ *  and `~` is expanded, so it can run a DIFFERENT `python3` with no signal. No `exec` prefix is
+ *  added: measured on macOS (2026-11-29), sh, zsh and bash given a lone simple command under -c
+ *  already replace themselves with it (its parent is our process, no shell in between). The prefix
+ *  bought nothing there, and a builtin missing from a hand-kept list of words `exec` cannot run
+ *  (zsh `print`, bash `shopt`) would have broken the status line.
  *
  *  WHY the cancel handling is this narrow (gh#26 and its review). The docs say only that Claude
  *  Code cancels the in-flight script: no signal, no pid-versus-group. So the child stays in OUR
  *  process group: a group kill aimed at us still reaps everything, as before. A catchable signal
- *  (SIGTERM/SIGHUP/SIGINT) sent to our pid alone is forwarded to the child (under `exec` the child
- *  IS the status-line program), then we exit 128+n; the handlers are removed when the child ends.
- *  NOT covered: SIGKILL (nothing runs), and a shell pipeline's grandchildren on a pid-only signal.
- *  A `detached` child in its own group would reap those, but it would ESCAPE a group kill aimed at
- *  us: that trades a known path for an unknown one, so it is not used. */
+ *  (SIGTERM/SIGHUP/SIGINT) sent to our pid alone is forwarded to the child (for a lone simple
+ *  command the shell has replaced itself, so the child IS the status-line program), then we exit
+ *  128+n; the handlers are removed when the child ends. NOT covered: SIGKILL (nothing runs), a
+ *  shell that does not run a lone command in place, and a compound command's grandchildren on a
+ *  pid-only signal. A `detached` child in its own group would reap those, but it would ESCAPE a
+ *  group kill aimed at us: that trades a known path for an unknown one, so it is not used. */
 function runInner(inner: string, payload: Buffer): Promise<number> {
   return new Promise((resolve) => {
-    const firstWord = inner.trim().split(/\s+/)[0]
-    const script = !innerNeedsShell(inner) && !EXEC_UNSAFE_WORDS.has(firstWord) ? `exec ${inner.trim()}` : inner
     let child: ChildProcess
     try {
-      child = spawn(process.env.SHELL || '/bin/sh', ['-c', script], { stdio: ['pipe', 'inherit', 'inherit'] })
+      child = spawn(process.env.SHELL || '/bin/sh', ['-c', inner], { stdio: ['pipe', 'inherit', 'inherit'] })
     } catch {
       return resolve(0) // could not spawn — see the exit-code note in runStatuslineCommand
     }
@@ -343,7 +324,8 @@ function runInner(inner: string, payload: Buffer): Promise<number> {
     child.stdin?.on('error', () => { /* child closed stdin early */ })
     try { child.stdin?.end(payload) } catch { /* same */ }
     child.on('error', () => finish(0))
-    child.on('close', (code) => finish(typeof code === 'number' ? code : 0))
+    // A child killed by a signal has no exit code: report 128+n, as a shell would, not 0 (gh#26 review).
+    child.on('close', (code, signal) => finish(typeof code === 'number' ? code : signal ? 128 + os.constants.signals[signal] : 0))
   })
 }
 
