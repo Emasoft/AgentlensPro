@@ -20,7 +20,7 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { readCurrentTurn, readTranscriptTail, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, hookAgentCannotSpawn } from './reviewGate'
+import { readCurrentTurn, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, hookAgentCannotSpawn } from './reviewGate'
 import type { AssistantContentBlock } from './reviewGate'
 import { textArms, recordWrite } from './reviewGateTriggers'
 import { reviewModLive } from './reviewModLive'
@@ -204,6 +204,34 @@ async function readStdin(stream: NodeJS.ReadStream): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
+/** Did the review mod run in the turn this supervisor judges? Then it stays silent (gh#34: it said "Spawn the review fork now" while the mod said not to).
+ *  SIGNAL: a hook_additional_context attachment of hook prompt.submit whose first string starts "[agentlenspro-review-mod]". Claude Code itself writes that entry
+ *  into the transcript for every prompt the mod handled, so a quotation of the tag in a prompt, a tool result or assistant text (other entry types) cannot produce
+ *  it; reviewModLive judges by entry structure and lets the mod's own veto row (a Stop it blocked for lack of a review) keep the supervisor talking.
+ *  PRESENCE-BASED BY DESIGN (commit 8625a039): the entry says the mod is loaded, not that this turn was reviewed. The mod delivers the review of a turn, or a note
+ *  that it did not review it, at the NEXT prompt.submit, after this hook has run, so no per-turn result exists to credit here; that next report covers a turn the
+ *  mod missed.
+ *  WHY the window is the lines of THIS scan and not reviewModLive(stdin): reviewModLive anchors on the stdin prompt_id and, on UserPromptSubmit, judges "the latest
+ *  entry whose promptId differs". A UserPromptSubmit fired MID-turn (a task notification absorbed into the running turn) carries the running turn's own promptId, so
+ *  that rule judged the turn BEFORE it while scanSupervision judged the running one: replayed on a real transcript cut at such a prompt, the same file stayed silent
+ *  with a fresh prompt_id and raised "12 change(s)... Spawn the review fork now" with the running turn's. A mid-turn user entry with its OWN promptId makes that
+ *  window a stub with no attachment. Anchoring on the first promptId of the lines the scan already judged removes the disagreement by construction.
+ *  WHAT IT MISSES: (1) a session whose mod loaded after it started has no attachment, so the supervisor warns as before (a double review is the accepted failure);
+ *  (2) a later entry with a foreign promptId ends reviewModLive's window, so a veto row after it is not seen (silent where the mod blocked; the gate runs its own
+ *  check, the supervisor is advisory); (3) the real stdin prompt_id of a mid-turn hook was not captured: that it equals the running turn's id is inferred from the replay. */
+export function reviewModLiveInTurn(lines: string[]): boolean {
+  let promptId = ''
+  for (const line of lines) {
+    let e: { promptId?: unknown; isSidechain?: unknown } | null
+    try { e = JSON.parse(line) as typeof e } catch { continue }
+    if (e?.isSidechain === true) continue
+    if (typeof e?.promptId === 'string' && e.promptId !== '') { promptId = e.promptId; break }
+  }
+  if (promptId === '') return false
+  // 'Stop' makes reviewModLive judge exactly this promptId; transcript_path only has to be non-empty, the reader returns the lines already read.
+  return reviewModLive({ hook_event_name: 'Stop', prompt_id: promptId, transcript_path: 'judged-turn-lines' }, () => lines)
+}
+
 /**
  * Entry point. Registered on BOTH `UserPromptSubmit` and `Stop`, and it NEVER blocks on either.
  *
@@ -219,8 +247,6 @@ async function readStdin(stream: NodeJS.ReadStream): Promise<Buffer> {
 export async function runReviewSupervisor(): Promise<number> {
   let input: SupervisorInput = {}
   try { input = JSON.parse((await readStdin(process.stdin)).toString('utf8')) as SupervisorInput } catch { /* keep defaults */ }
-  // The review mod ran in the turn this hook judges (transcript attachment, TRDD-RGF48XSW): nothing to supervise, and nothing to say on stdout. See reviewModLive.ts.
-  if (reviewModLive(input, readTranscriptTail)) return 0
   const transcript = typeof input?.transcript_path === 'string' ? input.transcript_path : ''
   const event = String(input?.hook_event_name ?? input?.hookEventName ?? '')
   const transcriptExists = transcript !== '' && fs.existsSync(transcript)
@@ -231,11 +257,14 @@ export async function runReviewSupervisor(): Promise<number> {
   // prompts: the file was born 0.5-6.4 s after the warning fired), so there is no completed turn to judge yet, and
   // treating it as unreadable raised a false warning. Stop keeps the warning: by then the turn should have been
   // written, so a missing file there is a real fault (expected, not measured). An empty transcript_path stays
-  // unreadable on every event. No early return: judge() must still run, so the gate-not-registered alarm fires on
+  // unreadable on every event. No early return on a missing transcript: judge() must still run, so the gate-not-registered alarm fires on
   // a first prompt too.
   let lines: string[] | null = null
   if (transcriptExists) lines = readCurrentTurn(transcript, { skipUnstartedTurn: true, warnNoTurnStart: true })
   else if (transcript !== '' && event === 'UserPromptSubmit') lines = []
+  // gh#34: stand down when the review mod ran in the turn THIS scan judges. Decided on the SAME `lines` the scan below reads (see reviewModLiveInTurn), never on a
+  // window of reviewModLive's own: the two windows differed on a UserPromptSubmit fired mid-turn.
+  if (lines !== null && reviewModLiveInTurn(lines)) return 0
   const scan = lines ? scanSupervision(lines, hookCwd(input)) : { work: 0, forks: 0, unreviewed: 0 }
   const registered = gateIsRegistered(settingsCascade(process.cwd()), p => fs.readFileSync(p, 'utf8'))
   const verdict = judge(scan, registered, lines !== null)
