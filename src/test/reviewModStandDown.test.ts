@@ -166,5 +166,9 @@ suite("review-supervisor stands down at run time when the transcript shows the r
     assert.ok(warns(await hook(f, noId, supervisor)), "no prompt_id")
     f.write([turnStart(P1), attachment({ hookName: "UserPromptSubmit" }), editTurn(P1)])
     assert.ok(warns(await hook(f, event("Stop", P1), supervisor)), "a command hook attachment")
+    const upsNoId = event("UserPromptSubmit", P2)
+    delete upsNoId.prompt_id
+    f.write([turnStart(P1), attachment(), editTurn(P1), turnStart(P2)])
+    assert.ok(warns(await hook(f, upsNoId, supervisor)), "UserPromptSubmit with no prompt_id")
   })
 })

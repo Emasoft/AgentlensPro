@@ -220,7 +220,7 @@ async function readStdin(stream: NodeJS.ReadStream): Promise<Buffer> {
  *  window a stub with no attachment. Anchoring on the first promptId of the lines the scan already judged removes the disagreement by construction.
  *  WHAT IT MISSES: (1) a session whose mod loaded after it started has no attachment, so the supervisor warns as before (a double review is the accepted failure);
  *  (2) a later entry with a foreign promptId ends reviewModLive's window, so a veto row after it is not seen (silent where the mod blocked; the gate runs its own
- *  check, the supervisor is advisory); (3) the real stdin prompt_id of a mid-turn hook was not captured: that it equals the running turn's id is inferred from the replay. */
+ *  check, the supervisor is advisory); (3) that a mid-turn UserPromptSubmit carries the running turn's id is inferred from a replay, not measured; the stdin check below therefore only asks it for a non-empty prompt_id. */
 export function reviewModLiveInTurn(lines: string[], stdin?: { event: string; promptId: unknown }): boolean {
   let promptId = ''
   for (const line of lines) {
