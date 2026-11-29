@@ -370,6 +370,10 @@ export function declaredToolsHaveAgent(front: string): boolean | null {
 // first directory that holds `.git` (a worktree's `.git` is a file and counts too), or at `/` when there is no
 // repository. Keyed on the FILE NAME like the user lookup in agentCannotSpawn, although Claude Code keys an
 // agent on its `name` field and also scans subfolders (gh#24, TRDD-EYBPFPJK).
+// Outside a repository the walk can therefore read an unrelated ancestor's file. That direction RELEASES a
+// review; it is accepted because the MAIN session's gate still demands a review of a worker's writes when that
+// worker returns. Only a worker the main session spawned gets that second check; one spawned by another
+// subagent does not.
 function readProjectAgentDef(startDir: string, bare: string): string | null {
   for (let dir = path.resolve(startDir); ; dir = path.dirname(dir)) {
     try { return fs.readFileSync(path.join(dir, '.claude', 'agents', `${bare}.md`), 'utf8') } catch { /* not in this directory */ }

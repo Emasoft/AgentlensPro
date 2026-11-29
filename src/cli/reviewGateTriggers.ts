@@ -323,6 +323,10 @@ export const PKG_WRITE_VERBS = ['add', 'remove', 'uninstall', 'rm', 'un', 'link'
 const GIT_WRITE = new Set(GIT_WRITE_SUBCOMMANDS)
 const GH_MUTATING = new Set(GH_MUTATING_VERBS)
 const PKG_WRITE = new Set(PKG_WRITE_VERBS)
+// Flags of `gh api` that take a separate value: the token after one is that value, never the endpoint.
+// Checked against `gh api --help` on 2026-11-29; its boolean flags (--include, --paginate, --silent, --slurp,
+// --verbose, --allow-escape-sequences) are left out on purpose, so the endpoint after one is still found.
+const GH_API_VALUE_FLAGS = new Set(['-X', '--method', '-f', '-F', '--field', '--raw-field', '-H', '--header', '--input', '-q', '--jq', '-t', '--template', '--hostname', '--cache', '-p', '--preview'])
 // gh api picks its METHOD from the flags when none is given. `gh api --help` (read 2026-11-29):
 // "The default HTTP request method is GET normally and POST if any parameters were added". So an
 // explicit method decides (`-X GET` / `--method=GET` is a read, any other method a write), and with
@@ -336,18 +340,25 @@ const PKG_WRITE = new Set(PKG_WRITE_VERBS)
 function ghApiIsMutating(args: string[]): boolean {
   let hasParams = false
   let hasInput = false
-  for (let i = 0; i < args.length; i++) {
+  let method: string | undefined
+  let endpoint: string | undefined
+  for (let i = 1; i < args.length; i++) {
     const a = args[i]
-    let method: string | undefined
-    if (a === '-X' || a === '--method') method = args[i + 1]
+    // The LAST method flag wins, as in gh's flag parser: `-X GET ... -X DELETE` is a DELETE.
+    // A trailing `-X` with no value keeps the method seen before it (gh itself rejects that call).
+    if (a === '-X' || a === '--method') { if (args[i + 1] !== undefined) method = args[i + 1] }
     else if (a.startsWith('-X')) method = a.slice(2)
     else if (a.startsWith('--method=')) method = a.slice('--method='.length)
-    if (method !== undefined) return !/^get$/i.test(method)
     if (a === '--input' || a.startsWith('--input=')) hasInput = true
     else if (/^(-f|-F|--field|--raw-field)$/.test(a) || /^-[fF]./.test(a) || /^--(field|raw-field)=/.test(a)) hasParams = true
+    if (GH_API_VALUE_FLAGS.has(a)) i++
+    else if (endpoint === undefined && !a.startsWith('-')) endpoint = a
   }
+  if (method !== undefined) return !/^get$/i.test(method)
   if (!hasParams && !hasInput) return false
-  if (args.includes('graphql')) return hasInput || args.some((a) => /\bmutation\b/.test(a) || /=@/.test(a))
+  // THE ENDPOINT decides graphql, not any argument: `args.includes('graphql')` sent a REST write whose flag
+  // value was the word graphql (`-f title=x --jq graphql`) down the graphql branch, where it passed as a read.
+  if (endpoint === 'graphql') return hasInput || args.some((a) => /\bmutation\b/.test(a) || /=@/.test(a))
   return true
 }
 // Prefix words that are not the command: wrappers, and the shell keywords that head a compound

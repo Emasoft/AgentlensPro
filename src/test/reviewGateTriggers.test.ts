@@ -130,6 +130,8 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['gh api graphql -f query=\'mutation{x}\'', 'gh api (mutating)'],     // a graphql mutation
     ['gh api graphql --input q.json', 'gh api (mutating)'],               // a graphql body the gate cannot read
     ['gh api graphql -F query=@q.graphql', 'gh api (mutating)'],          // a graphql query read from a file
+    ['gh api repos/a/b/issues -f title=x --jq graphql', 'gh api (mutating)'], // a flag VALUE of graphql is not the graphql endpoint
+    ['gh api -X GET -X DELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'], // the last method flag wins
     ['gh workflow run publish.yml', 'gh workflow run'],
     ['agentlenspro --install-hooks', 'agentlenspro config write'],
     ['agentlenspro setup', 'agentlenspro config write'],
