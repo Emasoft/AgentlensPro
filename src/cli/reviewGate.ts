@@ -364,26 +364,32 @@ export function declaredToolsHaveAgent(front: string): boolean | null {
   return inline.replace(/^\[/, '').replace(/\]$/, '').split(',').map(strip).includes('Agent')
 }
 
-// An agent's IDENTITY is the `name:` field of its frontmatter, not its file name: "identity comes only from the
-// `name` frontmatter field", and `.claude/agents/` and `~/.claude/agents/` are "scanned recursively", subfolders
-// included (sub-agents docs, read 2026-11-29). Looking up `<type>.md` missed every agent whose file is named
-// otherwise or sits in a subfolder, and could read a file that declares a DIFFERENT name (gh#24, TRDD-EYBPFPJK).
-// A file with no `name:` still answers to its own file stem, the shape older hand-made agents and tests use.
+// An agent's IDENTITY is the `name:` field of its frontmatter, never its file name: `name` is required ("Only
+// `name` and `description` are required"), "Hooks receive this value as `agent_type`. The filename doesn't have to
+// match", and `.claude/agents/` and `~/.claude/agents/` are "scanned recursively" (sub-agents docs, chapter.md lines
+// 318 and 312, read 2026-11-29). Looking up `<type>.md` missed every agent whose file is named otherwise or sits in
+// a subfolder, and read a file that declares a DIFFERENT name (gh#24, TRDD-EYBPFPJK). A file without `name:` is no
+// agent, so it never answers to its file stem. A quoted value and a trailing YAML comment are handled; a folded or
+// next-line value (`name: >`) is not, and such an agent stays unresolved, which for a bare name means demanded.
 function agentDefName(text: string): string | null {
   const fm = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'))
   const m = fm === null ? null : /^name:[ \t]*(.*?)[ \t]*$/m.exec(fm[1])
-  return m === null ? null : m[1].replace(/^(['"])(.*)\1$/, '$2')
+  if (m === null) return null
+  const quoted = /^(['"])(.*?)\1(?:[ \t]+#.*)?$/.exec(m[1])
+  return quoted !== null ? quoted[2] : m[1].replace(/[ \t]+#.*$/, '')
 }
 
 // The definition of agent `bare` inside ONE agents directory, searched the way Claude Code scans it. Symlinked
-// files and folders are followed (installers link agents in); the depth cap stops a symlink cycle. When two files
-// declare the same name the first one read wins, as in Claude Code, whose order there is undocumented.
+// files and folders are followed (installers link agents in); the depth cap stops a symlink cycle, and entries whose
+// name starts with `.` are skipped, so a versioned agents folder's `.git` is never walked. Skipping every dot
+// entry, not only `.git`, is a guess: the docs do not say whether Claude Code loads a dot folder. When two files declare
+// the same name the first one read wins, as in Claude Code, whose order there is undocumented.
 function readAgentDefIn(agentsDir: string, bare: string): string | null {
-  let byStem: string | null = null
   const walk = (dir: string, depth: number): string | null => {
     let names: string[]
     try { names = fs.readdirSync(dir) } catch { return null }
     for (const n of names) {
+      if (n.startsWith('.')) continue
       const p = path.join(dir, n)
       let st: fs.Stats
       try { st = fs.statSync(p) } catch { continue }
@@ -395,13 +401,11 @@ function readAgentDefIn(agentsDir: string, bare: string): string | null {
       if (!st.isFile() || !n.endsWith('.md')) continue
       let text: string
       try { text = fs.readFileSync(p, 'utf8') } catch { continue }
-      const name = agentDefName(text)
-      if (name === bare) return text
-      if (name === null && byStem === null && n === `${bare}.md`) byStem = text
+      if (agentDefName(text) === bare) return text
     }
     return null
   }
-  return walk(agentsDir, 0) ?? byStem
+  return walk(agentsDir, 0)
 }
 
 // PROJECT SCOPE, as Claude Code finds it: "Project subagents are discovered by walking up from the current
@@ -442,8 +446,8 @@ export function agentCannotSpawn(
   // cleverer probe: greppable, and it fails VISIBLY on a rename where a missing file fails silently.
   if (BUILTIN_WITHOUT_AGENT_TOOL.has(bare)) return true
   // CACHE FIRST FOR A NAMESPACED TYPE — the plugin's own definition is authoritative for it, and
-  // agentsDir is keyed on the BARE name, so `someplugin:known` and `otherplugin:known` both hit one
-  // `~/.claude/agents/known.md`. With 38 generically-named user agents (scout, judge, reviewer,
+  // the user lookup matches on the BARE name, so `someplugin:known` and `otherplugin:known` both hit the one
+  // user agent named `known`. With 38 generically-named user agents (scout, judge, reviewer,
   // spark…) a collision is a matter of time, and its worse branch — local lists Agent, the plugin
   // does not — DEMANDS a fork from an agent that cannot spawn one, i.e. it recreates the very
   // outage this function was fixed for, while looking like a successful resolve.

@@ -500,7 +500,7 @@ suite('reviewGate — agentCannotSpawn reads the project .claude/agents (gh#24)'
     const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-u-'))
     const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-c3-'))
     const { repo, sub } = mkRepo()
-    fs.writeFileSync(path.join(user, 'spec.md'), '---\ntools: Read, Agent\n---\n')
+    fs.writeFileSync(path.join(user, 'spec.md'), '---\nname: spec\ntools: Read, Agent\n---\n')
     writeAgent(repo, 'Bash, Read')
     assert.strictEqual(agentCannotSpawn('spec', user, cache, sub), true, 'project (priority 3) beats user (priority 4)')
     writeAgent(sub, 'Bash, Agent')
@@ -556,16 +556,18 @@ suite('reviewGate — agentCannotSpawn finds an agent by its name field, in subf
     const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-src-'))
     agent(path.join(elsewhere, 'real.md'), 'name: linked\ntools: Read')
     fs.symlinkSync(path.join(elsewhere, 'real.md'), path.join(user, 'linked.md'))
-    assert.strictEqual(agentCannotSpawn('linked', user, cache), true, 'the symlink is followed; unfollowed, linked would stay unresolved and be demanded')
+    assert.strictEqual(agentCannotSpawn('linked', user, cache), true, 'the symlink is followed; a walk on Dirent.isFile() would skip it and leave linked unresolved')
   })
 
-  test('a quoted name value matches, and a file without a name still answers to its stem', () => {
+  test('a quoted name and a trailing comment match; a file without a name is no agent at all', () => {
     const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
     const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
     agent(path.join(user, 'q.md'), 'name: "quoted"\ntools: Read')
+    agent(path.join(user, 'c.md'), 'name: commented # the reviewer\ntools: Read')
     agent(path.join(user, 'plain.md'), 'tools: Read')
     assert.strictEqual(agentCannotSpawn('quoted', user, cache), true)
-    assert.strictEqual(agentCannotSpawn('plain', user, cache), true)
+    assert.strictEqual(agentCannotSpawn('commented', user, cache), true, 'a YAML comment is not part of the name')
+    assert.strictEqual(agentCannotSpawn('plain', user, cache), false, 'name is required: plain.md is no agent, so plain stays unresolved and is demanded')
   })
 })
 
@@ -595,7 +597,7 @@ suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plug
     // A BARE unresolvable name keeps the old default (demand) — this fix changes only the namespaced case.
     assert.strictEqual(agentCannotSpawn('nosuchagent', dir, emptyCache), false)
     // A namespaced type whose BARE name resolves in agentsDir is parsed, not blanket-released.
-    fs.writeFileSync(path.join(dir, 'known.md'), '---\ntools: Read, Agent\n---\n')
+    fs.writeFileSync(path.join(dir, 'known.md'), '---\nname: known\ntools: Read, Agent\n---\n')
     assert.strictEqual(agentCannotSpawn('someplugin:known', dir, emptyCache), false, 'agentsDir is the FALLBACK when the cache has nothing')
   })
 
@@ -611,7 +613,7 @@ suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plug
     }
     // A user agent of the SAME bare name claims the Agent tool. If agentsDir won, `plug:a` would be
     // DEMANDED a fork it cannot spawn — the outage, recreated through a name collision.
-    fs.writeFileSync(path.join(dir, 'a.md'), '---\ntools: Read, Agent\n---\n')
+    fs.writeFileSync(path.join(dir, 'a.md'), '---\nname: a\ntools: Read, Agent\n---\n')
     mk('3.4.14', 'Read, Bash', Date.parse('2026-01-01T00:00:00Z'))
     assert.strictEqual(agentCannotSpawn('plug:a', dir, cache), true, 'the plugin definition wins over the same-named local one')
     // '3.4.1' sorts FIRST lexicographically but is older; only mtime picks the installed one.
@@ -709,9 +711,18 @@ suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plug
     assert.strictEqual(
       agentCannotSpawn(write('caps', '---\nname: caps\nTools: Read, Bash\n---\nbody'), dir), true,
       'a capital Tools: key must not fall through to demand')
+    // A plugin file is found by its PATH, so it still reaches the fence check; a bare user file with no fence
+    // declares no name and is no agent at all (gh#24), which is why this case uses the plugin cache.
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'al-wedge-c-'))
+    const pd = path.join(cache, 'mp', 'plug', '1.0.0', 'agents')
+    fs.mkdirSync(pd, { recursive: true })
+    fs.writeFileSync(path.join(pd, 'prose.md'), 'No frontmatter here.\n\ntools:\n  - Read\n  - Agent\n')
     assert.strictEqual(
-      agentCannotSpawn(write('prose', 'No frontmatter here.\n\ntools:\n  - Read\n  - Agent\n'), dir), true,
+      agentCannotSpawn('plug:prose', dir, cache), true,
       'an unfenced file is not a definition — its prose must never be parsed as a declaration')
+    // The companion that proves the plugin file is READ at all: without it, true is also the unresolved answer.
+    fs.writeFileSync(path.join(pd, 'fenced.md'), '---\nname: fenced\ntools: Read, Agent\n---\n')
+    assert.strictEqual(agentCannotSpawn('plug:fenced', dir, cache), false, 'a fenced plugin file listing Agent is read and demanded')
     assert.strictEqual(
       declaredToolsHaveAgent('tools: All tools, except-handler, Agent'), true,
       'a tool NAMED except-handler is not an except clause — Agent is still declared')
@@ -739,9 +750,17 @@ suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plug
     assert.strictEqual(
       agentCannotSpawn(write('pad', '--- \nname: pad\ntools: Read, Agent\n---\nbody'), dir), false,
       'a trailing space on the fence must not decide the verdict')
+    // As in the wedge test above: a plugin file still reaches the fence check by its path (gh#24).
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'al-fence-c-'))
+    const pd = path.join(cache, 'mp', 'plug', '1.0.0', 'agents')
+    fs.mkdirSync(pd, { recursive: true })
+    fs.writeFileSync(path.join(pd, 'unclosed.md'), '---\nname: unclosed\nmodel: x\n\ntools:\n  - Agent\n')
     assert.strictEqual(
-      agentCannotSpawn(write('unclosed', '---\nname: unclosed\nmodel: x\n\ntools:\n  - Agent\n'), dir), true,
+      agentCannotSpawn('plug:unclosed', dir, cache), true,
       'no CLOSING fence ⇒ the body is not frontmatter ⇒ release, never wedge')
+    // The companion that proves the plugin file is READ at all: without it, true is also the unresolved answer.
+    fs.writeFileSync(path.join(pd, 'closed.md'), '---\nname: closed\nmodel: x\ntools:\n  - Agent\n---\n')
+    assert.strictEqual(agentCannotSpawn('plug:closed', dir, cache), false, 'the same file WITH its closing fence is read and demanded')
   })
 })
 
