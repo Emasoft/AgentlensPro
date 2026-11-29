@@ -20,7 +20,7 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { readCurrentTurn, readTranscriptTail, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, agentCannotSpawn } from './reviewGate'
+import { readCurrentTurn, readTranscriptTail, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, hookAgentCannotSpawn } from './reviewGate'
 import type { AssistantContentBlock } from './reviewGate'
 import { textArms, recordWrite } from './reviewGateTriggers'
 import { reviewModLive } from './reviewModLive'
@@ -244,7 +244,7 @@ export async function runReviewSupervisor(): Promise<number> {
   // agent stop silently, so that case stays warned; a throw here answers false, so it never silences.
   const gateSpeaks = (ls: string[]): boolean => {
     try {
-      return decideGate(scanTranscriptLines(ls, hookCwd(input))) !== null && !agentCannotSpawn(String(input.agent_type ?? ''))
+      return decideGate(scanTranscriptLines(ls, hookCwd(input))) !== null && !hookAgentCannotSpawn(input)
     } catch {
       return false
     }

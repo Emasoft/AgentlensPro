@@ -8,7 +8,7 @@ import {
   isFloorPrompt, userPromptText, HEARTBEAT_PREFIX, INTERRUPT_PREFIX,
   demandText, mainBlockReason, subagentBlockReason, ARM_CAUSE_TEXT,
   REVIEW_GATE_DIRECTIVE, REVIEW_ROLE_RULE, MEASURE_ROLE_RULE, declaredRole, declaredRoleOwnTranscript,
-  runMainGate, runReviewGate, agentCannotSpawn, declaredToolsHaveAgent,
+  runMainGate, runReviewGate, agentCannotSpawn, hookAgentCannotSpawn, declaredToolsHaveAgent,
   NO_REVIEW_SENTINEL, NO_REVIEW_SENTINEL_EXAMPLES, workerReturnId, workerWriteDetail, workerDeclaredRole,
   isTurnStart, readCurrentTurn, isCreditedFork, computeVerdict,
 } from '../cli/reviewGate'
@@ -469,6 +469,58 @@ suite('reviewGate — worker writes reach the main gate', () => {
     const reason = mainBlockReason('worker write', 'lean-worker: Edit a.ts', 'review')
     assert.ok(reason.includes('git status --short') && reason.includes('git diff'))
     assert.ok(!mainBlockReason('edit', 'Edit a.ts', 'review').includes('git status'))
+  })
+})
+
+// ── agentCannotSpawn reads the PROJECT .claude/agents (gh#24, TRDD-EYBPFPJK) ──
+suite('reviewGate — agentCannotSpawn reads the project .claude/agents (gh#24)', () => {
+  // A repo with its own .git, so the walk ends there even though the capped TMPDIR sits inside another repo.
+  const mkRepo = (): { repo: string; sub: string } => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-repo-'))
+    fs.mkdirSync(path.join(repo, '.git'))
+    const sub = path.join(repo, 'pkg', 'src')
+    fs.mkdirSync(sub, { recursive: true })
+    return { repo, sub }
+  }
+  const writeAgent = (dir: string, tools: string): void => {
+    fs.mkdirSync(path.join(dir, '.claude', 'agents'), { recursive: true })
+    fs.writeFileSync(path.join(dir, '.claude', 'agents', 'spec.md'), `---\nname: spec\ntools: ${tools}\n---\n`)
+  }
+
+  test('a project agent without the Agent tool is released, found from a subdirectory of the repo', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-c3-'))
+    const { repo, sub } = mkRepo()
+    writeAgent(repo, 'Bash, Read, Edit, Write')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, sub), true, 'the reported case: released, not demanded')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache), false, 'without a project dir an unresolved bare name is still demanded')
+  })
+
+  test('the project definition outranks the user one, and the one closest to the cwd wins', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-c3-'))
+    const { repo, sub } = mkRepo()
+    fs.writeFileSync(path.join(user, 'spec.md'), '---\ntools: Read, Agent\n---\n')
+    writeAgent(repo, 'Bash, Read')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, sub), true, 'project (priority 3) beats user (priority 4)')
+    writeAgent(sub, 'Bash, Agent')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, sub), false, 'the nearer file lists Agent, so it is demanded')
+  })
+
+  test('the walk stops at the repository root', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-c3-'))
+    const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-outer-'))
+    writeAgent(outer, 'Bash, Read')
+    const repo = path.join(outer, 'repo')
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true })
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, repo), false, 'a file above the repo root is out of scope')
+  })
+
+  test('hookAgentCannotSpawn reads the project of the event cwd', () => {
+    const { repo, sub } = mkRepo()
+    writeAgent(repo, 'Bash, Read')
+    assert.strictEqual(hookAgentCannotSpawn({ agent_type: 'spec', cwd: sub }), true)
   })
 })
 

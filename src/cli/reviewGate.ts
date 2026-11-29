@@ -364,10 +364,24 @@ export function declaredToolsHaveAgent(front: string): boolean | null {
   return inline.replace(/^\[/, '').replace(/\]$/, '').split(',').map(strip).includes('Agent')
 }
 
+// PROJECT SCOPE, as Claude Code finds it: "Project subagents are discovered by walking up from the current
+// working directory, so every `.claude/agents/` between there and the repository root is scanned", and "the
+// definition closest to the working directory" wins (sub-agents docs, read 2026-11-29). The walk stops at the
+// first directory that holds `.git` (a worktree's `.git` is a file and counts too), or at `/` when there is no
+// repository. Keyed on the FILE NAME like the user lookup in agentCannotSpawn, although Claude Code keys an
+// agent on its `name` field and also scans subfolders (gh#24, TRDD-EYBPFPJK).
+function readProjectAgentDef(startDir: string, bare: string): string | null {
+  for (let dir = path.resolve(startDir); ; dir = path.dirname(dir)) {
+    try { return fs.readFileSync(path.join(dir, '.claude', 'agents', `${bare}.md`), 'utf8') } catch { /* not in this directory */ }
+    if (fs.existsSync(path.join(dir, '.git')) || path.dirname(dir) === dir) return null
+  }
+}
+
 export function agentCannotSpawn(
   agentType: string,
   agentsDir = path.join(os.homedir(), '.claude', 'agents'),
   cacheDir = pluginCacheRoot(),
+  projectDir?: string,
 ): boolean {
   // GUARD THE NAME COMPONENT, NOT THE WHOLE ADDRESS. This regex is a path-traversal defence (its
   // test pins `../etc/passwd`), and a colon is legitimate plugin syntax, not an attack — but a
@@ -391,6 +405,11 @@ export function agentCannotSpawn(
   // does not — DEMANDS a fork from an agent that cannot spawn one, i.e. it recreates the very
   // outage this function was fixed for, while looking like a successful resolve.
   let text: string | null = plugin ? readPluginAgentDef(plugin, bare, cacheDir) : null
+  // A BARE name resolves PROJECT before USER, Claude Code's own order (`.claude/agents/` priority 3,
+  // `~/.claude/agents/` priority 4). Without it a project agent with no Agent tool went unresolved, was
+  // demanded a fork it could not spawn, and could return only the NO REVIEW POSSIBLE line in place of its
+  // report (gh#24, TRDD-EYBPFPJK). `projectDir` undefined skips it, which is what the unit tests rely on.
+  if (text === null && plugin === '' && projectDir !== undefined) text = readProjectAgentDef(projectDir, bare)
   if (text === null) {
     try { text = fs.readFileSync(path.join(agentsDir, `${bare}.md`), 'utf8') } catch { /* unresolved */ }
   }
@@ -412,6 +431,12 @@ export function agentCannotSpawn(
   // demanded. That is the answer the old regex gave too, but by accident rather than on purpose.
   const has = declaredToolsHaveAgent(fm[1])
   return has === null ? false : !has
+}
+
+/** agentCannotSpawn for one hook event: the event's own `cwd` picks the project whose `.claude/agents/` is
+ *  read (gh#24). Every hook caller goes through this, so none can leave the project scope out. */
+export function hookAgentCannotSpawn(input: ReviewGateInput): boolean {
+  return agentCannotSpawn(String(input?.agent_type ?? ''), undefined, undefined, hookCwd(input))
 }
 
 // Also describes a `user` entry's `tool_result` block.
@@ -1005,7 +1030,7 @@ export async function runMainGate(input: ReviewGateInput): Promise<string | null
   if (demand === null || scan.work === null) return null
   // CAPABILITY CHECK, not a give-up: an agent that has no Agent tool cannot satisfy the demand, and
   // blocking it forever wedges the session with no exit.
-  if (agentCannotSpawn(String(input?.agent_type ?? ''))) {
+  if (hookAgentCannotSpawn(input)) {
     process.stderr.write('[review-gate] the Agent tool is unavailable here, so the review cannot be demanded — allowing the stop UNREVIEWED.\n')
     return null
   }
@@ -1039,7 +1064,7 @@ async function subagentBlock(input: ReviewGateInput): Promise<string | null> {
   if (input?.stop_hook_active === true) return null
   const type = String(input?.agent_type ?? '')
   if (subagentExempt(type, null)) return null
-  if (agentCannotSpawn(type)) return null
+  if (hookAgentCannotSpawn(input)) return null
   // `agent_transcript_path` is the subagent's OWN file — `transcript_path` names the PARENT's and
   // would measure the wrong agent entirely.
   const own = input?.agent_transcript_path
