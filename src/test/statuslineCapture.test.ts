@@ -16,11 +16,11 @@ import * as fs from 'fs'
 import * as http from 'http'
 import * as os from 'os'
 import * as path from 'path'
-import { spawnSync } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 import { agentlensDisabled, armKillSwitch } from '../cli/killSwitch'
 import { REVIVE_LOCK_TTL_MS } from '../cli/hookHandlers'
 import {
-  parseStatuslineArgs, toStatuslineRecord, captureStatusline, STATUSLINE_EV, SUBAGENT_STATUSLINE_EV, STATUSLINE_ENDPOINT,
+  parseStatuslineArgs, innerNeedsShell, toStatuslineRecord, captureStatusline, STATUSLINE_EV, SUBAGENT_STATUSLINE_EV, STATUSLINE_ENDPOINT,
 } from '../cli/statuslineCapture'
 import { freePort } from './helpers/freePort'
 import {
@@ -412,5 +412,87 @@ suite('statusline capture — N failed POSTs under the armed switch start exactl
     assert.strictEqual(agentlensDisabled(), true, 'precondition: the switch is armed')
     for (let i = 0; i < 20; i++) await captureStatusline(Buffer.from(JSON.stringify(SAMPLE)))
     assert.strictEqual(spawns.length, 0, `no revive under NO_REVIVE, got ${JSON.stringify(spawns)}`)
+  })
+})
+
+suite('statusline capture — inner command spawn and cancel reap (gh#26)', () => {
+  const cliJs = path.join(__dirname, '..', '..', '..', 'standalone', 'cli.js')
+  const available = fs.existsSync(cliJs)
+  const env = { ...process.env, AGENTLENS_UI_URL: 'http://127.0.0.1:1', AGENTLENS_STATUSLINE_TIMEOUT_MS: '150' }
+
+  test('innerNeedsShell: plain words spawn directly, any shell syntax keeps the shell', () => {
+    for (const plain of ['/bin/echo hi', 'node  script.js  --flag value', '/usr/bin/true']) {
+      assert.strictEqual(innerNeedsShell(plain), false, plain)
+    }
+    // One probe per character of the documented set, plus a leading env assignment and empty input.
+    for (const syn of ['a | b', 'a & b', 'a ; b', 'a < f', 'a > f', '(a)', 'echo $HOME', 'echo `x`', 'a\\ b',
+      'echo "a b"', "echo 'a b'", 'ls *.js', 'ls ?', 'ls [a]', 'echo {a,b}', 'ls ~', 'a # c', 'FOO=1 a', 'a --x=y',
+      'a\nb', '', '   ']) {
+      assert.strictEqual(innerNeedsShell(syn), true, JSON.stringify(syn))
+    }
+  })
+
+  test('a plain inner command runs WITHOUT a shell', function () {
+    if (!available) return this.skip()
+    // SHELL names a binary that does not exist: a shell spawn would fail and print nothing, so
+    // seeing the output proves argv[0] was spawned directly.
+    const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', '/bin/echo hi'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/nonexistent/sh' },
+    })
+    assert.strictEqual(r.stdout, 'hi\n')
+    assert.strictEqual(r.status, 0)
+  })
+
+  test('a command with a pipe still runs through the shell', function () {
+    if (!available) return this.skip()
+    const piped = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'echo hi | tr a-z A-Z'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/bin/sh' },
+    })
+    assert.strictEqual(piped.stdout, 'HI\n')
+    // And the shell really is what ran it: with a dead SHELL the same command prints nothing.
+    const dead = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'echo hi | tr a-z A-Z'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/nonexistent/sh' },
+    })
+    assert.strictEqual(dead.stdout, '')
+  })
+
+  test('a plain word that is not a binary (shell builtin, missing command) behaves as under the shell', function () {
+    if (!available) return this.skip()
+    const missing = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'agentlens-no-such-command-xyz'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/bin/sh' },
+    })
+    assert.strictEqual(missing.status, 127, 'the shell reports command-not-found as 127; the direct spawn must fall back to it')
+  })
+
+  test('SIGTERM to the wrapper reaps the inner command and its descendants', async function () {
+    if (!available) return this.skip()
+    this.timeout(15_000)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'al-sl-reap-'))
+    const pidFile = path.join(dir, 'sleep.pid')
+    // Needs the shell ($!, &, wait): a backgrounded sleep that would outlive a killed shell.
+    const child = spawn(process.execPath, [cliJs, 'statusline', '--inner', `sleep 300 & echo $! > ${pidFile}; wait`], {
+      stdio: ['pipe', 'ignore', 'ignore'], env: { ...env, SHELL: '/bin/sh' },
+    })
+    let sleepPid = 0
+    try {
+      child.stdin.end(JSON.stringify(SAMPLE))
+      const exited = new Promise<{ code: number | null; signal: string | null }>(r => child.on('exit', (code, signal) => r({ code, signal })))
+      for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) await new Promise(r => setTimeout(r, 50))
+      sleepPid = Number(fs.readFileSync(pidFile, 'utf-8').trim())
+      assert.ok(sleepPid > 1, 'the inner command must have started its sleep')
+      process.kill(sleepPid, 0) // alive before the cancel, or the assertion below proves nothing
+      child.kill('SIGTERM')
+      const res = await exited
+      assert.strictEqual(res.code, 128 + 15, `exit code is 128+SIGTERM, got ${JSON.stringify(res)}`)
+      let alive = true
+      for (let i = 0; i < 40 && alive; i++) {
+        try { process.kill(sleepPid, 0); await new Promise(r => setTimeout(r, 50)) } catch { alive = false }
+      }
+      assert.strictEqual(alive, false, 'the backgrounded sleep must be gone within 2s of the cancel')
+    } finally {
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      if (sleepPid > 1) { try { process.kill(sleepPid, 'SIGKILL') } catch { /* already gone */ } }
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
