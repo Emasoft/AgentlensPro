@@ -27,7 +27,7 @@ All notable changes to AgentlensPro are documented here.
 - **Review gate: `gh api` calls are classed by their method and endpoint (TRDD-1ZVRZGF1), and a bare agent type is looked up by the agent's name field, in project agents and subfolders too (TRDD-EYBPFPJK).**
 - **Review supervisor: it stays silent in a turn the review mod ran in, and only for the turn the hook fires in (gh#34).** A hook with no prompt id, or a Stop whose prompt id is not the judged turn, keeps it running.
 - **Review mod 0.7.15: the reviewer sees the end of each tool result, knows what was cut, and keeps the session's tool rules (gh#32, gh#33; partly gh#21).** Long results keep their head and tail, the reviewer is told how much it did not see, and SETTLE WITH commands follow the commands the reviewed agent may run. The legacy REVIEW fork still cannot see the response that spawns it; the review mod, which replaces it, is not affected.
-- **Status line: the inner command runs through the shell without an `exec` prefix, a cancel ends it, and a signal death is reported as 128+n (gh#26).**
+- **Status line: the inner command runs through the shell without an `exec` prefix, a cancel sent to the wrapper ends it where the shell runs a lone command in place (macOS sh, zsh, bash), and a signal death is reported as 128+n (gh#26).** A shell that forks the command instead (ubuntu `/bin/sh` in CI) still leaves it running after a pid-only cancel; tracked by TRDD-I108BQOD.
 - **Advisories name the `agentlenspro` command, not the retired `agentlenspro-cli`, and the bundled MCP tool list is regenerated from the current source (gh#25).**
 
 ## [2.34.1] - 2026-11-20
