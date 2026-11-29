@@ -190,36 +190,40 @@ suite('reviewGate — worker writes reach the main gate', () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-w', 'toolu_W23', 'fork', [forkEntryLine('ROLE: INVESTIGATE (read-only; may run read-only commands)\n1. find it'), assistantLine([
         bashBlock('SP=/private/tmp/sp; for i in 1 2; do echo r > $SP/x-$i.txt; done'),
+        bashBlock('D=$(mktemp -d); cat > "$D/x.txt"'),
       ])])
       assert.strictEqual(workerWriteDetail(t, 'toolu_W23', CWD), null)
     })
   })
 
-  test('control: the same fork with NO role line demands review for the same scratch writes', () => {
+  test('control: the same fork with NO role line passes the loop write (gh#22) but its mktemp write demands review', () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-y', 'toolu_W25', 'fork', [forkEntryLine('read-only; may run read-only commands\n1. find it'), assistantLine([
         bashBlock('SP=/private/tmp/sp; for i in 1 2; do echo r > $SP/x-$i.txt; done'),
+        bashBlock('D=$(mktemp -d); cat > "$D/x.txt"'),
       ])])
-      assert.strictEqual(workerWriteDetail(t, 'toolu_W25', CWD), 'fork: redirect into $SP/x-$i.txt')
+      assert.strictEqual(workerWriteDetail(t, 'toolu_W25', CWD), 'fork: redirect into $D/x.txt')
     })
   })
-  test("amendment A: a role fork's UNRESOLVABLE writes inside an ephemeral dir (a loop variable, a $(date) stamp) demand no review", () => {
+  test("amendment A: a role fork's UNRESOLVABLE writes inside an ephemeral dir (a loop variable, a $(date) stamp, its mktemp dir) demand no review", () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-t', 'toolu_W20', 'fork', [forkEntryLine('ROLE: MEASURE\n1. measure it'), assistantLine([
         bashBlock('SP=/private/tmp/sp; for i in 1 2; do echo r > $SP/x-$i.txt; done'),
         bashBlock('fastedit create docs_dev/$(date +%s)-r.md --content x'),
+        bashBlock('D=$(mktemp -d); cat > "$D/x.txt"'),
       ])])
       assert.strictEqual(workerWriteDetail(t, 'toolu_W20', CWD), null)
     })
   })
 
-  test('amendment A: the same writes from a worker with NO declared role still demand review', () => {
+  test('amendment A: since gh#22 a worker with NO declared role passes the same dynamic names, but not the mktemp scratch', () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-u', 'toolu_W21', 'fork', [forkEntryLine('measure it\nROLE: MEASURE'), assistantLine([
         bashBlock('SP=/private/tmp/sp; for i in 1 2; do echo r > $SP/x-$i.txt; done'),
         bashBlock('fastedit create docs_dev/$(date +%s)-r.md --content x'),
+        bashBlock('D=$(mktemp -d); cat > "$D/x.txt"'),
       ])])
-      assert.strictEqual(workerWriteDetail(t, 'toolu_W21', CWD), 'fork: redirect into $SP/x-$i.txt, fastedit create')
+      assert.strictEqual(workerWriteDetail(t, 'toolu_W21', CWD), 'fork: redirect into $D/x.txt')
     })
   })
 

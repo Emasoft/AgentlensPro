@@ -598,8 +598,8 @@ function runsNestedShell(command: string): boolean {
 /** What ONE background worker wrote, as the detail of a `worker write` block, or null. The worker's
  *  transcript sits beside the main one at `<base>/subagents/agent-<x>.jsonl`, and its `.meta.json`
  *  holds the tool_use id the return names. Skipped: a janitor agent (its writes are the janitor's, as
- *  everywhere in this file). A ROLED agent (workerDeclaredRole) is scanned like any worker, except that an
- *  unresolvable write target inside an ephemeral directory is its scratch, not work (TRDD-QQ2XIIZ6). Never
+ *  everywhere in this file). A ROLED agent (workerDeclaredRole) is scanned like any worker, except that a
+ *  target in its same-command `$(mktemp -d)` directory is its scratch, not work (TRDD-QQ2XIIZ6, gh#22). Never
  *  throws: a read or parse error is named on stderr and allowed, because a throw here would wedge the
  *  main session's Stop. */
 export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd: string): string | null {
@@ -618,9 +618,10 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
     const entries: TranscriptEntry[] = []
     for (const l of rawLines) { try { entries.push(JSON.parse(l) as TranscriptEntry) } catch { /* torn line */ } }
     const firstUser = entries.find((e) => e?.type === 'user')
-    // A declared role no longer skips the worker (TRDD-QQ2XIIZ6, amendment A): it relaxes ONLY an unresolvable
-    // target inside an ephemeral directory (a `$(date +%s)` stamp, a loop variable), so a role fork's resolvable
-    // write outside those directories still arms. workerDeclaredRole, not userPromptText: see its WHY.
+    // A declared role no longer skips the worker (TRDD-QQ2XIIZ6, amendment A). Since gh#22 a dynamic last name
+    // under a literal ephemeral directory (a `$(date +%s)` stamp, a loop variable) is exempt for EVERY writer, so
+    // the role relaxes only a target in a same-command `$(mktemp -d)` directory (isMktempTarget); a role fork's
+    // resolvable write outside the ephemeral directories still arms. workerDeclaredRole, not userPromptText: see its WHY.
     const roleScratch = firstUser !== undefined && workerDeclaredRole(firstUser.message?.content) !== null
     const denied = deniedToolUseIds(rawLines)
     const details: string[] = []
