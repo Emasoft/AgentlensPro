@@ -173,6 +173,8 @@ interface SupervisorInput {
   /** The session's working directory — read via `hookCwd` (reviewGate.ts), never `process.cwd()`,
    *  so relative write targets in `scanSupervision` resolve against the SESSION's cwd. */
   cwd?: unknown
+  /** The prompt id of the turn the hook fires in; reviewModLiveInTurn requires it before standing down. */
+  prompt_id?: unknown
 }
 
 function settingsCascade(cwd: string): string[] {
@@ -219,7 +221,7 @@ async function readStdin(stream: NodeJS.ReadStream): Promise<Buffer> {
  *  WHAT IT MISSES: (1) a session whose mod loaded after it started has no attachment, so the supervisor warns as before (a double review is the accepted failure);
  *  (2) a later entry with a foreign promptId ends reviewModLive's window, so a veto row after it is not seen (silent where the mod blocked; the gate runs its own
  *  check, the supervisor is advisory); (3) the real stdin prompt_id of a mid-turn hook was not captured: that it equals the running turn's id is inferred from the replay. */
-export function reviewModLiveInTurn(lines: string[]): boolean {
+export function reviewModLiveInTurn(lines: string[], stdin?: { event: string; promptId: unknown }): boolean {
   let promptId = ''
   for (const line of lines) {
     let e: { promptId?: unknown; isSidechain?: unknown } | null
@@ -228,6 +230,14 @@ export function reviewModLiveInTurn(lines: string[]): boolean {
     if (typeof e?.promptId === 'string' && e.promptId !== '') { promptId = e.promptId; break }
   }
   if (promptId === '') return false
+  // WHY the stdin check (anything unclear keeps the supervisor running; a double review is the accepted failure, a missing one is not): a hook with no
+  // prompt_id cannot say which turn it fires in, and a Stop or SubagentStop whose prompt_id is not the judged turn's is about some other turn, so neither
+  // stands down. UserPromptSubmit only needs a prompt_id: fired mid-turn it carries the running turn's id, fired on a new prompt it carries the new id,
+  // and in both cases the scan judges the lines it read (see the WHY above).
+  if (stdin !== undefined) {
+    if (typeof stdin.promptId !== 'string' || stdin.promptId === '') return false
+    if (stdin.event !== 'UserPromptSubmit' && stdin.promptId !== promptId) return false
+  }
   // 'Stop' makes reviewModLive judge exactly this promptId; transcript_path only has to be non-empty, the reader returns the lines already read.
   return reviewModLive({ hook_event_name: 'Stop', prompt_id: promptId, transcript_path: 'judged-turn-lines' }, () => lines)
 }
@@ -264,7 +274,7 @@ export async function runReviewSupervisor(): Promise<number> {
   else if (transcript !== '' && event === 'UserPromptSubmit') lines = []
   // gh#34: stand down when the review mod ran in the turn THIS scan judges. Decided on the SAME `lines` the scan below reads (see reviewModLiveInTurn), never on a
   // window of reviewModLive's own: the two windows differed on a UserPromptSubmit fired mid-turn.
-  if (lines !== null && reviewModLiveInTurn(lines)) return 0
+  if (lines !== null && reviewModLiveInTurn(lines, { event, promptId: input?.prompt_id })) return 0
   const scan = lines ? scanSupervision(lines, hookCwd(input)) : { work: 0, forks: 0, unreviewed: 0 }
   const registered = gateIsRegistered(settingsCascade(process.cwd()), p => fs.readFileSync(p, 'utf8'))
   const verdict = judge(scan, registered, lines !== null)
