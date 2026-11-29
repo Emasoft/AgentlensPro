@@ -44,10 +44,11 @@ import { dataDirFrom } from '../dataDir'
 import { packageVersion } from '../packageVersion'
 import {
   CLI_BIN, GATE_CMD, GATE_EVENTS, GATE_MATCHER, HOOK_CMD, HOOK_EVENTS, HookMatcher,
-  INSTALLED_EVENTS, REVIEW_CMD, REVIEW_EVENTS, SUPERVISOR_CMD, SUPERVISOR_EVENTS, isStaleGeneration, reviewModInstalled,
+  INSTALLED_EVENTS, REVIEW_CMD, REVIEW_EVENTS, SUPERVISOR_CMD, SUPERVISOR_EVENTS, isStaleGeneration,
   hooksVerdict, parseOurCommand, stampedCommand, statuslineDrift, installStatusline,
   installHooks, installSkill, isOurHookCommand, rebuildEventMatchers, resolveOnPath,
   HOOK_TIMEOUT_SEC, sha256File, SKILL_NAMES, findPackageRoot, skillFiles, skillTreeHash, installAgents, AGENT_NAMES, agentSurfaceState, skillSurfaceState,
+  PLUGIN_DIRS_KEY, REVIEW_MOD_DIR, installReviewModDir, reviewModDirDrift, reviewModMarketplaceKeys, reviewModShipped,
 } from './hookInstall'
 import { alcoreBin, alcoreServeArgs, ALCORE_MIMALLOC_PURGE_DELAY_MS, resolveBinNativeDir, statsOwnership } from './serverControl'
 
@@ -386,13 +387,6 @@ export function hooksConverged(s: Settings): boolean {
   return true
 }
 
-/** The count message of the review-gate and supervisor checks; the `want === 1` text is the long-standing one. */
-function entryCountMessage(ev: string, cmd: string, want: number, found: number): string {
-  return want === 1
-    ? `${ev}: expected exactly one '${cmd}' entry, found ${found}`
-    : `${ev}: expected no '${cmd}' entry while the review mod is installed, found ${found}`
-}
-
 /** Independent post-install assertion: exactly one v2 entry per event, zero stale entries. */
 /** Independent post-install assertion: exactly one v2 entry per event, zero stale entries, every
  *  agentlenspro entry at HOOK_TIMEOUT_SEC (a command match alone would pass a leftover 30s registration). */
@@ -421,14 +415,12 @@ export function verifyHooksState(s: Settings, running: string): string | null {
     const bad = stampProblem(ev, GATE_CMD, gates)
     if (bad) return bad
   }
-  // WHY: rebuildEventMatchers (hookInstall.ts) registers the review gate and the review supervisor ONLY when the
-  // review mod is NOT installed (the mod runs the review itself; both hooks would give the model contradictory
-  // orders). The verifier must expect the same, or a converge with the mod present reports "expected exactly one
-  // 'agentlenspro review-gate' entry, found 0" on every run.
-  const wantReviewEntries = reviewModInstalled() ? 0 : 1
+  // WHY exactly one: the review gate and the review supervisor are registered whether or not the review mod is installed. They stand down by
+  // themselves at RUN time, only when the transcript of the turn they judge holds the review mod prompt.submit attachment (reviewModLive.ts, TRDD-RGF48XSW):
+  // settings hooks reload live while the mod loads at session start, so an install-time test of the mod would drop the review from every running session without it.
   for (const ev of REVIEW_EVENTS) {
     const reviews = entriesOf(ev, REVIEW_CMD)
-    if (reviews.length !== wantReviewEntries) return entryCountMessage(ev, REVIEW_CMD, wantReviewEntries, reviews.length)
+    if (reviews.length !== 1) return `${ev}: expected exactly one '${REVIEW_CMD}' entry, found ${reviews.length}`
     const bad = stampProblem(ev, REVIEW_CMD, reviews)
     if (bad) return bad
   }
@@ -437,7 +429,7 @@ export function verifyHooksState(s: Settings, running: string): string | null {
   // gate that has stopped firing; an unverified supervisor is a watchdog nobody watches.
   for (const ev of SUPERVISOR_EVENTS) {
     const sups = entriesOf(ev, SUPERVISOR_CMD)
-    if (sups.length !== wantReviewEntries) return entryCountMessage(ev, SUPERVISOR_CMD, wantReviewEntries, sups.length)
+    if (sups.length !== 1) return `${ev}: expected exactly one '${SUPERVISOR_CMD}' entry, found ${sups.length}`
     const bad = stampProblem(ev, SUPERVISOR_CMD, sups)
     if (bad) return bad
   }
@@ -457,9 +449,8 @@ export function verifyHooksState(s: Settings, running: string): string | null {
 }
 
 /** The command string of `base` as registered in settings.json, so a verify runs what the hook runner will run (under keep-newer that is the
- *  newer CLI's stamp, not the running version's). When settings.json holds no entry of that base (the review gate and supervisor are not
- *  registered while the review mod is installed, a missing or unparseable file) the command is stamped with the running version: the verify
- *  still proves the binary answers that command. */
+ *  newer CLI's stamp, not the running version's). When settings.json holds no entry of that base (a missing or unparseable file) the command is
+ *  stamped with the running version: the verify still proves the binary answers that command. */
 function registeredCommand(state: Settings | 'absent' | 'unparseable', base: string, running: string): string {
   if (state !== 'absent' && state !== 'unparseable') {
     for (const matchers of Object.values(settingsHooks(state))) {
@@ -1038,6 +1029,47 @@ const stepData: StepDef = {
       },
       acted: true,
     }
+  },
+}
+
+// TRDD-RGF48XSW: the review mod ships inside the installed package and is loaded through env.CLAUDE_CODE_PLUGIN_DIRS in the user settings.json (never an
+// npm postinstall script, never a marketplace). It never reads the kill switch and it runs under a foreign telemetry setup: the owner ordered that the
+// review gate is never stopped or bypassed (2026-09-03) and that the disabled state never turns the review off (RBBEX59R). The entry is not telemetry and
+// moves no skill, so it is exempt from the telemetry-first stop. The hooks do not depend on this step: the review gate and supervisor are always
+// registered and stand down at run time, when the transcript of the turn they judge holds the mod prompt.submit attachment (reviewModLive.ts). A marketplace
+// copy of the mod is reported, never removed: the command is the owner's to run.
+const stepReviewMod: StepDef = {
+  name: 'review-mod',
+  async run(ctx) {
+    const state = readSettingsFresh(ctx.settingsPath)
+    if (state === 'unparseable') {
+      return { result: { step: this.name, found: `${ctx.settingsPath} is not parseable JSON`, action: 'refused', verify: 'FAIL', detail: 'fix the file manually, then re-run setup — never start fresh over user config' }, acted: false }
+    }
+    const shipped = reviewModShipped(ctx.repoRoot)
+    if (shipped === null) {
+      return { result: { step: this.name, found: `${path.join(ctx.repoRoot, REVIEW_MOD_DIR)} has no .claude-plugin/plugin.json`, action: 'refused', verify: 'FAIL', detail: 'package is incomplete' }, acted: false }
+    }
+    const settings = state === 'absent' ? {} : state
+    const drift = reviewModDirDrift(settings, ctx.repoRoot)
+    const found = drift ?? `env.${PLUGIN_DIRS_KEY} names ${shipped}`
+    if (ctx.dryRun) {
+      return { result: { step: this.name, found, action: drift === null ? 'none' : `would: set env.${PLUGIN_DIRS_KEY} to ${shipped} via safeConfigEdit`, verify: 'SKIP', detail: 'dry-run' }, acted: false }
+    }
+    let acted = false
+    if (drift !== null) {
+      await installReviewModDir({ settingsPath: ctx.settingsPath, repoRoot: ctx.repoRoot, log: ctx.log })
+      acted = true
+    }
+    // VERIFY — a fresh read of the file, judged by the same function as the detection.
+    const after = readSettingsFresh(ctx.settingsPath)
+    if (after === 'absent' || after === 'unparseable') return { result: { step: this.name, found, action: acted ? 'installed' : 'none', verify: 'FAIL', detail: `post-state ${after}` }, acted }
+    const left = reviewModDirDrift(after, ctx.repoRoot)
+    if (left !== null) return { result: { step: this.name, found, action: acted ? 'installed' : 'none', verify: 'FAIL', detail: left }, acted }
+    // Claude Code loads BOTH the inline entry and a marketplace copy: two reviews per turn. Reported on every run of the step, so it shows in the
+    // setup table and, through the launch repair detail (autoSetup.ts), once when the entry is written.
+    const copies = reviewModMarketplaceKeys(ctx.home)
+    const warning = copies.length === 0 ? '' : `; WARNING: the mod would load twice, once from the package and once from the marketplace copy ${copies.join(', ')} — remove the marketplace copy: ${copies.map(k => `claude plugin uninstall ${k}`).join(' ; ')}`
+    return { result: { step: this.name, found, action: acted ? 'installed' : 'none', verify: 'PASS', detail: `env.${PLUGIN_DIRS_KEY} names ${shipped}${warning}` }, acted }
   },
 }
 
@@ -1869,6 +1901,7 @@ function printDetection(ctx: Ctx): void {
     const stale = allHooks.filter(h => isStaleGeneration(h.command)).length
     lines.push(`  settings: ${ours} agentlens hook entr${ours === 1 ? 'y' : 'ies'} (${stale} stale generation(s))`)
   }
+  lines.push(`  review mod: ${reviewModShipped(ctx.repoRoot) === null ? 'NOT in this package' : reviewModDirDrift(state === 'absent' || state === 'unparseable' ? {} : state, ctx.repoRoot) ?? 'current'}`)
   lines.push(`  data:     ${ctx.dataDir} — ${fs.existsSync(ctx.dataDir) ? `${storeSpanCount(ctx.dataDir)} stored span(s)` : 'absent'}`)
   lines.push(`  ports:    ui:${ctx.uiPort} mcp:${ctx.mcpPort} otlp:${ctx.otlpPort}`)
   for (const l of lines) ctx.log(l)
@@ -1876,13 +1909,15 @@ function printDetection(ctx: Ctx): void {
 
 // ── Runner ──────────────────────────────────────────────────────────────────────────────────
 
-// stepOtel runs BEFORE hooks and skills: the telemetry verdict comes first, so a foreign setup stops the run
-// before anything else is installed (owner order 2026-10-02; the same order as autoSetup.ensureInstalled).
-const STEPS: StepDef[] = [stepEnvironment, stepData, stepSpoolMigration, stepOtel, stepHooks, stepStatusline, stepSkill, stepOldPackage, stepServerGuarded, stepSelfTest, stepMemoryCheck]
+// Order (owner orders): the telemetry verdict comes first (2026-10-02, the same order as autoSetup.ensureInstalled), so a foreign setup stops the run
+// before anything else is installed; stepOtel therefore runs BEFORE hooks and skills. ONE exception, stepReviewMod, which runs BEFORE stepOtel: the
+// review gate is never stopped or bypassed (2026-09-03, RBBEX59R: the off switch never turns the review off) and the mod entry is not telemetry, so a
+// foreign telemetry setup must not keep the review mod from being installed. Everything else stays behind the telemetry verdict.
+const STEPS: StepDef[] = [stepEnvironment, stepData, stepSpoolMigration, stepReviewMod, stepOtel, stepHooks, stepStatusline, stepSkill, stepOldPackage, stepServerGuarded, stepSelfTest, stepMemoryCheck]
 
-/** The four steps the auto-launch path may run on their own (autoSetup.ts) — a partial repair must
+/** The five steps the auto-launch path may run on their own (autoSetup.ts) — a partial repair must
  *  not start the server or run the self-test, which is what a full runSetup would do. */
-export const REPAIR_STEPS = { hooks: stepHooks, statusline: stepStatusline, skill: stepSkill, 'otel-env': stepOtel } as const
+export const REPAIR_STEPS = { hooks: stepHooks, 'review-mod': stepReviewMod, statusline: stepStatusline, skill: stepSkill, 'otel-env': stepOtel } as const
 
 /** Full hook drift list, per event: what differs (timeout old→new, command form, missing). Read-only. */
 export function hookDriftList(settingsPath: string): Array<{ event: string; problem: string }> {

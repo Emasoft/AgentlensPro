@@ -26,6 +26,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { readStdin } from './hookHandlers'
+import { reviewModLive } from './reviewModLive'
 import { DELEGATE_DENY_REASON } from './delegateGate'
 import {
   commandWriteReason, isNeverGatedTarget, textArms, PROPOSAL_MARKER, commandWriteReasons, recordWrite,
@@ -224,7 +225,7 @@ the spawn is fine; another write or proposal after it re-arms the gate.
 If you CANNOT spawn — ${NO_REVIEW_SENTINEL_EXAMPLES.join(', ')} — a text block whose ENTIRE content
 is "${NO_REVIEW_SENTINEL} — <reason>", as the turn's last block, releases the gate. It is the only
 other exit.
-The sentinel must be the ENTIRE text block (no trailing prose after the reason line), and the reason must be at least 8 characters — a token like "foo" does not release the gate.
+The sentinel is accepted only in this exact shape: ONE line, alone in its own text block, with nothing before it and nothing after it in that block, and a reason of at least 8 characters — a token like "foo" does not release the gate, and prose in the same block does not either.
 
 Then read the report(s) and act on them — if acting edits, writes or proposes, that is new work
 and needs its own review. Do NOT restate this directive to the user — spawn and continue. This
@@ -363,10 +364,71 @@ export function declaredToolsHaveAgent(front: string): boolean | null {
   return inline.replace(/^\[/, '').replace(/\]$/, '').split(',').map(strip).includes('Agent')
 }
 
+// An agent's IDENTITY is the `name:` field of its frontmatter, never its file name: `name` is required ("Only
+// `name` and `description` are required"), "Hooks receive this value as `agent_type`. The filename doesn't have to
+// match", and `.claude/agents/` and `~/.claude/agents/` are "scanned recursively" (sub-agents docs, chapter.md lines
+// 318 and 312, read 2026-11-29). Looking up `<type>.md` missed every agent whose file is named otherwise or sits in
+// a subfolder, and read a file that declares a DIFFERENT name (gh#24, TRDD-EYBPFPJK). A file without `name:` is no
+// agent, so it never answers to its file stem. A quoted value and a trailing YAML comment are handled; a folded or
+// next-line value (`name: >`) is not, and such an agent stays unresolved, which for a bare name means demanded.
+function agentDefName(text: string): string | null {
+  const fm = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'))
+  const m = fm === null ? null : /^name:[ \t]*(.*?)[ \t]*$/m.exec(fm[1])
+  if (m === null) return null
+  const quoted = /^(['"])(.*?)\1(?:[ \t]+#.*)?$/.exec(m[1])
+  return quoted !== null ? quoted[2] : m[1].replace(/[ \t]+#.*$/, '')
+}
+
+// The definition of agent `bare` inside ONE agents directory, searched the way Claude Code scans it. Symlinked
+// files and folders are followed (installers link agents in); the depth cap stops a symlink cycle, and entries whose
+// name starts with `.` are skipped, so a versioned agents folder's `.git` is never walked. Skipping every dot
+// entry, not only `.git`, is a guess: the docs do not say whether Claude Code loads a dot folder. When two files declare
+// the same name the first one read wins, as in Claude Code, whose order there is undocumented.
+function readAgentDefIn(agentsDir: string, bare: string): string | null {
+  const walk = (dir: string, depth: number): string | null => {
+    let names: string[]
+    try { names = fs.readdirSync(dir) } catch { return null }
+    for (const n of names) {
+      if (n.startsWith('.')) continue
+      const p = path.join(dir, n)
+      let st: fs.Stats
+      try { st = fs.statSync(p) } catch { continue }
+      if (st.isDirectory()) {
+        const found = depth < 8 ? walk(p, depth + 1) : null
+        if (found !== null) return found
+        continue
+      }
+      if (!st.isFile() || !n.endsWith('.md')) continue
+      let text: string
+      try { text = fs.readFileSync(p, 'utf8') } catch { continue }
+      if (agentDefName(text) === bare) return text
+    }
+    return null
+  }
+  return walk(agentsDir, 0)
+}
+
+// PROJECT SCOPE, as Claude Code finds it: "Project subagents are discovered by walking up from the current
+// working directory, so every `.claude/agents/` between there and the repository root is scanned", and "the
+// definition closest to the working directory" wins (sub-agents docs, read 2026-11-29). The walk stops at the
+// first directory that holds `.git` (a worktree's `.git` is a file and counts too), or at `/` when there is no
+// repository. Outside a repository the walk can therefore read an unrelated ancestor's file. That direction
+// RELEASES a review. It is accepted for a worker the main session spawned, whose writes the main gate reviews at
+// its return (workerWriteDetail reads that worker's own transcript). A worker spawned by another subagent, and a
+// main session started with `--agent`, get no such second check.
+function readProjectAgentDef(startDir: string, bare: string): string | null {
+  for (let dir = path.resolve(startDir); ; dir = path.dirname(dir)) {
+    const text = readAgentDefIn(path.join(dir, '.claude', 'agents'), bare)
+    if (text !== null) return text
+    if (fs.existsSync(path.join(dir, '.git')) || path.dirname(dir) === dir) return null
+  }
+}
+
 export function agentCannotSpawn(
   agentType: string,
   agentsDir = path.join(os.homedir(), '.claude', 'agents'),
   cacheDir = pluginCacheRoot(),
+  projectDir?: string,
 ): boolean {
   // GUARD THE NAME COMPONENT, NOT THE WHOLE ADDRESS. This regex is a path-traversal defence (its
   // test pins `../etc/passwd`), and a colon is legitimate plugin syntax, not an attack — but a
@@ -384,14 +446,20 @@ export function agentCannotSpawn(
   // cleverer probe: greppable, and it fails VISIBLY on a rename where a missing file fails silently.
   if (BUILTIN_WITHOUT_AGENT_TOOL.has(bare)) return true
   // CACHE FIRST FOR A NAMESPACED TYPE — the plugin's own definition is authoritative for it, and
-  // agentsDir is keyed on the BARE name, so `someplugin:known` and `otherplugin:known` both hit one
-  // `~/.claude/agents/known.md`. With 38 generically-named user agents (scout, judge, reviewer,
+  // the user lookup matches on the BARE name, so `someplugin:known` and `otherplugin:known` both hit the one
+  // user agent named `known`. With 38 generically-named user agents (scout, judge, reviewer,
   // spark…) a collision is a matter of time, and its worse branch — local lists Agent, the plugin
   // does not — DEMANDS a fork from an agent that cannot spawn one, i.e. it recreates the very
   // outage this function was fixed for, while looking like a successful resolve.
   let text: string | null = plugin ? readPluginAgentDef(plugin, bare, cacheDir) : null
+  // A BARE name resolves PROJECT before USER, Claude Code's own order (`.claude/agents/` priority 3,
+  // `~/.claude/agents/` priority 4). Without it a project agent with no Agent tool went unresolved, was
+  // demanded a fork it could not spawn, and could return only the NO REVIEW POSSIBLE line in place of its
+  // report (gh#24, TRDD-EYBPFPJK). `projectDir` undefined skips it, which is what the unit tests rely on.
+  if (text === null && plugin === '' && projectDir !== undefined) text = readProjectAgentDef(projectDir, bare)
   if (text === null) {
-    try { text = fs.readFileSync(path.join(agentsDir, `${bare}.md`), 'utf8') } catch { /* unresolved */ }
+    // By `name:` field and through subfolders, like the project scope above (gh#24).
+    text = readAgentDefIn(agentsDir, bare)
   }
   // A NAMESPACED AGENT WE CANNOT FIND CANNOT BE PROVEN ABLE TO SPAWN, and an unprovable demand is a
   // permanent wedge — the agent has no exit. Release it: a missed review is recoverable, a bricked
@@ -411,6 +479,12 @@ export function agentCannotSpawn(
   // demanded. That is the answer the old regex gave too, but by accident rather than on purpose.
   const has = declaredToolsHaveAgent(fm[1])
   return has === null ? false : !has
+}
+
+/** agentCannotSpawn for one hook event: the event's own `cwd` picks the project whose `.claude/agents/` is
+ *  read (gh#24). Every hook caller goes through this, so none can leave the project scope out. */
+export function hookAgentCannotSpawn(input: ReviewGateInput): boolean {
+  return agentCannotSpawn(String(input?.agent_type ?? ''), undefined, undefined, hookCwd(input))
 }
 
 // Also describes a `user` entry's `tool_result` block.
@@ -443,36 +517,65 @@ export function resultText(c: unknown): string {
 }
 
 
-/** tool_use ids whose paired tool_result is the delegate gate's own PreToolUse deny (TRDD-PNB9FNJ0).
- *  A denied Edit leaves its tool_use in the transcript though nothing was written, so arming on it
- *  demanded a review fork per denied edit. Requires `is_error === true` AND the deny reason's own
- *  lead sentence: a successful Edit result echoes file content, which can quote that sentence (this
- *  very repo does), and matching it alone would let a real write un-arm itself. The marker is read
- *  from `DELEGATE_DENY_REASON` inside the function — delegateGate imports this module, so a
- *  module-level read would see it undefined when this file loads first. The tool_result wrapper the
- *  harness puts around a hook deny is unmeasured; a substring match tolerates any wrapper. */
+/** WHY (gh#28): a tool call refused BEFORE it ran (a PreToolUse hook deny, Claude Code's built-in safety check,
+ *  the user's refusal) leaves its tool_use in the transcript though nothing ran and nothing changed on disk;
+ *  counting it as a write re-armed the gate. MEASURED by the main agent with `agentlenspro search` on 2026-11-29
+ *  (Claude Code 2.1.332) across all 3,697 transcripts of this
+ *  project: a refused result has `is_error: true` and its text STARTS with one of these three
+ *  texts — 294 `PreToolUse:<Tool> hook error` refusals (all string content, 0 in array/text-block form), 7
+ *  built-in safety-check refusals, 1 user refusal; 0 PostToolUse hook error results. An
+ *  unlisted refusal wording fails toward counting a write, which is the safe side. A command
+ *  that RAN and exited non-zero always starts `Exit code <N>`, so the test is a match at the START of the text,
+ *  never a substring — a command that ran can print the same words later in its output. */
+const REFUSED_BEFORE_RUN_RE = /^(?:PreToolUse:[\w-]+ hook error: |Permission for this command was denied by a built-in Claude Code safety check|The user doesn't want to take this action)/
+/** Key prefix marking a refused-before-run tool_use id in the set `deniedToolUseIds` returns. */
+const REFUSED_PREFIX = 'refused:'
+/** Cheap pre-filter for `deniedToolUseIds`: only a line carrying a TRUE `is_error` can hold a refusal, so the
+ *  many `"is_error":false` result lines are never JSON.parsed. Tolerates whitespace around the colon. */
+const IS_ERROR_TRUE_RE = /"is_error"\s*:\s*true/
+
+/** tool_use ids whose paired tool_result shows the call never ran. Two kinds of entry:
+ *  - the bare id: the delegate gate's own PreToolUse deny (TRDD-PNB9FNJ0). A denied Edit leaves its tool_use in
+ *    the transcript though nothing was written, so arming on it demanded a review fork per denied edit. Requires
+ *    `is_error === true` AND the deny reason's own lead sentence: a successful Edit result echoes file content,
+ *    which can quote that sentence (this very repo does), and matching it alone would let a real write un-arm
+ *    itself. The marker is read from `DELEGATE_DENY_REASON` inside the function — delegateGate imports this
+ *    module, so a module-level read would see it undefined when this file loads first. The tool_result wrapper
+ *    the harness puts around a hook deny is unmeasured; a substring match tolerates any wrapper.
+ *  - `REFUSED_PREFIX + id` (gh#28): any tool call refused before it ran, `is_error === true` and the result text
+ *    matching `REFUSED_BEFORE_RUN_RE` at its start. */
 export function deniedToolUseIds(lines: string[]): Set<string> {
   const marker = DELEGATE_DENY_REASON.split(' (')[0]
   const ids = new Set<string>()
   for (const line of lines) {
-    if (!line.includes(marker)) continue
+    if (!line.includes(marker) && !IS_ERROR_TRUE_RE.test(line)) continue
     let e: TranscriptEntry
     try { e = JSON.parse(line) as TranscriptEntry } catch { continue }
     const content = e?.message?.content
     if (e?.type !== 'user' || !Array.isArray(content)) continue
     for (const b of content) {
-      if (b?.type === 'tool_result' && b.is_error === true && typeof b.tool_use_id === 'string' && resultText(b.content).includes(marker)) ids.add(b.tool_use_id)
+      if (b?.type !== 'tool_result' || b.is_error !== true || typeof b.tool_use_id !== 'string') continue
+      const text = resultText(b.content)
+      if (text.includes(marker)) ids.add(b.tool_use_id)
+      if (REFUSED_BEFORE_RUN_RE.test(text)) ids.add(REFUSED_PREFIX + b.tool_use_id)
     }
   }
   return ids
 }
 
 
-/** A tool_use the delegate gate denied. EDITOR tools only: the gate denies Edit/Write/NotebookEdit,
- *  while a Bash command that really ran can exit non-zero and print the deny sentence (a grep over
- *  this repo does) — skipping it as "never ran" would hide a real write from both gates. */
+/** True when this tool_use never ran, so it is not a write. Two cases:
+ *  1. REFUSED BEFORE RUN (gh#28): `deniedToolUseIds` recorded a `REFUSED_PREFIX` entry for it. That holds for
+ *     EVERY tool name — a refused Bash `fastedit create` changed nothing on disk. It is safe for Bash because
+ *     the refusal text is matched at the START of the result text, and a command that ran and failed always
+ *     starts `Exit code <N>`, so it can never match.
+ *  2. The delegate gate's own deny, EDITOR tools only: the gate denies Edit/Write/NotebookEdit, while a Bash
+ *     command that really ran can exit non-zero and print the deny sentence (a grep over this repo does) —
+ *     skipping it as "never ran" would hide a real write from both gates. */
 export function isDeniedEdit(b: AssistantContentBlock, denied: Set<string>): boolean {
-  return typeof b.id === 'string' && denied.has(b.id) && typeof b.name === 'string' && EDITORS.has(b.name)
+  if (typeof b.id !== 'string') return false
+  if (denied.has(REFUSED_PREFIX + b.id)) return true
+  return denied.has(b.id) && typeof b.name === 'string' && EDITORS.has(b.name)
 }
 
 /** The one arming block of a turn, and WHY. `null` from the editor branch means the edit landed
@@ -524,8 +627,8 @@ function runsNestedShell(command: string): boolean {
 /** What ONE background worker wrote, as the detail of a `worker write` block, or null. The worker's
  *  transcript sits beside the main one at `<base>/subagents/agent-<x>.jsonl`, and its `.meta.json`
  *  holds the tool_use id the return names. Skipped: a janitor agent (its writes are the janitor's, as
- *  everywhere in this file). A ROLED agent (workerDeclaredRole) is scanned like any worker, except that an
- *  unresolvable write target inside an ephemeral directory is its scratch, not work (TRDD-QQ2XIIZ6). Never
+ *  everywhere in this file). A ROLED agent (workerDeclaredRole) is scanned like any worker, except that a
+ *  target in its same-command `$(mktemp -d)` directory is its scratch, not work (TRDD-QQ2XIIZ6, gh#22). Never
  *  throws: a read or parse error is named on stderr and allowed, because a throw here would wedge the
  *  main session's Stop. */
 export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd: string): string | null {
@@ -544,9 +647,10 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
     const entries: TranscriptEntry[] = []
     for (const l of rawLines) { try { entries.push(JSON.parse(l) as TranscriptEntry) } catch { /* torn line */ } }
     const firstUser = entries.find((e) => e?.type === 'user')
-    // A declared role no longer skips the worker (TRDD-QQ2XIIZ6, amendment A): it relaxes ONLY an unresolvable
-    // target inside an ephemeral directory (a `$(date +%s)` stamp, a loop variable), so a role fork's resolvable
-    // write outside those directories still arms. workerDeclaredRole, not userPromptText: see its WHY.
+    // A declared role no longer skips the worker (TRDD-QQ2XIIZ6, amendment A). Since gh#22 a dynamic last name
+    // under a literal ephemeral directory (a `$(date +%s)` stamp, a loop variable) is exempt for EVERY writer, so
+    // the role relaxes only a target in a same-command `$(mktemp -d)` directory (isMktempTarget); a role fork's
+    // resolvable write outside the ephemeral directories still arms. workerDeclaredRole, not userPromptText: see its WHY.
     const roleScratch = firstUser !== undefined && workerDeclaredRole(firstUser.message?.content) !== null
     const denied = deniedToolUseIds(rawLines)
     const details: string[] = []
@@ -575,8 +679,9 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
     }
     const distinct = Array.from(new Set(details))
     if (distinct.length === 0) return null
-    const more = distinct.length > 3 ? ` (+${distinct.length - 3} more)` : ''
-    return `${meta.agentType}: ${distinct.slice(0, 3).join(', ')}${more}`
+    // gh#23: every distinct item is listed. The first three plus "(+N more)" hid exactly the item that armed the gate, so a reader
+    // could not tell a real write from a misclassified read among the hidden ones.
+    return `${meta.agentType}: ${distinct.join(', ')}`
   } catch (err) {
     process.stderr.write(`[review-gate] worker transcript unreadable for ${toolUseId}: ${String(err)}\n`)
     return null
@@ -1004,7 +1109,7 @@ export async function runMainGate(input: ReviewGateInput): Promise<string | null
   if (demand === null || scan.work === null) return null
   // CAPABILITY CHECK, not a give-up: an agent that has no Agent tool cannot satisfy the demand, and
   // blocking it forever wedges the session with no exit.
-  if (agentCannotSpawn(String(input?.agent_type ?? ''))) {
+  if (hookAgentCannotSpawn(input)) {
     process.stderr.write('[review-gate] the Agent tool is unavailable here, so the review cannot be demanded — allowing the stop UNREVIEWED.\n')
     return null
   }
@@ -1038,7 +1143,7 @@ async function subagentBlock(input: ReviewGateInput): Promise<string | null> {
   if (input?.stop_hook_active === true) return null
   const type = String(input?.agent_type ?? '')
   if (subagentExempt(type, null)) return null
-  if (agentCannotSpawn(type)) return null
+  if (hookAgentCannotSpawn(input)) return null
   // `agent_transcript_path` is the subagent's OWN file — `transcript_path` names the PARENT's and
   // would measure the wrong agent entirely.
   const own = input?.agent_transcript_path
@@ -1251,6 +1356,10 @@ export async function runReviewGate(argv: string[]): Promise<number> {
     return 0
   }
   const evt = input?.hook_event_name ?? input?.hookEventName
+  // The review mod ran in the turn this hook judges (its prompt.submit output is recorded in the transcript, a hook_additional_context attachment): stand
+  // down, exit 0, nothing on stdout, no gate state written (TRDD-RGF48XSW; reviewModLive.ts says why this is decided at run time and from the transcript).
+  // Hook mode only: the --json-verdict paths above are the mod own scanner calls and never reach here.
+  if (reviewModLive(input, readTranscriptTail)) return 0
   let out: string | null = null
   if (evt === 'SubagentStop') {
     out = await runSubagentGate(input)

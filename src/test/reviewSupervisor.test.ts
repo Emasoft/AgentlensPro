@@ -2,7 +2,8 @@ import * as assert from 'assert'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { judge, scanSupervision, gateIsRegistered, contextEvent, UNREVIEWED_ALARM } from '../cli/reviewSupervisor'
+import { judge, scanSupervision, gateIsRegistered, contextEvent, reviewModLiveInTurn, UNREVIEWED_ALARM } from '../cli/reviewSupervisor'
+import { REVIEW_MOD_PREFIX, REVIEW_MOD_VETO_KEY_1, REVIEW_MOD_VETO_KEY_2, reviewModLive } from '../cli/reviewModLive'
 import { commandWriteReason } from '../cli/reviewGateTriggers'
 import { NO_REVIEW_SENTINEL, readCurrentTurn } from '../cli/reviewGate'
 import { DELEGATE_DENY_REASON } from '../cli/delegateGate'
@@ -254,8 +255,11 @@ suite('reviewSupervisor — a delegate-gate-denied edit is not work (TRDD-PNB9FN
   })
 
   test('a write-shaped Bash whose error result quotes the deny sentence still counts', () => {
+    // A command that RAN and failed starts its result with `Exit code <N>` (measured, gh#28); the deny sentence it printed later
+    // must not make it look refused.
     const bash = { type: 'tool_use', id: 't3', name: 'Bash', input: { command: 'sed -i s/a/b/ /proj/src/a.ts' } }
-    assert.deepStrictEqual(scanSupervision([assistant([bash]), result('t3', true)], CWD), { work: 1, forks: 0, unreviewed: 1 })
+    const ran = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', is_error: true, content: `Exit code 1\nPreToolUse:Edit hook error: ${DELEGATE_DENY_REASON}` }] } })
+    assert.deepStrictEqual(scanSupervision([assistant([bash]), ran], CWD), { work: 1, forks: 0, unreviewed: 1 })
   })
 
 
@@ -316,6 +320,47 @@ suite('reviewSupervisor — a delegate-gate-denied edit is not work (TRDD-PNB9FN
       })
     })
 
+  })
+
+  // ── gh#34: the mod stand-down is decided over the lines the scan judges, not a window of reviewModLive's own ──────────
+  suite('reviewSupervisor — review mod stand-down over the judged turn (gh#34)', () => {
+    const RUN = 'run-turn-0001'
+    const MID = 'mid-entry-0002'
+    const startRun = JSON.stringify({ type: 'user', isSidechain: false, promptId: RUN, message: { role: 'user', content: 'do it' }, turnOrigin: 'human', turnPosition: { promptIndex: 1, turnIndex: 1 } })
+    // A user entry that arrives mid-turn (a queued message absorbed into the running turn) and carries its OWN promptId, with no turnPosition: it starts no turn.
+    const midEntry = JSON.stringify({ type: 'user', isSidechain: false, promptId: MID, message: { role: 'user', content: 'queued note' } })
+    const modAttachment = JSON.stringify({ type: 'attachment', attachment: { type: 'hook_additional_context', hookName: 'prompt.submit', hookEvent: 'UserPromptSubmit', content: [REVIEW_MOD_PREFIX + ' active'] } })
+    const unreviewed = [assistant([edit]), assistant([edit]), assistant([commit])]
+
+    test('the mod attachment sits in the running turn and a mid-turn entry has another promptId: the old window warned, the judged-lines window stands down', () => {
+      const lines = [startRun, modAttachment, unreviewed[0], midEntry, unreviewed[1], unreviewed[2]]
+      assert.notStrictEqual(judge(scanSupervision(lines, CWD), true, true).level, 'ok', 'the scan sees 3 unreviewed changes, so only the mod stand-down can silence it')
+      // The OLD decision: reviewModLive over the hook stdin of a mid-turn UserPromptSubmit (prompt_id = the running turn). It judges the entry before that id (the mid-turn one) and finds no attachment.
+      assert.strictEqual(reviewModLive({ hook_event_name: 'UserPromptSubmit', prompt_id: RUN, transcript_path: 'x' }, () => lines), false)
+      assert.strictEqual(reviewModLiveInTurn(lines), true)
+    })
+
+    test('control: a turn with NO mod attachment is not stood down for, so the warning stays', () => {
+      const lines = [startRun, unreviewed[0], midEntry, unreviewed[1], unreviewed[2]]
+      assert.strictEqual(reviewModLiveInTurn(lines), false)
+      assert.notStrictEqual(judge(scanSupervision(lines, CWD), true, true).level, 'ok')
+    })
+
+    test('control: the mod tag quoted in assistant text or a tool result is not an attachment entry and does not stand down', () => {
+      const quote = '[agentlenspro-review-mod] active'
+      const toolResult = JSON.stringify({ type: 'user', isSidechain: false, promptId: RUN, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: quote }] } })
+      const lines = [startRun, assistant([{ type: 'text', text: quote }]), toolResult, unreviewed[0]]
+      assert.strictEqual(reviewModLiveInTurn(lines), false)
+    })
+
+    test('control: the mod own veto row after the attachment (a Stop it blocked for lack of a review) keeps the supervisor talking', () => {
+      const veto = JSON.stringify({ type: 'user', isMeta: true, promptId: RUN, message: { role: 'user', content: 'Stop hook feedback:\n' + REVIEW_MOD_VETO_KEY_1 + 'why) and so ' + REVIEW_MOD_VETO_KEY_2 } })
+      assert.strictEqual(reviewModLiveInTurn([startRun, modAttachment, unreviewed[0], veto]), false)
+    })
+
+    test('no promptId anywhere in the judged lines: nothing to anchor on, no stand-down', () => {
+      assert.strictEqual(reviewModLiveInTurn([modAttachment, unreviewed[0]]), false)
+    })
   })
 
 })

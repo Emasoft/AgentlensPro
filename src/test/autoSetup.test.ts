@@ -13,7 +13,7 @@ import { EXIT } from '../cli/cliErrors'
 import { ensureServer } from '../cli/serverControl'
 import { runDisableCli, runEnableCli } from '../cli/disableCli'
 import { FOREIGN_REASON, HOOK_PATH_VERBS, disableForForeignTelemetry, enableIfForeign, isAllAccountsStatus, killSwitchArmedForForeign } from '../cli/foreignTelemetry'
-import { AGENT_NAMES, REVIEW_CMD, REVIEW_EVENTS, SKILL_NAMES, SUPERVISOR_CMD, SUPERVISOR_EVENTS, installAgents, installHooks, installSkills, parseOurCommand, skillFiles } from '../cli/hookInstall'
+import { AGENT_NAMES, REVIEW_CMD, REVIEW_EVENTS, SKILL_NAMES, SUPERVISOR_CMD, SUPERVISOR_EVENTS, installAgents, installHooks, installReviewModDir, installSkills, parseOurCommand, skillFiles } from '../cli/hookInstall'
 import { agentlensDisabled, armKillSwitch, disarmKillSwitch, killSwitchHalf, killSwitchPath, noRevivePath, overrideKillSwitchEnv } from '../cli/killSwitch'
 import { beginLaunchNotices, endLaunchNotices, pushNotice, takeNotices } from '../cli/launchNotices'
 import { DISPATCHED_VERBS, HOT_PATH_BUDGET_MS, cliMain } from '../cli/main'
@@ -70,6 +70,8 @@ function makeFx(processEnv: NodeJS.ProcessEnv = {}): Fx {
 async function installAll(f: Fx): Promise<void> {
   installSkills({ repoRoot: REPO_ROOT, skillsDir: f.skillsDir, log: quiet })
   installAgents({ repoRoot: REPO_ROOT, agentsDir: f.agentsDir, log: quiet })
+  // TRDD-RGF48XSW: the review mod entry is part of the converged install (detectDrift reports a missing one as the review-mod drift).
+  await installReviewModDir({ settingsPath: f.settingsPath, repoRoot: REPO_ROOT })
   await installHooks(false, { settingsPath: f.settingsPath, pathEnv: f.pathEnv, log: quiet })
   await ensureTelemetryConfig({
     settingsPath: f.settingsPath, markerPath: f.markerPath, dataDir: f.dataDir, otlpPort: 4318,
@@ -128,7 +130,14 @@ function fixtureSuite(installFirst: boolean): { f: () => Fx } {
   let fx: Fx
   let savedDir: string | undefined
   let savedDisabled: string | undefined
+  let savedHome: string | undefined
+  let emptyHome: string
   setup(async () => {
+    // HOME is pointed at an EMPTY dir (no settings.json, no installed_plugins.json) so nothing read through os.homedir() decides anything in this suite: the
+    // expectations never depend on the developer machine (its hooks, its review mod entry). Set before installAll, which registers the hooks.
+    savedHome = process.env.HOME
+    emptyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'al-emptyhome-'))
+    process.env.HOME = emptyHome
     fx = makeFx()
     if (installFirst) await installAll(fx)
     savedDir = process.env.AGENTLENS_DATA_DIR
@@ -140,6 +149,8 @@ function fixtureSuite(installFirst: boolean): { f: () => Fx } {
     overrideKillSwitchEnv(false)
     if (savedDir === undefined) delete process.env.AGENTLENS_DATA_DIR; else process.env.AGENTLENS_DATA_DIR = savedDir
     if (savedDisabled === undefined) delete process.env.AGENTLENS_DISABLED; else process.env.AGENTLENS_DISABLED = savedDisabled
+    if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome
+    fs.rmSync(emptyHome, { recursive: true, force: true })
     fx.cleanup()
   })
   return { f: () => fx }
@@ -327,13 +338,13 @@ suite('autoSetup — every launch checks presence + drift and repairs only what 
     assert.strictEqual(fs.readFileSync(f.settingsPath, 'utf8'), '{ not json')
   })
 
-  test('ORDER: with everything broken the repairs run telemetry first, then hooks, then skills', async () => {
+  test('ORDER: with everything broken the repairs run telemetry first, then the review mod, hooks, then skills', async () => {
     const f = s.f()
     fs.rmSync(f.settingsPath)
     fs.rmSync(path.join(f.skillsDir, SKILL_NAMES[0]), { recursive: true })
     const r = recorder()
     await maybeAutoSetup(['budget'], { ctx: f.ctx, repair: r.repair, stderr: lines().say })
-    assert.deepStrictEqual(r.calls, ['otel-env', 'hooks', 'skill'])
+    assert.deepStrictEqual(r.calls, ['otel-env', 'review-mod', 'hooks', 'skill'])
   })
 
   test('every excluded verb (hook-path, server, daemon, setup, disable, enable, telemetry) never repairs and stays silent', async () => {
@@ -409,7 +420,7 @@ suite('autoSetup — every launch checks presence + drift and repairs only what 
       assert.deepStrictEqual(r.calls, [])
       await maybeAutoSetup([], { ctx: empty.ctx, repair: r.repair, fullSetup: async () => { full++; return { ok: true } }, stderr: lines().say })
       assert.strictEqual(full, 1, 'a bare launch must not start a full setup')
-      assert.deepStrictEqual(r.calls, ['otel-env', 'hooks', 'skill'])
+      assert.deepStrictEqual(r.calls, ['otel-env', 'review-mod', 'hooks', 'skill'])
     } finally { empty.cleanup() }
   })
 
@@ -1584,7 +1595,7 @@ suite('server start — the install heals itself when the server is started (TRD
       const r2 = recorder()
       await autoSetupOnServerStart(['server', 'start'], { ctx, repair: r2.repair, stderr: lines().say, fullSetup: async () => { full++; return { ok: true } } })
       assert.strictEqual(full, 0, 'a server start never runs the first-run full setup (it starts a server)')
-      assert.deepStrictEqual(r2.calls, ['otel-env', 'hooks', 'skill'], 'nothing installed + Claude present: the per-piece repairs, never a full setup')
+      assert.deepStrictEqual(r2.calls, ['otel-env', 'review-mod', 'hooks', 'skill'], 'nothing installed + Claude present: the per-piece repairs, never a full setup')
     } finally { e.cleanup() }
   })
 
@@ -2081,22 +2092,16 @@ suite('ensureServer under DISABLED spawns once, with --no-collection (TRDD-RBBEX
   })
 })
 
-suite('setup hooks step — the verifier expects exactly what the installer registered under the review mod (TRDD-YL3EWT6N item 11)', () => {
+suite('setup hooks step — the review gate and the supervisor are registered exactly once whether or not the review mod is installed (TRDD-RGF48XSW)', () => {
   type HookMap = Record<string, Array<{ hooks: Array<{ command: string }> }>>
   const countOf = (hooks: HookMap, ev: string, cmd: string): number =>
     (hooks[ev] ?? []).flatMap(m => m.hooks.map(h => h.command)).filter(c => parseOurCommand(c)?.base === cmd).length
 
-  /** Run the REAL hooks step in a scratch HOME. reviewModInstalled() reads os.homedir(), which follows $HOME, so $HOME is pointed at the fixture. */
-  async function convergeHooks(withReviewMod: boolean, preSeedReviewEntries = false): Promise<{ verify: string; detail: string; hooks: HookMap }> {
+  /** Run the REAL hooks step in a scratch HOME. The mod is installed the way the package install does it (the plugin dirs entry in settings.json) or as a
+   *  marketplace copy; the hooks must not depend on either: they stand down at run time (reviewModLive.ts), never at install time. */
+  async function convergeHooks(mod: 'none' | 'entry' | 'marketplace', preSeedReviewEntries = false): Promise<{ verify: string; detail: string; hooks: HookMap }> {
     const f = makeFx()
-    const savedHome = process.env.HOME
-    process.env.HOME = f.home
     try {
-      if (withReviewMod) {
-        fs.mkdirSync(path.join(f.home, '.claude', 'plugins'), { recursive: true })
-        fs.writeFileSync(path.join(f.home, '.claude', 'plugins', 'installed_plugins.json'),
-          JSON.stringify({ version: 2, plugins: { 'agentlenspro-review-mod@test-marketplace': [{ scope: 'user' }] } }))
-      }
       if (preSeedReviewEntries) {
         // An install made BEFORE the mod: the review gate and supervisor are already registered (the installer strips and re-adds every entry of ours).
         writeSettings(f, { hooks: {
@@ -2105,38 +2110,31 @@ suite('setup hooks step — the verifier expects exactly what the installer regi
           UserPromptSubmit: [{ hooks: [{ type: 'command', command: SUPERVISOR_CMD, timeout: 6 }] }],
         } })
       }
+      if (mod === 'entry') await installReviewModDir({ settingsPath: f.settingsPath, repoRoot: REPO_ROOT })
+      if (mod === 'marketplace') {
+        fs.mkdirSync(path.join(f.home, '.claude', 'plugins'), { recursive: true })
+        fs.writeFileSync(path.join(f.home, '.claude', 'plugins', 'installed_plugins.json'),
+          JSON.stringify({ version: 2, plugins: { 'agentlenspro-review-mod@test-marketplace': [{ scope: 'user' }] } }))
+      }
       const { result } = await REPAIR_STEPS.hooks.run(f.ctx)
       return { verify: result.verify, detail: result.detail ?? '', hooks: (readSettings(f).hooks ?? {}) as HookMap }
-    } finally {
-      if (savedHome === undefined) delete process.env.HOME; else process.env.HOME = savedHome
-      f.cleanup()
-    }
+    } finally { f.cleanup() }
   }
 
-  test('review mod installed: the converge passes and settings holds no review-gate or supervisor entry', async function () {
-    this.timeout(60_000)
-    const r = await convergeHooks(true)
-    assert.ok(!r.detail.includes('expected exactly'), r.detail)
-    assert.strictEqual(r.verify, 'PASS', r.detail)
-    for (const ev of REVIEW_EVENTS) assert.strictEqual(countOf(r.hooks, ev, REVIEW_CMD), 0, `${ev}: review-gate entries`)
-    for (const ev of SUPERVISOR_EVENTS) assert.strictEqual(countOf(r.hooks, ev, SUPERVISOR_CMD), 0, `${ev}: supervisor entries`)
-  })
-
-  test('review mod installed over an earlier install that holds review-gate and supervisor entries: the converge removes them and passes', async function () {
-    this.timeout(60_000)
-    const r = await convergeHooks(true, true)
-    assert.strictEqual(r.verify, 'PASS', r.detail)
-    for (const ev of REVIEW_EVENTS) assert.strictEqual(countOf(r.hooks, ev, REVIEW_CMD), 0, `${ev}: review-gate entries`)
-    for (const ev of SUPERVISOR_EVENTS) assert.strictEqual(countOf(r.hooks, ev, SUPERVISOR_CMD), 0, `${ev}: supervisor entries`)
-  })
-
-  test('no review mod: the converge passes and settings holds exactly one review-gate and one supervisor entry per event', async function () {
-    this.timeout(60_000)
-    const r = await convergeHooks(false)
-    assert.strictEqual(r.verify, 'PASS', r.detail)
-    for (const ev of REVIEW_EVENTS) assert.strictEqual(countOf(r.hooks, ev, REVIEW_CMD), 1, `${ev}: review-gate entries`)
-    for (const ev of SUPERVISOR_EVENTS) assert.strictEqual(countOf(r.hooks, ev, SUPERVISOR_CMD), 1, `${ev}: supervisor entries`)
-  })
+  for (const [label, mod, preSeed] of [
+    ['no review mod', 'none', false],
+    ['the review mod entry in the plugin dirs', 'entry', false],
+    ['a marketplace copy of the review mod', 'marketplace', false],
+    ['the review mod entry over an earlier install that already holds review-gate and supervisor entries', 'entry', true],
+  ] as const) {
+    test(`${label}: the converge passes and settings holds exactly one review-gate and one supervisor entry per event`, async function () {
+      this.timeout(60_000)
+      const r = await convergeHooks(mod, preSeed)
+      assert.strictEqual(r.verify, 'PASS', r.detail)
+      for (const ev of REVIEW_EVENTS) assert.strictEqual(countOf(r.hooks, ev, REVIEW_CMD), 1, `${ev}: review-gate entries`)
+      for (const ev of SUPERVISOR_EVENTS) assert.strictEqual(countOf(r.hooks, ev, SUPERVISOR_CMD), 1, `${ev}: supervisor entries`)
+    })
+  }
 })
 
 suite('setup --dry-run under Claude Code: stale snapshot vs shell-set pipeline', () => {

@@ -122,4 +122,10 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
 # container). `cd` mirrors the CLI spawn (cwd = data dir); `exec` makes alcore PID 1 so SIGTERM
 # from `docker stop` reaches it and the shutdown flush runs. A stale pidfile naming PID 1 after an
 # unclean stop is reclaimed by alcore (pid_lock.rs claim: prior.pid == my_pid).
-CMD ["sh", "-c", "cd \"$DATA_DIR\" && exec /app/bin-native/alcore serve --data-dir \"$DATA_DIR\" --media-dir /app/media --bind \"$BIND_HOST\" --otlp-port \"$OTLP_PORT\" --ui-port \"$UI_PORT\" --mcp-port \"$MCP_PORT\""]
+# The mkdir runs here, not in a RUN line: alcore probes the raw-body sink $DATA_DIR/otel-bodies on
+# every chore pass and never creates it, so an unmounted sink volume stays visible on native
+# installs (TRDD-4FMHW124). A native install creates it during --install-otel; a container never
+# runs that install, so every start logged "bodies sink precondition FAILED" (TRDD-A88PF0WA).
+# Docker copies image content only into a new empty volume, never into a bind mount or a volume
+# kept from an earlier release, and DATA_DIR can be overridden, so a RUN-line mkdir would miss them.
+CMD ["sh", "-c", "mkdir -p \"$DATA_DIR/otel-bodies\" && cd \"$DATA_DIR\" && exec /app/bin-native/alcore serve --data-dir \"$DATA_DIR\" --media-dir /app/media --bind \"$BIND_HOST\" --otlp-port \"$OTLP_PORT\" --ui-port \"$UI_PORT\" --mcp-port \"$MCP_PORT\""]

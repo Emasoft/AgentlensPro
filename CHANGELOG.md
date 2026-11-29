@@ -6,11 +6,43 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
+## [2.35.0] - 2026-11-29
+
+### Added
+
+- **The npm package ships the review mod, and setup loads it from the installed package (TRDD-RGF48XSW).** The tarball carries five files of `agentlenspro-review-mod` (`.claude-plugin/plugin.json`, `hooks/hooks.json`, `hooks/register.js`, `hooks/show.py`, `types/index.d.ts`); its tests and `tsconfig.json` are not shipped. `agentlenspro setup` and the first-run check of the CLI write the installed package's mod folder into `env.CLAUDE_CODE_PLUGIN_DIRS` of `~/.claude/settings.json` through `safeConfigEdit`, and replace an entry of ours that names another folder, so the entry follows a package move or upgrade. Nothing runs at `npm install` time. In a test with an isolated Claude Code config folder, Claude Code loaded the mod from that entry as `agentlenspro-review-mod@inline` when a session started. A copy of the mod installed from a plugin marketplace is a separate plugin and keeps loading until it is disabled.
+
+### Changed
+
+- **The review-gate and review-supervisor hooks are always registered, and stand down only for a turn the review mod ran in (TRDD-RGF48XSW, TRDD-BFF6P9Z3).** Each hook reads the session transcript and exits without output only when the turn it judges holds a prompt.submit line of the review mod that starts with `[agentlenspro-review-mod]`, and no veto; in every other case it runs as before. Review mod 0.7.14 writes `[agentlenspro-review-mod] active` on a prompt where it has no report or deferral to deliver. When its review cannot run past its retries and the deferral cannot be stored, it blocks one stop with a self-review request, and that request makes the gate judge the turn.
+- **setup installs the review mod entry before it checks the telemetry setup, and a foreign telemetry setup no longer keeps it out (TRDD-RGF48XSW).** A launch or a server start under a foreign telemetry setup now writes the review mod entry; everything else a foreign setup stops stays stopped. The line `server start` prints when it skips the install names the review mod entry as the exception.
+- **Review mod: an over-limit report is saved whole and the screen names its file, and completion reviews run at 10000 output tokens (TRDD-14468RRX).** The measure report counts the assumptions it dropped, and a review answer cut at the token limit says that it was cut.
+
+### Fixed
+
+- **`check-dist-contents` fails on any file under `bin-native/` that is not a release binary (TRDD-19GRY114).** A backup copy left next to a binary would otherwise ship in the tarball.
+- **Review gate: one rule for removals (gh#22).** `rm`, `unlink` and `rmdir` are released only when the target is a literal path strictly inside an exempt directory (`$$` is the one expansion allowed); every other removal arms, with a reason that points at the janitor safe-delete. For other write verbs, a dynamic file name under a literal scratch directory (a timestamp, a `$$`, a literal loop value) and the macOS `TMPDIR` under `/var/folders` are exempt.
+- **Review gate: a worker's writes are listed in full (gh#23).** The gate no longer shows the first three and "(+N more)".
+- **Review gate: a tool call refused before it ran is not a write (gh#28).** A result that starts with a PreToolUse hook refusal, the built-in safety-check refusal or the user refusal is skipped; a command that ran and failed is still counted. The directive states the exact shape of the `REVIEW-GATE: NO REVIEW POSSIBLE` line.
+- **Review gate: `gh api` calls are classed by their method and endpoint (TRDD-1ZVRZGF1), and a bare agent type is looked up by the agent's name field, in project agents and subfolders too (TRDD-EYBPFPJK).**
+- **Review supervisor: it stays silent in a turn the review mod ran in, and only for the turn the hook fires in (gh#34).** A hook with no prompt id, or a Stop whose prompt id is not the judged turn, keeps it running.
+- **Review mod 0.7.15: the reviewer sees the end of each tool result, knows what was cut, and keeps the session's tool rules (gh#32, gh#33; partly gh#21).** Long results keep their head and tail, the reviewer is told how much it did not see, and SETTLE WITH commands follow the commands the reviewed agent may run. The legacy REVIEW fork still cannot see the response that spawns it; the review mod, which replaces it, is not affected.
+- **Status line: the inner command runs through the shell without an `exec` prefix, a cancel sent to the wrapper ends it where the shell runs a lone command in place (macOS sh, zsh, bash), and a signal death is reported as 128+n (gh#26).** A shell that forks the command instead (ubuntu `/bin/sh` in CI) still leaves it running after a pid-only cancel; tracked by TRDD-I108BQOD.
+- **Advisories name the `agentlenspro` command, not the retired `agentlenspro-cli`, and the bundled MCP tool list is regenerated from the current source (gh#25).**
+
+## [2.34.1] - 2026-11-20
+
 ### Changed
 
 - **The MCP SDK (`@modelcontextprotocol/sdk`) moved from `dependencies` to `devDependencies` (TRDD-87HO5IFJ).** Installs no longer download it or the packages only it pulls in; the shipped bundles (`standalone/cli.js`, `media/*.js`) contain no reference to it, and the server that serves MCP is alcore. Dev-only transitive packages were raised for Dependabot alerts through `pnpm-workspace.yaml` overrides: `shell-quote` to `>=1.11.0`, `js-yaml` to `>=4.3.2 <5`, and `zod` to `>=4.6.6 <5` for the MCP SDK only (GHSA-mrhx-c7xc-m3w5; zod 3.x has no patch). Not fixed: `zod` 3.25.76 stays under `chromium-bidi` (puppeteer-core, dev only), because that package declares zod ^3.24.1 and breaks its error path on zod 4. Bumping puppeteer-core to 25.18.1 (chromium-bidi 157.0.8090-0, zod ^4.6.5) would clear it; tracked in TRDD-4G1TZBSW.
 
-## [2.34.0] - 2026-11-19
+### Fixed
+
+- **Docker containers no longer report a failed bodies sink at start (TRDD-A88PF0WA).** Before, each container start logged `alcore: bodies sink precondition FAILED: /data/otel-bodies does not exist (volume unmounted?) (TRDD-4FMHW124)` once, on its first chore pass, and reported a sink problem. alcore checks that directory on every chore pass but never creates it, so an unmounted volume stays visible; a native install creates it during `--install-otel`, and a container never runs that install. The container command now runs `mkdir -p "$DATA_DIR/otel-bodies"` before it starts alcore, so new volumes, volumes kept from an earlier release and bind-mounted data folders the container user can write all get the directory.
+
+- **README: the Docker examples use the published image and a named volume (TRDD-409Z8F6H).** Two examples pulled the upstream image `agentlens/agentlens`, and the persistent examples bind-mounted `~/.agentlens`, the data folder a native AgentlensPro server owns; exactly one server may own a data folder. They now run `ghcr.io/emasoft/agentlenspro` with `-v agentlenspro-data:/data`. Data already in `~/.agentlens` does not move into `agentlenspro-data`, so an upgrade that follows the old examples starts without that history.
+
+## [2.34.0] - 2026-11-20
 
 ### Upgrade notes
 

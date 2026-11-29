@@ -8,9 +8,9 @@ import {
   isFloorPrompt, userPromptText, HEARTBEAT_PREFIX, INTERRUPT_PREFIX,
   demandText, mainBlockReason, subagentBlockReason, ARM_CAUSE_TEXT,
   REVIEW_GATE_DIRECTIVE, REVIEW_ROLE_RULE, MEASURE_ROLE_RULE, declaredRole, declaredRoleOwnTranscript,
-  runMainGate, runReviewGate, agentCannotSpawn, declaredToolsHaveAgent,
+  runMainGate, runReviewGate, agentCannotSpawn, hookAgentCannotSpawn, declaredToolsHaveAgent,
   NO_REVIEW_SENTINEL, NO_REVIEW_SENTINEL_EXAMPLES, workerReturnId, workerWriteDetail, workerDeclaredRole,
-  isTurnStart, readCurrentTurn, isCreditedFork, computeVerdict,
+  isTurnStart, readCurrentTurn, isCreditedFork, computeVerdict, deniedToolUseIds, isDeniedEdit,
 } from '../cli/reviewGate'
 import { PROPOSAL_MARKER, commandWriteReasons } from '../cli/reviewGateTriggers'
 import { runSubagentGate } from '../cli/reviewGate'
@@ -190,36 +190,40 @@ suite('reviewGate — worker writes reach the main gate', () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-w', 'toolu_W23', 'fork', [forkEntryLine('ROLE: INVESTIGATE (read-only; may run read-only commands)\n1. find it'), assistantLine([
         bashBlock('SP=/private/tmp/sp; for i in 1 2; do echo r > $SP/x-$i.txt; done'),
+        bashBlock('D=$(mktemp -d); cat > "$D/x.txt"'),
       ])])
       assert.strictEqual(workerWriteDetail(t, 'toolu_W23', CWD), null)
     })
   })
 
-  test('control: the same fork with NO role line demands review for the same scratch writes', () => {
+  test('control: the same fork with NO role line passes the loop write (gh#22) but its mktemp write demands review', () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-y', 'toolu_W25', 'fork', [forkEntryLine('read-only; may run read-only commands\n1. find it'), assistantLine([
         bashBlock('SP=/private/tmp/sp; for i in 1 2; do echo r > $SP/x-$i.txt; done'),
+        bashBlock('D=$(mktemp -d); cat > "$D/x.txt"'),
       ])])
-      assert.strictEqual(workerWriteDetail(t, 'toolu_W25', CWD), 'fork: redirect into $SP/x-$i.txt')
+      assert.strictEqual(workerWriteDetail(t, 'toolu_W25', CWD), 'fork: redirect into $D/x.txt')
     })
   })
-  test("amendment A: a role fork's UNRESOLVABLE writes inside an ephemeral dir (a loop variable, a $(date) stamp) demand no review", () => {
+  test("amendment A: a role fork's UNRESOLVABLE writes inside an ephemeral dir (a loop variable, a $(date) stamp, its mktemp dir) demand no review", () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-t', 'toolu_W20', 'fork', [forkEntryLine('ROLE: MEASURE\n1. measure it'), assistantLine([
         bashBlock('SP=/private/tmp/sp; for i in 1 2; do echo r > $SP/x-$i.txt; done'),
         bashBlock('fastedit create docs_dev/$(date +%s)-r.md --content x'),
+        bashBlock('D=$(mktemp -d); cat > "$D/x.txt"'),
       ])])
       assert.strictEqual(workerWriteDetail(t, 'toolu_W20', CWD), null)
     })
   })
 
-  test('amendment A: the same writes from a worker with NO declared role still demand review', () => {
+  test('amendment A: since gh#22 a worker with NO declared role passes the same dynamic names, but not the mktemp scratch', () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-u', 'toolu_W21', 'fork', [forkEntryLine('measure it\nROLE: MEASURE'), assistantLine([
         bashBlock('SP=/private/tmp/sp; for i in 1 2; do echo r > $SP/x-$i.txt; done'),
         bashBlock('fastedit create docs_dev/$(date +%s)-r.md --content x'),
+        bashBlock('D=$(mktemp -d); cat > "$D/x.txt"'),
       ])])
-      assert.strictEqual(workerWriteDetail(t, 'toolu_W21', CWD), 'fork: redirect into $SP/x-$i.txt, fastedit create')
+      assert.strictEqual(workerWriteDetail(t, 'toolu_W21', CWD), 'fork: redirect into $D/x.txt')
     })
   })
 
@@ -267,7 +271,7 @@ suite('reviewGate — worker writes reach the main gate', () => {
     assert.deepStrictEqual(role('cp x reports/$(printf ..)'), ['cp reports/$'])
     assert.deepStrictEqual(role('mv x docs_dev/$(printf ..)'), ['mv docs_dev/$'])
     assert.deepStrictEqual(role('echo x > docs_dev/$(printf ..)-x'), ['redirect into docs_dev/$'], '`..` with a word tail')
-    assert.deepStrictEqual(role('rm -rf reports/$(printf ..)'), ['rm reports/$'], 'pinned: harmless today, `rm` refuses a trailing `..`')
+    assert.deepStrictEqual(role('rm -rf reports/$(printf ..)'), ['rm reports/$ (use the janitor safe-delete: recoverable)'], 'pinned: harmless today, `rm` refuses a trailing `..`')
     assert.deepStrictEqual(role('cp x reports/$(date +%s)'), [], 'control: a stamp still passes')
   })
 
@@ -294,7 +298,7 @@ suite('reviewGate — worker writes reach the main gate', () => {
     assert.deepStrictEqual(role('TMPDIR=src; D=$(mktemp -d); cat > "$D/min.ts"'), ['redirect into $D/min.ts'], 'TMPDIR moves it')
     assert.deepStrictEqual(role('D=$(mktemp -d); for D in src; do echo x > $D/a.ts; done'), ['redirect into $D/a.ts'], 'a loop rebinds D')
     assert.deepStrictEqual(role('echo x > "$D/a.ts"; D=$(mktemp -d)'), ['redirect into $D/a.ts'], 'used before it is assigned')
-    assert.deepStrictEqual(role('D=$(mktemp -d); rm -rf "$D"/*'), ['rm $D/*'], 'a glob: a failed mktemp would make it /*')
+    assert.deepStrictEqual(role('D=$(mktemp -d); rm -rf "$D"/*'), ['rm $D/* (use the janitor safe-delete: recoverable)'], 'a glob: a failed mktemp would make it /*')
   })
 
   test('the same mktemp write from a worker with NO declared role still demands review', () => {
@@ -352,11 +356,49 @@ suite('reviewGate — worker writes reach the main gate', () => {
     })
   })
 
-  test('distinct writes are listed up to three with "(+N more)", and a repeated write counts once', () => {
+  test('every distinct write is listed (gh#23)', () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-e', 'toolu_W5', 'lean-worker', [userStringLine('go'), assistantLine([editOf('a.ts')]), assistantLine([editOf('a.ts')]), assistantLine([editOf('b.ts')]), assistantLine([editOf('c.ts')]), assistantLine([editOf('d.ts')])])
-      assert.strictEqual(workerWriteDetail(t, 'toolu_W5', CWD), 'lean-worker: Edit a.ts, Edit b.ts, Edit c.ts (+1 more)')
+      const out = workerWriteDetail(t, 'toolu_W5', CWD) ?? ''
+      assert.ok(out.includes('Edit a.ts'))
+      assert.ok(out.includes('Edit b.ts'))
+      assert.ok(out.includes('Edit c.ts'))
+      assert.ok(out.includes('Edit d.ts'))
+      assert.ok(!out.includes('more)'))
+      assert.strictEqual(out.split('Edit a.ts').length, 2, 'a repeated write is listed once')
     })
+  })
+
+  // gh#28: a call refused BEFORE it ran changed nothing on disk, so it is not a worker write.
+  const refusedBash = { type: 'tool_use', id: 'toolu_R1', name: 'Bash', input: { command: 'fastedit create /x/a.ts --content y' } }
+  const errResult = (id: string, text: string): string =>
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: text }] } })
+
+  test('a worker Bash fastedit create refused by a PreToolUse hook is not a write (gh#28)', () => {
+    withWorkers((t, s) => {
+      addWorker(s, 'agent-r1', 'toolu_WR1', 'lean-worker', [userStringLine('go'), assistantLine([refusedBash]), errResult('toolu_R1', 'PreToolUse:Bash hook error: BLOCKED by guard')])
+      assert.strictEqual(workerWriteDetail(t, 'toolu_WR1', CWD), null)
+    })
+  })
+
+  test('control: the same command that RAN and failed (Exit code first) is still reported (gh#28)', () => {
+    withWorkers((t, s) => {
+      addWorker(s, 'agent-r2', 'toolu_WR2', 'lean-worker', [userStringLine('go'), assistantLine([refusedBash]), errResult('toolu_R1', 'Exit code 1\nPreToolUse:Bash hook error: BLOCKED by guard')])
+      assert.ok(workerWriteDetail(t, 'toolu_WR2', CWD) !== null)
+    })
+  })
+
+  test('deniedToolUseIds / isDeniedEdit recognise every refused-before-run text at its start, and only there (gh#28)', () => {
+    const refused = (text: string): boolean => isDeniedEdit(refusedBash, deniedToolUseIds([errResult('toolu_R1', text)]))
+    assert.ok(refused('PreToolUse:Bash hook error: x'))
+    assert.ok(refused('Permission for this command was denied by a built-in Claude Code safety check: x'))
+    assert.ok(refused("The user doesn't want to take this action right now"))
+    assert.ok(!refused('Exit code 1\nPermission for this command was denied by a built-in Claude Code safety check'))
+    assert.ok(!refused("Exit code 1\nThe user doesn't want to take this action"))
+    // a non-error result with the same words is not a refusal
+    const ok = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_R1', is_error: false, content: 'PreToolUse:Bash hook error: x' }] } })
+    assert.ok(!isDeniedEdit(refusedBash, deniedToolUseIds([ok])))
+    assert.ok(isDeniedEdit({ ...refusedBash, name: 'mcp__my-plugin__tool_2' }, deniedToolUseIds([errResult('toolu_R1', 'PreToolUse:mcp__my-plugin__tool_2 hook error: blocked')])))
   })
 
   test('a worker transcript with one torn line still reports the Edit after it', () => {
@@ -472,6 +514,105 @@ suite('reviewGate — worker writes reach the main gate', () => {
   })
 })
 
+// ── agentCannotSpawn reads the PROJECT .claude/agents (gh#24, TRDD-EYBPFPJK) ──
+suite('reviewGate — agentCannotSpawn reads the project .claude/agents (gh#24)', () => {
+  // A repo with its own .git, so the walk ends there even though the capped TMPDIR sits inside another repo.
+  const mkRepo = (): { repo: string; sub: string } => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-repo-'))
+    fs.mkdirSync(path.join(repo, '.git'))
+    const sub = path.join(repo, 'pkg', 'src')
+    fs.mkdirSync(sub, { recursive: true })
+    return { repo, sub }
+  }
+  const writeAgent = (dir: string, tools: string): void => {
+    fs.mkdirSync(path.join(dir, '.claude', 'agents'), { recursive: true })
+    fs.writeFileSync(path.join(dir, '.claude', 'agents', 'spec.md'), `---\nname: spec\ntools: ${tools}\n---\n`)
+  }
+
+  test('a project agent without the Agent tool is released, found from a subdirectory of the repo', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-c3-'))
+    const { repo, sub } = mkRepo()
+    writeAgent(repo, 'Bash, Read, Edit, Write')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, sub), true, 'the reported case: released, not demanded')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache), false, 'without a project dir an unresolved bare name is still demanded')
+  })
+
+  test('the project definition outranks the user one, and the one closest to the cwd wins', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-c3-'))
+    const { repo, sub } = mkRepo()
+    fs.writeFileSync(path.join(user, 'spec.md'), '---\nname: spec\ntools: Read, Agent\n---\n')
+    writeAgent(repo, 'Bash, Read')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, sub), true, 'project (priority 3) beats user (priority 4)')
+    writeAgent(sub, 'Bash, Agent')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, sub), false, 'the nearer file lists Agent, so it is demanded')
+  })
+
+  test('the walk stops at the repository root', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-c3-'))
+    const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-outer-'))
+    writeAgent(outer, 'Bash, Read')
+    const repo = path.join(outer, 'repo')
+    fs.mkdirSync(path.join(repo, '.git'), { recursive: true })
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, repo), false, 'a file above the repo root is out of scope')
+  })
+
+  test('hookAgentCannotSpawn reads the project of the event cwd', () => {
+    const { repo, sub } = mkRepo()
+    writeAgent(repo, 'Bash, Read')
+    assert.strictEqual(hookAgentCannotSpawn({ agent_type: 'spec', cwd: sub }), true)
+  })
+})
+
+// ── agents are identified by their name: field and found in subfolders (gh#24, TRDD-EYBPFPJK) ──
+suite('reviewGate — agentCannotSpawn finds an agent by its name field, in subfolders too (gh#24)', () => {
+  const agent = (file: string, front: string): void => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, `---\n${front}\n---\nbody`)
+  }
+
+  test('a project agent in a subfolder, whose file name differs from its name, is found by the name', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-repo-'))
+    fs.mkdirSync(path.join(repo, '.git'))
+    agent(path.join(repo, '.claude', 'agents', 'writers', 'spec-section-writer.md'), 'name: spec\ntools: Bash, Read, Edit, Write')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, repo), true, 'found by name: in a subfolder, so released')
+  })
+
+  test('a file that declares another name does not answer to its file stem', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
+    agent(path.join(user, 'spec.md'), 'name: other\ntools: Bash, Read')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache), false, 'spec.md is the agent other: spec stays unresolved, so demanded')
+    assert.strictEqual(agentCannotSpawn('other', user, cache), true, 'the agent is found under its real name')
+  })
+
+  test('a user agent is found by name through a subfolder and through a symlinked file', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
+    agent(path.join(user, 'review', 'x.md'), 'name: lean2\ntools: Read')
+    assert.strictEqual(agentCannotSpawn('lean2', user, cache), true)
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-src-'))
+    agent(path.join(elsewhere, 'real.md'), 'name: linked\ntools: Read')
+    fs.symlinkSync(path.join(elsewhere, 'real.md'), path.join(user, 'linked.md'))
+    assert.strictEqual(agentCannotSpawn('linked', user, cache), true, 'the symlink is followed; a walk on Dirent.isFile() would skip it and leave linked unresolved')
+  })
+
+  test('a quoted name and a trailing comment match; a file without a name is no agent at all', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
+    agent(path.join(user, 'q.md'), 'name: "quoted"\ntools: Read')
+    agent(path.join(user, 'c.md'), 'name: commented # the reviewer\ntools: Read')
+    agent(path.join(user, 'plain.md'), 'tools: Read')
+    assert.strictEqual(agentCannotSpawn('quoted', user, cache), true)
+    assert.strictEqual(agentCannotSpawn('commented', user, cache), true, 'a YAML comment is not part of the name')
+    assert.strictEqual(agentCannotSpawn('plain', user, cache), false, 'name is required: plain.md is no agent, so plain stays unresolved and is demanded')
+  })
+})
+
 // ── KEPT VERBATIM — agentCannotSpawn / declaredToolsHaveAgent (built-in + plugin-cache), unchanged ──
 suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plugin-cache)', () => {
   test('a built-in with no Agent tool and no definition file is RELEASED, not wedged', () => {
@@ -498,7 +639,7 @@ suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plug
     // A BARE unresolvable name keeps the old default (demand) — this fix changes only the namespaced case.
     assert.strictEqual(agentCannotSpawn('nosuchagent', dir, emptyCache), false)
     // A namespaced type whose BARE name resolves in agentsDir is parsed, not blanket-released.
-    fs.writeFileSync(path.join(dir, 'known.md'), '---\ntools: Read, Agent\n---\n')
+    fs.writeFileSync(path.join(dir, 'known.md'), '---\nname: known\ntools: Read, Agent\n---\n')
     assert.strictEqual(agentCannotSpawn('someplugin:known', dir, emptyCache), false, 'agentsDir is the FALLBACK when the cache has nothing')
   })
 
@@ -514,7 +655,7 @@ suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plug
     }
     // A user agent of the SAME bare name claims the Agent tool. If agentsDir won, `plug:a` would be
     // DEMANDED a fork it cannot spawn — the outage, recreated through a name collision.
-    fs.writeFileSync(path.join(dir, 'a.md'), '---\ntools: Read, Agent\n---\n')
+    fs.writeFileSync(path.join(dir, 'a.md'), '---\nname: a\ntools: Read, Agent\n---\n')
     mk('3.4.14', 'Read, Bash', Date.parse('2026-01-01T00:00:00Z'))
     assert.strictEqual(agentCannotSpawn('plug:a', dir, cache), true, 'the plugin definition wins over the same-named local one')
     // '3.4.1' sorts FIRST lexicographically but is older; only mtime picks the installed one.
@@ -612,9 +753,18 @@ suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plug
     assert.strictEqual(
       agentCannotSpawn(write('caps', '---\nname: caps\nTools: Read, Bash\n---\nbody'), dir), true,
       'a capital Tools: key must not fall through to demand')
+    // A plugin file is found by its PATH, so it still reaches the fence check; a bare user file with no fence
+    // declares no name and is no agent at all (gh#24), which is why this case uses the plugin cache.
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'al-wedge-c-'))
+    const pd = path.join(cache, 'mp', 'plug', '1.0.0', 'agents')
+    fs.mkdirSync(pd, { recursive: true })
+    fs.writeFileSync(path.join(pd, 'prose.md'), 'No frontmatter here.\n\ntools:\n  - Read\n  - Agent\n')
     assert.strictEqual(
-      agentCannotSpawn(write('prose', 'No frontmatter here.\n\ntools:\n  - Read\n  - Agent\n'), dir), true,
+      agentCannotSpawn('plug:prose', dir, cache), true,
       'an unfenced file is not a definition — its prose must never be parsed as a declaration')
+    // The companion that proves the plugin file is READ at all: without it, true is also the unresolved answer.
+    fs.writeFileSync(path.join(pd, 'fenced.md'), '---\nname: fenced\ntools: Read, Agent\n---\n')
+    assert.strictEqual(agentCannotSpawn('plug:fenced', dir, cache), false, 'a fenced plugin file listing Agent is read and demanded')
     assert.strictEqual(
       declaredToolsHaveAgent('tools: All tools, except-handler, Agent'), true,
       'a tool NAMED except-handler is not an except clause — Agent is still declared')
@@ -642,9 +792,17 @@ suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plug
     assert.strictEqual(
       agentCannotSpawn(write('pad', '--- \nname: pad\ntools: Read, Agent\n---\nbody'), dir), false,
       'a trailing space on the fence must not decide the verdict')
+    // As in the wedge test above: a plugin file still reaches the fence check by its path (gh#24).
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'al-fence-c-'))
+    const pd = path.join(cache, 'mp', 'plug', '1.0.0', 'agents')
+    fs.mkdirSync(pd, { recursive: true })
+    fs.writeFileSync(path.join(pd, 'unclosed.md'), '---\nname: unclosed\nmodel: x\n\ntools:\n  - Agent\n')
     assert.strictEqual(
-      agentCannotSpawn(write('unclosed', '---\nname: unclosed\nmodel: x\n\ntools:\n  - Agent\n'), dir), true,
+      agentCannotSpawn('plug:unclosed', dir, cache), true,
       'no CLOSING fence ⇒ the body is not frontmatter ⇒ release, never wedge')
+    // The companion that proves the plugin file is READ at all: without it, true is also the unresolved answer.
+    fs.writeFileSync(path.join(pd, 'closed.md'), '---\nname: closed\nmodel: x\ntools:\n  - Agent\n---\n')
+    assert.strictEqual(agentCannotSpawn('plug:closed', dir, cache), false, 'the same file WITH its closing fence is read and demanded')
   })
 })
 
@@ -1426,10 +1584,21 @@ suite('reviewGate — scanTranscriptLines: a delegate-gate-denied edit does not 
     assert.strictEqual(scan.work?.cause, 'edit')
   })
 
+  // gh#28 main-gate path: a refused non-editor call is not work; the same call that ran is.
+  test('a Bash fastedit create refused by a PreToolUse hook does not arm the main gate (gh#28)', () => {
+    const bash = { type: 'tool_use', id: 'toolu_g1', name: 'Bash', input: { command: 'fastedit create /repo/src/a.ts --content y' } }
+    const refused = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_g1', is_error: true, content: 'PreToolUse:Bash hook error: BLOCKED by guard' }] } })
+    assert.strictEqual(scanTranscriptLines([assistantLine([bash]), refused], CWD).work, null)
+    const ran = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_g1', is_error: true, content: 'Exit code 1\nPreToolUse:Bash hook error: BLOCKED by guard' }] } })
+    assert.ok(scanTranscriptLines([assistantLine([bash]), ran], CWD).work !== null)
+  })
+
   // The gate denies editor tools only; a Bash that RAN, wrote, failed and printed the sentence is work.
   test('a write-shaped Bash whose error result quotes the deny sentence still arms', () => {
     const bash = { type: 'tool_use', id: 'toolu_b1', name: 'Bash', input: { command: 'sed -i s/a/b/ /repo/src/a.ts' } }
-    const scan = scanTranscriptLines([assistantLine([bash]), deniedResult('toolu_b1', true)], CWD)
+    // gh#28: a command that RAN starts `Exit code <N>`; the sentence is quoted later in its output.
+    const ran = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_b1', is_error: true, content: `Exit code 1\nPreToolUse:Edit hook error: ${DELEGATE_DENY_REASON}` }] } })
+    const scan = scanTranscriptLines([assistantLine([bash]), ran], CWD)
     assert.strictEqual(scan.work?.cause, 'write-shaped command')
   })
 

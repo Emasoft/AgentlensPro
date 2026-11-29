@@ -2,7 +2,7 @@
   "name": "agentlenspro",
   "displayName": "AgentlensPro — Professional AI Agent Observability",
   "description": "AgentlensPro — professional observability for AI agent sessions: OTEL traces and local log file ingestion, CLI + server + skills. Standalone (npx) and Docker.",
-  "version": "2.34.0",
+  "version": "2.35.0",
   "publisher": "agentlens",
   "license": "MIT",
   "engines": {
@@ -49,7 +49,12 @@
     "media/help-mascot.png",
     "bin-native/",
     "skills/",
-    "agents/"
+    "agents/",
+    "agentlenspro-review-mod/.claude-plugin/plugin.json",
+    "agentlenspro-review-mod/hooks/hooks.json",
+    "agentlenspro-review-mod/hooks/register.js",
+    "agentlenspro-review-mod/hooks/show.py",
+    "agentlenspro-review-mod/types/index.d.ts"
   ],
   "scripts": {
     "prepublishOnly": "pnpm run package",

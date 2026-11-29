@@ -647,7 +647,7 @@ pub fn build_advisory(state: &Value) -> Value {
         let kinds = fmt_own_agent_types(state);
         let kinds_clause = if kinds.is_empty() { String::new() } else { format!(" ({kinds})") };
         return json!({ "code": "FANOUT_HEADSUP", "text": format!(
-            "⚠ AgentlensPro: {} agent launches from this project in the last 2min{kinds_clause}.{premium} Check headroom before widening the fan-out: agentlenspro-cli --risk.",
+            "⚠ AgentlensPro: {} agent launches from this project in the last 2min{kinds_clause}.{premium} Check headroom before widening the fan-out: agentlenspro --risk.",
             fmt_js_num(own_starts)) });
     }
     Value::Null

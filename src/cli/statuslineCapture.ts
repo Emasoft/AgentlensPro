@@ -38,7 +38,8 @@
 // ~3s away. The only local write is one O_APPEND line to the write-ahead file, made after the POST
 // failed or at the render deadline: a kill before it loses that one sample, never half a line.
 
-import { spawn } from 'child_process'
+import { spawn, type ChildProcess } from 'child_process'
+import * as os from 'os'
 import * as fs from 'fs'
 import * as path from 'path'
 import { dataDir } from './cliCore'
@@ -275,23 +276,57 @@ export function parseStatuslineArgs(argv: string[]): { inner: string | null; sub
   return { inner, subagent }
 }
 
+/** Signals on which an in-flight inner command is reaped with us, and their numbers for the
+ *  conventional 128+n exit code. */
+const REAPED_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGHUP', 'SIGINT']
+
 /** Run the inner status-line command with our stdin, inheriting stdout so its bytes reach Claude
- *  Code untouched. Resolves with its exit code. */
+ *  Code untouched. Resolves with its exit code; an inner command killed by a signal resolves
+ *  128+n, the status a shell reports for it.
+ *
+ *  WHY `$SHELL -c` ALWAYS (gh#26 item 1, TRDD-41SD57RL). A direct spawn of argv[0] would skip what
+ *  `$SHELL -c` does first: zsh reads ~/.zshenv, bash reads $BASH_ENV (PATH, pyenv, Homebrew python)
+ *  and `~` is expanded, so it can run a DIFFERENT `python3` with no signal. No `exec` prefix is
+ *  added: measured on macOS (2026-11-29), sh, zsh and bash given a lone simple command under -c
+ *  already replace themselves with it (its parent is our process, no shell in between); on GitHub
+ *  Actions ubuntu `/bin/sh` did not (it forked: the "not covered" case below). The prefix
+ *  bought nothing there, and a builtin missing from a hand-kept list of words `exec` cannot run
+ *  (zsh `print`, bash `shopt`) would have broken the status line.
+ *
+ *  WHY the cancel handling is this narrow (gh#26 and its review). The docs say only that Claude
+ *  Code cancels the in-flight script: no signal, no pid-versus-group. So the child stays in OUR
+ *  process group: a group kill aimed at us still reaps everything, as before. A catchable signal
+ *  (SIGTERM/SIGHUP/SIGINT) sent to our pid alone is forwarded to the child (for a lone simple
+ *  command the shell has replaced itself, so the child IS the status-line program), then we exit
+ *  128+n; the handlers are removed when the child ends. NOT covered: SIGKILL (nothing runs), a
+ *  shell that does not run a lone command in place, and a compound command's grandchildren on a
+ *  pid-only signal. A `detached` child in its own group would reap those, but it would ESCAPE a
+ *  group kill aimed at us: that trades a known path for an unknown one, so it is not used. */
 function runInner(inner: string, payload: Buffer): Promise<number> {
   return new Promise((resolve) => {
-    let child
+    let child: ChildProcess
     try {
       child = spawn(process.env.SHELL || '/bin/sh', ['-c', inner], { stdio: ['pipe', 'inherit', 'inherit'] })
     } catch {
       return resolve(0) // could not spawn — see the exit-code note in runStatuslineCommand
+    }
+    const handlers = REAPED_SIGNALS.map((sig): [NodeJS.Signals, () => void] => [sig, () => {
+      if (child.pid !== undefined) { try { process.kill(child.pid, sig) } catch { /* child already gone */ } }
+      process.exit(128 + os.constants.signals[sig])
+    }])
+    for (const [sig, fn] of handlers) process.on(sig, fn)
+    const finish = (code: number): void => {
+      for (const [sig, fn] of handlers) process.removeListener(sig, fn)
+      resolve(code)
     }
     // A child that exits without draining stdin makes the write fail with EPIPE. That is its
     // prerogative, not an error of ours, so the handler is required — an unhandled 'error' on a
     // stdio stream is a process-level throw, which would blank the status line.
     child.stdin?.on('error', () => { /* child closed stdin early */ })
     try { child.stdin?.end(payload) } catch { /* same */ }
-    child.on('error', () => resolve(0))
-    child.on('close', (code) => resolve(typeof code === 'number' ? code : 0))
+    child.on('error', () => finish(0))
+    // A child killed by a signal has no exit code: report 128+n, as a shell would, not 0 (gh#26 review).
+    child.on('close', (code, signal) => finish(typeof code === 'number' ? code : signal ? 128 + os.constants.signals[signal] : 0))
   })
 }
 

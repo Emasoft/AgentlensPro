@@ -3,7 +3,7 @@ trdd-id: EJDNNDY3
 title: CI unit and browser-smoke jobs never see the alcore binary
 column: human_review
 created: 2026-09-02T21:31:43+0200
-updated: 2026-11-16T23:00:28+0100
+updated: 2026-11-20T06:31:28+0100
 implementation-commits: [48e8193a]
 current-owner: main-session
 task-type: infra
@@ -74,12 +74,12 @@ binary found" and fails outright.
 
 ## Acceptance
 
-- [ ] `git push` to a branch triggers a green `build-and-test` (both Node 20 and 22 legs) and
+- [x] `git push` to a branch triggers a green `build-and-test` (both Node 20 and 22 legs) and
       a green `browser-smoke` job.
-- [ ] The 6 previously-failing tests (`setupVerb.test.ts`, `hookSpool.test.ts`) pass.
-- [ ] `dashboardSmoke.test.js`'s `before all` hook no longer raises "no alcore binary found".
-- [ ] `gh run view <run-id> --repo Emasoft/AgentlensPro` shows every job `success`.
-- [ ] Merged to `main`; the next `main` CI run is green.
+- [x] The 6 previously-failing tests (`setupVerb.test.ts`, `hookSpool.test.ts`) pass.
+- [x] `dashboardSmoke.test.js`'s `before all` hook no longer raises "no alcore binary found".
+- [x] `gh run view <run-id> --repo Emasoft/AgentlensPro` shows every job `success`.
+- [x] Merged to `main`; the next `main` CI run is green.
 
 ## Verification steps
 
@@ -99,3 +99,9 @@ gh run view <run-id> --repo Emasoft/AgentlensPro --json jobs --jq '.jobs[] | {na
 ## Owner-stead review
 
 2026-11-16 23:00 — REVIEW IN THE OWNER'S STEAD (owner order 2026-11-16, verbatim: "review in my stead. decide yourself."): NOT CLOSED, stays in human_review. All 5 acceptance boxes are unticked and each needs a CI run on main. This is an act the main agent does not take: pushing to the remote. Read from the card's own state and acceptance list on 2026-11-16; no test was run for this note.
+
+## Process log
+
+2026-11-20: evidence on main run 44676052072 (head 7f3f1002, all 5 jobs success; logs read from the API): build-and-test (20) and (22) each '3708 passing' and '72 pending', no 'failing' line; 'no alcore binary found' occurs 0 times in all three job logs; browser-smoke '7 passing (18s)', including the dark and light dashboard smoke tests. Real-alcore tests that used to fail without AGENTLENS_ALCORE pass on (22): all six tests of 'setup — virgin HOME full converge (real server on ephemeral ports)' and 'hook spool — real server drains it on boot (integration)'. The six failures named in the Why section were not mapped one by one to test names. Open item: 72 tests are pending; 4 of them name alcore, the hook spool or the status-line hook (repair-matrix legs AGENTLENS_INGEST=on, leg 5, leg 8, leg 10); why they are pending (opt-in gate or a skip) was not checked. Branch run 44672073873 (PR #30) was also all green. ci.yml carries AGENTLENS_ALCORE at lines 132 and 202 and needs: [build-alcore] on browser-smoke (line 141).
+2026-11-20 (box 2 basis): none of the 72 pending tests is in src/test/setupVerb.test.ts or src/test/hookSpool.test.ts (each pending title's first 60 characters searched in both files: 0 of 72 found; a title built from a template string could escape this match). The 4 alcore-related pending tests are in src/test/ingestEndToEnd.test.ts:89 and src/test/noCollectionJoint.test.ts:320, :401 and :494, not in the files this card fixed. So every test in the two named files ran, and the job has no failing test.
+2026-11-20 (review answers): why the 4 alcore-related tests are pending, read in source: noCollectionJoint.test.ts legs 5, 8 and 10 are opt-in (line 22: ENABLED = process.env.AGENTLENS_RBBEX59R_JOINT === '1'; line 212 skips when unset; leg 8 also skips on hazards, line 446), so they are gated by design, not by a missing binary. ingestEndToEnd.test.ts:81-86 skips its suite when the DEBUG alcore, aldigest or manifest is missing (CI's unit job builds no Rust): a binary gap, but a different one from this card's (this card staged the RELEASE alcore for alcoreBin()); filed as TRDD-UCVG047G. The 0-of-72 in-scope check also holds on the Node 20 leg (72 pending, 0 in setupVerb.test.ts or hookSpool.test.ts). Process lesson: the five boxes were ticked one command before box 2's basis (the pending-title check) was run; the basis was added after.

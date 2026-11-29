@@ -17,6 +17,8 @@ import { stripHeredocBodies, recordWrite } from '../cli/reviewGateTriggers'
 // Paths use `/proj` and `/tmp` — a `/Users/<name>` fixture would trip check-identities.
 
 const CWD = '/proj'
+// The suffix every armed removal (rm, unlink, rmdir) reason carries: the owner's decision to use the janitor safe-delete.
+const SAFE_DELETE = ' (use the janitor safe-delete: recoverable)'
 
 suite('review-gate triggers: a $VAR/suffix write target resolves through the recorded literal', () => {
   test('a redirect to $SP/f.py after SP=/tmp/x is scratch, not work', () => {
@@ -51,12 +53,155 @@ suite('review-gate triggers: a $VAR/suffix write target resolves through the rec
     assert.strictEqual(commandWriteReason('SP=/tmp/x cat > $SP/f', CWD), 'redirect into $SP/f')
   })
 
-  test('a $SP/$OTHER suffix (an expansion, not a literal) still arms', () => {
-    assert.strictEqual(commandWriteReason('SP=/tmp/x; cat > $SP/$OTHER', CWD), 'redirect into $SP/$OTHER')
+  test('a $SP/$OTHER suffix (an expansion in the LAST component) under a recorded /tmp literal is scratch (gh#22)', () => {
+    assert.strictEqual(commandWriteReason('SP=/tmp/x; cat > $SP/$OTHER', CWD), null)
+  })
+
+  test('a $SP/$OTHER/f suffix (an expansion in a DIRECTORY component) still arms', () => {
+    assert.strictEqual(commandWriteReason('SP=/tmp/x; cat > $SP/$OTHER/f', CWD), 'redirect into $SP/$OTHER/f')
   })
 
   test('a $UNSET/f target with no recorded literal still arms', () => {
     assert.strictEqual(commandWriteReason('cat > $UNSET/f', CWD), 'redirect into $UNSET/f')
+  })
+})
+
+// gh#22: a write target whose DIRECTORY is a literal exempt one (/tmp, /private/tmp, the macOS TMPDIR, /dev/null,
+// the project's reports/ or a *_dev/ folder) is scratch even when its LAST path component holds `$var`, `${var}` or
+// `$(…)`: a read-only diagnostic loop that writes `> /tmp/x-$id.txt` demanded a full review fork before. A variable in a
+// DIRECTORY component still arms unless a same-command literal assignment is substituted first, and every other path
+// outside the repository (`~/.claude` config and rules, any non-temp path) still arms: those writes are reviewable work.
+suite('review-gate triggers: a dynamic LAST path component under a literal exempt directory (gh#22)', () => {
+  // Every PASS row armed on the code before gh#22: the `$` (or, for the macOS TMPDIR rows, the unlisted /var/folders)
+  // made isEphemeralTarget false and only a declared-role worker had the dynamic-name exemption.
+  const PASS = [
+    'for id in a b; do tldr search x > /tmp/claude-hd-$id.txt; done',                     // the loop of the issue comment
+    'for side in a b; do cmd > /tmp/claude-inuse-$side.txt; done',
+    'D=/tmp/x; for side in a b; do cmd > $D/inuse-strict-$side.txt; done',               // $D assigned a literal exempt dir
+    'D=/tmp/x; for i in 1 2; do cmd > ${D}/f-$i.txt; done',                              // braced directory variable
+    'D=reports_dev/x; cmd > $D/a-$i.txt',                                                // relative literal, a *_dev folder
+    'echo x > reports_dev/x/$(date +%s).md',                                              // unquoted: the tokenizer cuts it at `$(`
+    'echo x > "reports_dev/x/$(date +%s).md"',                                           // quoted: seen whole
+    'echo x > /tmp/f-${id}.txt',
+    'echo x > /private/tmp/f-$id.txt',
+    'echo x > /proj/reports_dev/x/$i.md',                                                 // absolute project *_dev folder
+    'echo x > reports/x/y-$i.md',
+    'cmd | tee /tmp/a-$i.txt', 'cp x reports/y-$i.txt', 'mv x /private/tmp/m-${i}.txt', 'touch /tmp/t-$i',
+    'fastedit create reports_dev/sonnet-worker/$(date +%s)-t.md --content x',
+    'fastedit create /tmp/f-$i.md --content x',
+    'echo x > /var/folders/ab/cd1234/T/x.txt',                                             // macOS TMPDIR, literal
+    'echo x > /private/var/folders/ab/cd1234/T/x-$i.txt',                                 // macOS TMPDIR, dynamic name
+    'echo x > /dev/null',
+  ]
+  // The ARM rows hold the new exemption to the decided scope. They also armed before gh#22: each is a control that the
+  // exemption did not reach beyond its rule, not a regression pin.
+  const ARM: [string, string][] = [
+    ['echo x > /tmp/$d/x.txt', 'redirect into /tmp/$d/x.txt'],                 // a variable in a DIRECTORY component
+    ['echo x > /tmp/x-$id/../../src/a.ts', 'redirect into /tmp/x-$id/../../src/a.ts'], // the dynamic part climbs out
+    ['echo x > $D/x-$i.txt', 'redirect into $D/x-$i.txt'],                    // $D never assigned in the command
+    ['for D in /tmp/*; do echo x > $D/f; done', 'redirect into $D/f'],          // a glob loop records no literal values
+    ['D=/tmp/x; D=$X; echo x > $D/a-$i.txt', 'redirect into $D/a-$i.txt'],   // a reassignment deletes the literal
+    ['D=/proj/src; echo x > $D/x-$i.txt', 'redirect into $D/x-$i.txt'],       // assigned, but to a non-exempt directory
+    ['echo x > ' + '~' + '/.claude/settings.json', 'redirect into ' + '~' + '/.claude/settings.json'], // config outside the repo
+    ['echo x > ' + '~' + '/.claude/rules/x-$i.md', 'redirect into ' + '~' + '/.claude/rules/x-$i.md'],
+    ['echo x > /opt/out/x-$i.txt', 'redirect into /opt/out/x-$i.txt'],          // outside the repo, not a temp path
+    ['echo x > /tmp/../etc/x-$i', 'redirect into /tmp/../etc/x-$i'],            // `..` in the directory is normalised first
+    ['echo x > src/x-$i.ts', 'redirect into src/x-$i.ts'],                      // inside the repo
+    ['echo x > /tmp/x/$(printf ../src)/a.ts', 'redirect into /tmp/x/$'],        // a cut `$(…)` holding a `/`
+    ['cp x reports/$(printf ..)', 'cp reports/$'],                              // a cut `$(…)` that spells `..`
+    ['fastedit create src/x-$i.ts --content x', 'fastedit create'],
+    ['echo x > /var/folders/ab/cd1234/C/x.txt', 'redirect into /var/folders/ab/cd1234/C/x.txt'], // the cache dir, not TMPDIR
+    ['echo x > /var/folders/ab/T/x.txt', 'redirect into /var/folders/ab/T/x.txt'],               // a level missing
+  ]
+
+  test('every PASS row is scratch: nothing demands a review', () => {
+    for (const cmd of PASS) {
+      assert.strictEqual(commandWriteReason(cmd, CWD), null, cmd)
+      assert.deepStrictEqual(commandWriteReasons(cmd, CWD), [], cmd)
+    }
+  })
+
+  test('every ARM row still arms with the reason the message prints', () => {
+    for (const [cmd, why] of ARM) assert.strictEqual(commandWriteReason(cmd, CWD), why, cmd)
+  })
+
+  // gh#22, review addition 2: a loop whose values are all literal in the same command is judged value by value (each
+  // value substituted, `..` and `/` resolved by isEphemeralTarget) instead of exempting the file-name variable on faith.
+  test('a for loop over literal values: exempt only when EVERY substituted target stays exempt', () => {
+    assert.strictEqual(commandWriteReason('for v in a b c; do echo > /tmp/x-$v.txt; done', CWD), null, 'all values stay under /tmp')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/$v; done', CWD), null, 'the loop variable as the whole last component')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/$v/f; done', CWD), null, 'a literal value in a DIRECTORY component is resolved too')
+    assert.strictEqual(commandWriteReason('for v in a ../../etc; do echo > /tmp/x/$v; done', CWD), 'redirect into /tmp/x/$v', 'one value escapes /tmp')
+    assert.strictEqual(commandWriteReason('for v in a ../b; do echo > /tmp/x/$v; done', CWD), null, '`../b` is /tmp/b: still under /tmp')
+    assert.strictEqual(commandWriteReason('for v in a /proj/src/f; do echo > /tmp/x-$v; done', CWD), null, 'a value holding `/` is joined, not absolute')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > $v; done', CWD), 'redirect into $v', 'the whole target is the variable: values `a` `b` are in the repo')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/${v}.txt; done', CWD), null, 'braced')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/$v; done; v=../../etc; echo > /tmp/x/$v', CWD), null, 'a plain assignment after the loop drops its values: back to the file-name rule (accepted residual)')
+  })
+
+  test('a for loop over a glob or a substitution records no values: the file-name rule applies', () => {
+    assert.strictEqual(commandWriteReason('for v in /tmp/*; do echo > /tmp/x-$v; done', CWD), null)
+    assert.strictEqual(commandWriteReason('for v in $(ls); do echo > /tmp/x-$v; done', CWD), null)
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > src/$v; done', CWD), 'redirect into src/$v', 'a literal loop does not make a repo path scratch')
+  })
+
+  test('a for loop variable replaces an earlier NAME=literal, so the stale literal is not used', () => {
+    assert.strictEqual(commandWriteReason('D=/tmp/x; for D in src; do echo > $D/f; done', CWD), 'redirect into $D/f')
+    assert.strictEqual(commandWriteReason('D=/proj/src; for D in /tmp/a; do echo > $D/f; done', CWD), null)
+  })
+
+  test('a scratch write chained to a real write reports only the real one', () => {
+    assert.deepStrictEqual(commandWriteReasons('for i in 1 2; do cmd > /tmp/x-$i.txt; done; git commit -m x', CWD), ['git commit'])
+    assert.deepStrictEqual(commandWriteReasons('cmd > /tmp/x-$i.txt; echo y > src/a.ts', CWD), ['redirect into src/a.ts'])
+  })
+
+  // Owner decision 2026-11-29: "just use janitor safe delete". A removal (rm, unlink, rmdir) is released ONLY when its
+  // RESOLVED target (after the same-command assignment and the literal-loop expansion) is a literal path, with no `$` except `$$`,
+  // backtick, `*`, `?` or `[`, strictly INSIDE an exempt directory; everything else arms, for every caller, with the reason
+  // `<verb> <target> (use the janitor safe-delete: recoverable)`. The one release kept is a role worker's own same-command
+  // `$(mktemp -d)` directory. Outcome changes versus f6d06856: `rm reports_dev/$(date +%s)-x.log`, `rm -rf
+  // reports_dev/x-$i.txt` and `rm -rf /tmp/x-$i` went from released to ARMED (a name with literal text beside an expansion
+  // was released then); `rmdir src/x` went from not classified to ARMED (like `rm`); every other row keeps its outcome, and
+  // every armed reason gained the safe-delete suffix.
+  test('a removal whose target is not a plain literal path inside an exempt directory arms', () => {
+    const arm = (cmd: string, why: string): void => assert.strictEqual(commandWriteReason(cmd, CWD), why + SAFE_DELETE, cmd)
+    arm('rm -rf reports_dev/$X', 'rm reports_dev/$X')
+    arm('rm reports_dev/$(date +%s)-x.log', 'rm reports_dev/$')        // changed: released before (tail is literal text)
+    arm('rm -rf /tmp/x-$i', 'rm /tmp/x-$i')                            // changed: released before
+    arm('rm -rf /tmp/x-$RANDOM', 'rm /tmp/x-$RANDOM')                  // $RANDOM is empty under dash and POSIX sh: rm -rf /tmp/x- is fine, /tmp/$RANDOM is all of /tmp
+    arm('rm -rf /tmp/x-$RANDOMx', 'rm /tmp/x-$RANDOMx')                // $RANDOMx is another variable, empty when unset: must stay armed
+    arm('rm -rf reports_dev/*', 'rm reports_dev/*')
+    arm('rm -rf reports_dev', 'rm reports_dev')                        // the exempt root itself is not inside it
+    arm('rm -rf /tmp/', 'rm /tmp/')
+    arm('rm -rf reports_dev/', 'rm reports_dev/')                      // trailing slash: isEphemeralTarget resolves it to the root, not inside it
+    arm('rm -rf reports_dev/$X*', 'rm reports_dev/$X*')               // a glob after an expansion
+    arm('rm -rf reports_dev/$X/', 'rm reports_dev/$X/')
+    arm('rm -r docs_dev/$(cat f)', 'rm docs_dev/$')                   // cut by the tokenizer
+    arm('rm reports_dev/$(date +%s)_x.log', 'rm reports_dev/$')
+    arm('rm -rf /tmp/${X}', 'rm /tmp/${X}')
+    arm('rm -rf /tmp/{a,../etc}', 'rm /tmp/{a,../etc}')                // brace expansion can leave /tmp; isEphemeralTarget rejects `{}`
+    arm('X=; rm -rf reports_dev/$X', 'rm reports_dev/$X')
+    arm('unlink src/a.ts', 'unlink src/a.ts')
+    arm('rmdir src/x', 'rmdir src/x')                                  // changed: not classified before
+    arm('rmdir /tmp/$X', 'rmdir /tmp/$X')
+    arm('rm -rf src/x', 'rm src/x')
+    assert.deepStrictEqual(commandWriteReasons('rm -rf reports_dev/$X', CWD, { roleScratch: true }), ['rm reports_dev/$X' + SAFE_DELETE], 'the same for a role worker')
+  })
+
+  test('a removal of a literal path inside an exempt directory, or of a resolved literal, stays released', () => {
+    assert.strictEqual(commandWriteReason('rm -rf /tmp/x', CWD), null)
+    assert.strictEqual(commandWriteReason('rm -f /tmp/x.$$', CWD), null, 'control: $$ expands to digits, never empty')
+    assert.strictEqual(commandWriteReason('rm reports_dev/old.md', CWD), null)
+    assert.strictEqual(commandWriteReason('unlink /tmp/x', CWD), null)
+    assert.strictEqual(commandWriteReason('rmdir /tmp/x', CWD), null)
+    assert.deepStrictEqual(commandWriteReasons('D=/tmp/x; rm -rf $D', CWD), [], 'an assigned literal resolves before the check')
+    assert.deepStrictEqual(commandWriteReasons('for i in 1 2; do rm -rf /tmp/x-$i; done', CWD), [], 'a literal loop is judged value by value')
+    assert.deepStrictEqual(commandWriteReasons('D="$(mktemp -d -t fe)"\nrm -rf "$D"', CWD, { roleScratch: true }), [], "a role worker's own mktemp directory")
+  })
+
+  test('the new removal rule leaves every other verb on the dynamic-name release', () => {
+    assert.strictEqual(commandWriteReason('echo x > /tmp/$X', CWD), null, 'control: redirect')
+    assert.strictEqual(commandWriteReason('touch /tmp/$X', CWD), null, 'control: touch')
   })
 })
 
@@ -76,13 +221,13 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['if git commit -m x; then :; fi', 'git commit'],          // the CONDITION is a command too
     ['while ! git push; do sleep 1; done', 'git push'],
     ['{ git commit -m x; }', 'git commit'],
-    ['find . -print0 | xargs -0 rm', 'rm via xargs (targets unknown)'],  // `-0` is xargs's option, not the command
-    ['xargs -I {} rm {} < list', 'rm via xargs (targets unknown)'],
-    ['find . | xargs -n 1 rm', 'rm via xargs (targets unknown)'],  // a SEPARATE option value (third review)
-    ['find . | xargs -P 4 rm', 'rm via xargs (targets unknown)'],
-    ['find . -exec rm {} \\;', 'rm via find -exec (targets unknown)'],
-    ['find . -exec ls {} \\; -exec rm {} \\;', 'rm via find -exec (targets unknown)'],  // EVERY -exec (fourth review)
-    ['find . -exec sudo rm {} \\;', 'rm via find -exec (targets unknown)'],           // through the wrapper walk
+    ['find . -print0 | xargs -0 rm', 'rm via xargs (targets unknown)' + SAFE_DELETE],  // `-0` is xargs's option, not the command
+    ['xargs -I {} rm {} < list', 'rm via xargs (targets unknown)' + SAFE_DELETE],
+    ['find . | xargs -n 1 rm', 'rm via xargs (targets unknown)' + SAFE_DELETE],  // a SEPARATE option value (third review)
+    ['find . | xargs -P 4 rm', 'rm via xargs (targets unknown)' + SAFE_DELETE],
+    ['find . -exec rm {} \\;', 'rm via find -exec (targets unknown)' + SAFE_DELETE],
+    ['find . -exec ls {} \\; -exec rm {} \\;', 'rm via find -exec (targets unknown)' + SAFE_DELETE],  // EVERY -exec (fourth review)
+    ['find . -exec sudo rm {} \\;', 'rm via find -exec (targets unknown)' + SAFE_DELETE],           // through the wrapper walk
     ['find . -name \'*.log\' -delete', 'find -delete'],
     ['echo "->"| tee notes.md', 'tee notes.md'],               // a quoted `>` must not glue the pipe
     ['git -c a=b commit -m x', 'git commit'],                   // `-c k=v` takes a value
@@ -108,10 +253,11 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['cmd | tee out.txt', 'tee out.txt'],
     ['cp a src/b', 'cp src/b'],
     ['mv a b', 'mv b'],
-    ['rm -rf src/x', 'rm src/x'],
-    ['rm /proj/.git/index.lock', 'rm /proj/.git/index.lock'],
+    ['rm -rf src/x', 'rm src/x' + SAFE_DELETE],
+    ['rm /proj/.git/index.lock', 'rm /proj/.git/index.lock' + SAFE_DELETE],
     ['touch new.ts', 'touch new.ts'],
-    ['find . | xargs rm', 'rm via xargs (targets unknown)'],
+    ['find . | xargs rm', 'rm via xargs (targets unknown)' + SAFE_DELETE],
+    ['find . | xargs rmdir', 'rmdir via xargs (targets unknown)' + SAFE_DELETE],
     ['pnpm add x', 'pnpm add'],
     ['pnpm install foo', 'pnpm install <pkg>'],
     ['uv add y', 'uv add'],
@@ -120,6 +266,18 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['gh api -X POST repos/a/b/issues -f title=x', 'gh api (mutating)'],  // method drives the verdict, not the flags
     ['gh api --method DELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'],  // spaced pflag spelling
     ['gh api -X DELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'],
+    ['gh api repos/a/b/issues -f title=x', 'gh api (mutating)'],          // no method + a field: gh defaults to POST (gh#23)
+    ['gh api repos/a/b/issues -F n=1', 'gh api (mutating)'],
+    ['gh api repos/a/b/issues --field title=x', 'gh api (mutating)'],
+    ['gh api repos/a/b/issues --raw-field title=x', 'gh api (mutating)'],
+    ['gh api repos/a/b/issues --field=title=x', 'gh api (mutating)'],     // attached long spelling
+    ['gh api repos/a/b/issues -ftitle=x', 'gh api (mutating)'],           // attached short spelling
+    ['gh api repos/a/b/rulesets --input r.json', 'gh api (mutating)'],    // a body from a file makes it a POST
+    ['gh api graphql -f query=\'mutation{x}\'', 'gh api (mutating)'],     // a graphql mutation
+    ['gh api graphql --input q.json', 'gh api (mutating)'],               // a graphql body the gate cannot read
+    ['gh api graphql -F query=@q.graphql', 'gh api (mutating)'],          // a graphql query read from a file
+    ['gh api repos/a/b/issues -f title=x --jq graphql', 'gh api (mutating)'], // a flag VALUE of graphql is not the graphql endpoint
+    ['gh api -X GET -X DELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'], // the last method flag wins
     ['gh workflow run publish.yml', 'gh workflow run'],
     ['agentlenspro --install-hooks', 'agentlenspro config write'],
     ['agentlenspro setup', 'agentlenspro config write'],
@@ -127,7 +285,6 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['S=$(mktemp); echo x > "$S"', 'redirect into $S'],                       // undecidable assignment ⇒ arm
     ['S=/tmp/a; S=$X; echo x > "$S"', 'redirect into $S'],                    // reassignment deletes the resolved value
     ['S=/tmp/a; echo x > "$S/../../etc/x"', 'redirect into $S/../../etc/x'],  // $S/../.. resolves to /etc/x ⇒ arm
-    ['echo x > /tmp/$X', 'redirect into /tmp/$X'],                           // still has a $ after stripping ⇒ arm
     ['echo x > /tmp/../etc/$$', 'redirect into /tmp/../etc/$$'],             // literal `..` escapes /tmp ⇒ arm
     ['echo x >| src/a.ts', 'redirect into src/a.ts'],
     ['S=/tmp/a; cp "$S" src/x', 'cp src/x'],                                  // $S is the FIRST arg, not the target
@@ -150,7 +307,8 @@ suite('review-gate triggers: write-shaped commands', () => {
     'gh issue view 1', 'gh api repos/a/b', 'gh run view 1', 'agentlenspro setup --dry-run',
     'gh api -X GET repos/a/b', 'gh api -X get repos/a/b', 'gh api -XGET repos/a/b',   // explicit GET is a READ
     'gh api --method GET repos/a/b', 'gh api --method=GET repos/a/b',                 // spaced + attached spellings
-    'gh api repos/a/b/issues -f title=x',                                             // -f alone = query params for a default GET
+    'gh api -X GET repos/a/b/issues -f state=open',                                  // an explicit GET with fields stays a READ
+    'gh api graphql -f query=\'query{viewer{login}}\'',                              // a graphql POST that only reads
     'agentlenspro statusline-history project 2>&1 | distill "A -> B"', 'memgrep recall "x" dir',
     'sed -n \'1,45p\' f', 'perl -ne \'print\' f', 'node -e \'console.log(1)\'', 'python3 -c "print(1)"',
     'perl -Mstrict -e \'print 1\'',                                  // a leading long-option flag must not be misread as `-i`
@@ -400,7 +558,7 @@ suite('review-gate triggers: write-shaped commands', () => {
     for (const sub of GIT_WRITE_SUBCOMMANDS) assert.strictEqual(commandWriteReason(`git ${sub} x`, CWD), `git ${sub}`)
     for (const verb of GH_MUTATING_VERBS) assert.strictEqual(commandWriteReason(`gh pr ${verb} 1`, CWD), `gh pr ${verb}`)
     for (const verb of PKG_WRITE_VERBS) assert.strictEqual(commandWriteReason(`npm ${verb} x`, CWD), `npm ${verb}`)
-    for (const c of ALL_ARGS_ARE_TARGETS) assert.strictEqual(commandWriteReason(`${c} /tmp/a src/b`, CWD), `${c} src/b`)
+    for (const c of ALL_ARGS_ARE_TARGETS) assert.strictEqual(commandWriteReason(`${c} /tmp/a src/b`, CWD), `${c} src/b` + (c === 'rm' || c === 'unlink' ? SAFE_DELETE : ''))
     for (const c of LAST_ARG_IS_TARGET) assert.strictEqual(commandWriteReason(`${c} src/a /tmp/b`, CWD), null, `${c}: last arg ephemeral`)
     for (const c of LAST_ARG_IS_TARGET) assert.strictEqual(commandWriteReason(`${c} /tmp/a src/b`, CWD), `${c} src/b`)
   })

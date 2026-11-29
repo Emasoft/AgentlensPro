@@ -94,6 +94,41 @@ function main() {
     process.exit(1)
   }
 
+  // TRDD-19GRY114: `files` lists bin-native/ as a directory, so a local `npm pack` ships EVERYTHING
+  // in it — a dev checkout's alcore.*.bak backups bloated the pack to 191 MB (9 of 13 bin-native
+  // entries were backups). CI never sees this (clean checkout), so the layout is asserted here:
+  // every packed bin-native path must be bin-native/<platform>-<arch>/<one of the four binaries>.
+  // Keep the binary list in lockstep with BINARIES in scripts/verify-bin-native.js.
+  const NATIVE_OK = /^bin-native\/[a-z0-9]+-[a-z0-9_]+\/(alcore|alstore|alscan|allogscan)$/
+  const strayNative = files.filter((p) => p.startsWith('bin-native/') && !NATIVE_OK.test(p))
+  if (strayNative.length) {
+    console.error('check-dist-contents: FAIL — bin-native/ holds files that are not release binaries.\n')
+    for (const p of strayNative) console.error(`  ${p}  — not bin-native/<platform>-<arch>/{alcore,alstore,alscan,allogscan}`)
+    console.error(`\n${strayNative.length} stray file(s). Move them out of bin-native/ (e.g. builds_dev/); they would ship in the tarball.`)
+    process.exit(1)
+  }
+
+  // TRDD-RGF48XSW: the review mod ships INSIDE the package (the first-run step points env.CLAUDE_CODE_PLUGIN_DIRS at the installed copy; the owner
+  // ordered extensions installed from the npm package, never by a postinstall script). Exactly five files of it ship: the plugin manifest, hooks.json,
+  // register.js, show.py and types/index.d.ts. A directory entry in `files` would also ship its tests/, tsconfig.json and __pycache__, so the packed list is
+  // asserted both ways: all five present, nothing else of agentlenspro-review-mod/. types/index.d.ts is a declaration file, but plugin.json names it
+  // (types) and `claude plugin validate` fails the mod without it, so it ships (decision on TRDD-RGF48XSW, 2026-11-28).
+  const MOD_FILES = [
+    'agentlenspro-review-mod/.claude-plugin/plugin.json',
+    'agentlenspro-review-mod/hooks/hooks.json',
+    'agentlenspro-review-mod/hooks/register.js',
+    'agentlenspro-review-mod/hooks/show.py',
+    'agentlenspro-review-mod/types/index.d.ts',
+  ]
+  const missingMod = MOD_FILES.filter((p) => !files.includes(p))
+  const strayMod = files.filter((p) => p.startsWith('agentlenspro-review-mod/') && !MOD_FILES.includes(p))
+  if (missingMod.length || strayMod.length) {
+    console.error('check-dist-contents: FAIL — the review mod in the tarball is not exactly its five files.\n')
+    for (const p of missingMod) console.error(`  ${p}  — not in the tarball`)
+    for (const p of strayMod) console.error(`  ${p}  — must not ship (list the five files in package.json "files", never the directory)`)
+    process.exit(1)
+  }
+
   // bin-native/ is populated by CI (the build-binaries matrix), so it is legitimately absent in a
   // dev checkout. Report which state we are in rather than failing — a check that fails locally
   // for a CI-only artifact gets disabled, and then it never runs anywhere.

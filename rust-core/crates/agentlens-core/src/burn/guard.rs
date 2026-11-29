@@ -325,7 +325,7 @@ pub fn check_burn_risk(opts: &BurnGuardOptions) -> Value {
         worst > spike_tpm,
         if worst > spike_tpm {
             format!(
-                "live burn is {}k tokens/min on the 5-min window (threshold {}k).{} Identify the source NOW: agentlenspro-cli --risk names the senders; investigate_burn --windowHours 1 for depth.",
+                "live burn is {}k tokens/min on the 5-min window (threshold {}k).{} Identify the source NOW: agentlenspro --risk names the senders; investigate_burn --windowHours 1 for depth.",
                 fmt_js_num(js_math_round(worst / 1000.0)),
                 fmt_js_num(js_math_round(spike_tpm / 1000.0)),
                 if window_clause.is_empty() { " Window time-left unavailable (capacity not configured).".to_owned() } else { window_clause.clone() }

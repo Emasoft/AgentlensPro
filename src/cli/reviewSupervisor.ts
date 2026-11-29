@@ -20,9 +20,10 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { readCurrentTurn, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, agentCannotSpawn } from './reviewGate'
+import { readCurrentTurn, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, hookAgentCannotSpawn } from './reviewGate'
 import type { AssistantContentBlock } from './reviewGate'
 import { textArms, recordWrite } from './reviewGateTriggers'
+import { reviewModLive } from './reviewModLive'
 
 export interface SupervisorScan {
   /** Consequential actions (edits, write-shaped commands, marked proposals) seen in this turn. */
@@ -172,6 +173,8 @@ interface SupervisorInput {
   /** The session's working directory — read via `hookCwd` (reviewGate.ts), never `process.cwd()`,
    *  so relative write targets in `scanSupervision` resolve against the SESSION's cwd. */
   cwd?: unknown
+  /** The prompt id of the turn the hook fires in; reviewModLiveInTurn requires it before standing down. */
+  prompt_id?: unknown
 }
 
 function settingsCascade(cwd: string): string[] {
@@ -203,6 +206,42 @@ async function readStdin(stream: NodeJS.ReadStream): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
+/** Did the review mod run in the turn this supervisor judges? Then it stays silent (gh#34: it said "Spawn the review fork now" while the mod said not to).
+ *  SIGNAL: a hook_additional_context attachment of hook prompt.submit whose first string starts "[agentlenspro-review-mod]". Claude Code itself writes that entry
+ *  into the transcript for every prompt the mod handled, so a quotation of the tag in a prompt, a tool result or assistant text (other entry types) cannot produce
+ *  it; reviewModLive judges by entry structure and lets the mod's own veto row (a Stop it blocked for lack of a review) keep the supervisor talking.
+ *  PRESENCE-BASED BY DESIGN (commit 8625a039): the entry says the mod is loaded, not that this turn was reviewed. The mod delivers the review of a turn, or a note
+ *  that it did not review it, at the NEXT prompt.submit, after this hook has run, so no per-turn result exists to credit here; that next report covers a turn the
+ *  mod missed.
+ *  WHY the window is the lines of THIS scan and not reviewModLive(stdin): reviewModLive anchors on the stdin prompt_id and, on UserPromptSubmit, judges "the latest
+ *  entry whose promptId differs". A UserPromptSubmit fired MID-turn (a task notification absorbed into the running turn) carries the running turn's own promptId, so
+ *  that rule judged the turn BEFORE it while scanSupervision judged the running one: replayed on a real transcript cut at such a prompt, the same file stayed silent
+ *  with a fresh prompt_id and raised "12 change(s)... Spawn the review fork now" with the running turn's. A mid-turn user entry with its OWN promptId makes that
+ *  window a stub with no attachment. Anchoring on the first promptId of the lines the scan already judged removes the disagreement by construction.
+ *  WHAT IT MISSES: (1) a session whose mod loaded after it started has no attachment, so the supervisor warns as before (a double review is the accepted failure);
+ *  (2) a later entry with a foreign promptId ends reviewModLive's window, so a veto row after it is not seen (silent where the mod blocked; the gate runs its own
+ *  check, the supervisor is advisory); (3) that a mid-turn UserPromptSubmit carries the running turn's id is inferred from a replay, not measured; the stdin check below therefore only asks it for a non-empty prompt_id. */
+export function reviewModLiveInTurn(lines: string[], stdin?: { event: string; promptId: unknown }): boolean {
+  let promptId = ''
+  for (const line of lines) {
+    let e: { promptId?: unknown; isSidechain?: unknown } | null
+    try { e = JSON.parse(line) as typeof e } catch { continue }
+    if (e?.isSidechain === true) continue
+    if (typeof e?.promptId === 'string' && e.promptId !== '') { promptId = e.promptId; break }
+  }
+  if (promptId === '') return false
+  // WHY the stdin check (anything unclear keeps the supervisor running; a double review is the accepted failure, a missing one is not): a hook with no
+  // prompt_id cannot say which turn it fires in, and a Stop or SubagentStop whose prompt_id is not the judged turn's is about some other turn, so neither
+  // stands down. UserPromptSubmit only needs a prompt_id: fired mid-turn it carries the running turn's id, fired on a new prompt it carries the new id,
+  // and in both cases the scan judges the lines it read (see the WHY above).
+  if (stdin !== undefined) {
+    if (typeof stdin.promptId !== 'string' || stdin.promptId === '') return false
+    if (stdin.event !== 'UserPromptSubmit' && stdin.promptId !== promptId) return false
+  }
+  // 'Stop' makes reviewModLive judge exactly this promptId; transcript_path only has to be non-empty, the reader returns the lines already read.
+  return reviewModLive({ hook_event_name: 'Stop', prompt_id: promptId, transcript_path: 'judged-turn-lines' }, () => lines)
+}
+
 /**
  * Entry point. Registered on BOTH `UserPromptSubmit` and `Stop`, and it NEVER blocks on either.
  *
@@ -228,11 +267,14 @@ export async function runReviewSupervisor(): Promise<number> {
   // prompts: the file was born 0.5-6.4 s after the warning fired), so there is no completed turn to judge yet, and
   // treating it as unreadable raised a false warning. Stop keeps the warning: by then the turn should have been
   // written, so a missing file there is a real fault (expected, not measured). An empty transcript_path stays
-  // unreadable on every event. No early return: judge() must still run, so the gate-not-registered alarm fires on
+  // unreadable on every event. No early return on a missing transcript: judge() must still run, so the gate-not-registered alarm fires on
   // a first prompt too.
   let lines: string[] | null = null
   if (transcriptExists) lines = readCurrentTurn(transcript, { skipUnstartedTurn: true, warnNoTurnStart: true })
   else if (transcript !== '' && event === 'UserPromptSubmit') lines = []
+  // gh#34: stand down when the review mod ran in the turn THIS scan judges. Decided on the SAME `lines` the scan below reads (see reviewModLiveInTurn), never on a
+  // window of reviewModLive's own: the two windows differed on a UserPromptSubmit fired mid-turn.
+  if (lines !== null && reviewModLiveInTurn(lines, { event, promptId: input?.prompt_id })) return 0
   const scan = lines ? scanSupervision(lines, hookCwd(input)) : { work: 0, forks: 0, unreviewed: 0 }
   const registered = gateIsRegistered(settingsCascade(process.cwd()), p => fs.readFileSync(p, 'utf8'))
   const verdict = judge(scan, registered, lines !== null)
@@ -241,7 +283,7 @@ export async function runReviewSupervisor(): Promise<number> {
   // agent stop silently, so that case stays warned; a throw here answers false, so it never silences.
   const gateSpeaks = (ls: string[]): boolean => {
     try {
-      return decideGate(scanTranscriptLines(ls, hookCwd(input))) !== null && !agentCannotSpawn(String(input.agent_type ?? ''))
+      return decideGate(scanTranscriptLines(ls, hookCwd(input))) !== null && !hookAgentCannotSpawn(input)
     } catch {
       return false
     }

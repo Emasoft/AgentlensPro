@@ -23,7 +23,9 @@ At every main-thread **Stop**:
 4. **VERDICT: BLOCK** → the stop is blocked with the report; the model must address each finding in the same
    turn. **VERDICT: PASS** → the stop goes through, and the report is injected into the model's context with
    the next prompt (typed, sent by a mod, or a hand-back; janitor prompts included), raw and once, with a head
-   asking the model to apply each finding or say why it rejects it.
+   asking the model to apply each finding or say why it rejects it. Since 0.7.14 every prompt carries the mod's
+   context, appended after any other mod's: that report or a deferral line when one is waiting, otherwise the one line
+   `[agentlenspro-review-mod] active`.
 5. The user sees every report too (PASS and BLOCK), plus the token usage and cost of the review calls and any
    review failure. The **usage table is shown to the user only** and never reaches the model. The report is plain
    text; the token usage is one closed box in the token-reporter plugin's frame and colours, printed last. The mod
@@ -31,9 +33,16 @@ At every main-thread **Stop**:
    `<cwd>/.claude/tmp/agentlenspro-review-mod/<session_id>.txt` (cwd and session id from the Stop payload),
    before the other Stop hooks run, and the plugin's Stop command hook `hooks/show.py` prints that file as a
    `systemMessage` (drawn as `Stop says: ...`, never sent to the model) and deletes it. The folder holds temp
-   files only: a `*` `.gitignore` keeps it out of git status, and every run deletes any file there older than
-   120 seconds (a leftover of a crashed session). A message past the 10,000-character hook limit loses whole report
-   lines from its end, replaced by `… report truncated`; the usage box is never cut, and nothing dropped is kept.
+   files only, apart from its `reports/` subfolder (below): a `*` `.gitignore` keeps it out of git status, and every run
+   deletes any file there older than 120 seconds (a leftover of a crashed session). A message past the 10,000-character
+   hook limit is first saved whole, colour off, as
+   `<cwd>/.claude/tmp/agentlenspro-review-mod/reports/<YYYYMMDD_HHMMSS±HHMM>-<session_id>.txt` (`<session_id>__<agent_id>`
+   for a subagent; the 120-second sweep never enters `reports/`, and nothing deletes a saved report); then whole report lines are dropped from
+   its end and replaced by one line that names that file, `… report cut to fit the hook output limit; the whole report:
+   <path>`. The usage box is never cut. When the copy cannot be written, the line reads `… report truncated; the whole
+   report could not be saved (<reason>)` and names no file. The model never gets the cut copy: the block string and the
+   injected context, as the mod returns them, carry the review whole (TRDD-14468RRX); whether the engine shortens a long
+   one after that is not tested.
    When the message opens with held interrupted-turn boxes (below), those are cut first, whole usage boxes before
    report lines, so this turn's verdict, findings and usage box come first (0.7.13). This Stop's own file, when it
    is older than 120 seconds as the hook runs, is not shown: one line says it was dropped and why. If the file cannot be written (no cwd in the payload, a
@@ -72,8 +81,10 @@ that tool (the usual end of an interactive background agent).
    same scanner what the turn did, on a non-sidechain copy of those messages written next to the display file
    (and deleted by `hooks/show.py`).
 2. It runs the same REVIEW (and, when the agent's last message carries the proposal line, the MEASUREMENT) with
-   `$.model.complete` on `claude-sonnet-5-5`, over those messages (the first prompt plus the newest, about 60,000
-   characters) and the git context. Not `$.model.fork`: a fork repeats the main thread's request.
+   `$.model.complete` on `claude-sonnet-5-5`, over those messages (the first prompt plus the newest, about 120,000
+   characters; a long tool result keeps its head and its tail) and the git context. Not `$.model.fork`: a fork repeats
+   the main thread's request. When that copy leaves messages out or cuts a part, the review prompt says what, and
+   forbids stating as fact what the copy does not show (issue #21).
 3. A report with a BLOCKER or SHOULD-FIX holds the agent once so it can correct itself; a report with NITs only goes to the parent and does not hold it. An agent that ends with text is
    held once and reads the report as `Stop hook feedback`. An agent that reports with `SubagentHandback` has
    that call refused once: it reads the report as the tool's error, fixes or rejects each finding, and calls
@@ -119,11 +130,17 @@ and (d) alone bounds it to 2 reviews.
   and on the mods documentation: no live session has yet run an Esc, a compaction and a Stop, or a `/clear` with a
   box held.
 - The review fork has no tools: it judges what the conversation and the diff show it.
+- A command a finding gives (SETTLE WITH, or one to read or search files) is asked to follow the tool rules in effect in
+  the reviewed session (the user's CLAUDE.md and rules files, where the conversation shows them), with absolute paths, no
+  `cd` and no cut of its output (issue #33). The mod names no tool. A subagent review sees only the bounded copy of the
+  agent's messages (its brief up to 16,000 characters, head and tail), not its CLAUDE.md, so there the rules bind only as
+  far as those messages show them.
 - Cost: one fork per changing turn, three for a proposal, each re-reading the whole conversation from the
   prompt cache (at a 400k context, about 40k input-equivalent tokens per fork) plus its answer.
 - Subagent cost: one uncached `claude-sonnet-5-5` completion per reviewed subagent turn (three with a proposal),
-  each about the agent's messages (up to ~60,000 characters) plus the git context (up to 40,000 characters) plus
-  its answer (up to 4,000 tokens), times the fan-out, plus one extra subagent turn per block or refused handback.
+  each about the agent's messages (up to ~120,000 characters, a tool result up to 8,000 of them: its head and its last
+  quarter, issue #32) plus the git context (up to 40,000 characters) plus
+  its answer (up to 10,000 tokens), times the fan-out, plus one extra subagent turn per block or refused handback.
   The usage table prices it with the `claude-sonnet-5` rates (pricing.ts has no `claude-sonnet-5-5` row; the
   longest-prefix rule picks `claude-sonnet-5`).
 - The fork repeats the main thread's last request, which does not contain the final answer; the final
@@ -134,16 +151,120 @@ and (d) alone bounds it to 2 reviews.
 - The `agentlenspro` CLI on PATH, with `work` and `proposal` in `review-gate --json-verdict`
   (AgentlensPro TRDD-KZCSO0R2). An older CLI is refused on the status line rather than reviewing less.
 - `python3` on PATH for the Stop command hook `hooks/show.py` (standard library only).
-- When this mod is installed, remove the settings hooks `agentlenspro review-gate` (Stop, SubagentStop) and
-  `agentlenspro review-supervisor`: they ask the model to spawn review forks, which this mod replaces.
+- The settings hooks `agentlenspro review-gate` (Stop, SubagentStop) and `agentlenspro review-supervisor` (UserPromptSubmit,
+  Stop) stay registered. An agentlenspro with the matching reader (TRDD-RGF48XSW) stands them down for a turn whose main
+  transcript shows the prompt context of this mod after the prompt of the turn, and runs them otherwise. A turn this mod
+  leaves unreviewed while they stand down is reviewed by neither (see the known hole under 0.7.14). With an older
+  agentlenspro, remove them by hand: they ask the model to spawn review forks, which this mod replaces.
 
 ## Install
 
-```bash
-claude plugin install agentlenspro-review-mod@emasoft-plugins
-```
+The mod is to ship inside the agentlenspro npm package and load through `CLAUDE_CODE_PLUGIN_DIRS`, which the agentlenspro
+setup is to write.
 
 ## Changes
+
+### 0.7.15
+
+- **A long tool result reaches the subagent reviewer with its head and its tail** (issue #32). It keeps up to 8,000
+  characters: the first 6,000, a `[... cut at` mark, then the last 2,000, so error and summary lines at the end survive.
+  Up to 0.7.14 only the first 2,000 were kept. The copy of the conversation grows from about 60,000 to about 120,000
+  characters, so that about as many messages stay in view.
+- **The reviewer is told when its copy is incomplete** (issue #21). A copy may leave messages out or cut a part: the
+  bounded copy of a subagent turn, or the last 40 messages, as JSON, of the interrupted-turn fallback. When it does, the
+  review prompt says what is missing. It also forbids stating as fact, or marking as checked or VERIFIED, that the agent did
+  not do something the copy does not show; a finding that rests only on an unseen part is a NIT at most. A newest message
+  too long for the copy is named as left out, no longer as an "earlier" one. The main review fork reads its own
+  conversation and gets no such note.
+- **Commands a finding gives follow the tool rules of the reviewed session** (issue #33). This covers SETTLE WITH and any
+  command that reads or searches files. They use the tools those rules allow, with absolute paths, never `cd` and never a
+  cut of the output. The mod names no tool itself. A subagent reviewer sees those rules only where the agent's brief
+  carries them, so the first prompt of a subagent now keeps up to 16,000 characters, head and tail. Up to 0.7.14 it kept
+  the first 2,000 only.
+- New test `tests/review-view.test.ts` (8 tests, run with `claude plugin test`). `tests/rig.ts` records the prompt and
+  the system prompt of each completion, and the main conversation rows the fallback reads.
+
+### 0.7.14
+
+- **Every prompt now carries the mod's context** (TRDD-RGF48XSW, increment 3b). When no report and no deferral line is
+  waiting, `prompt.submit` adds the one line `[agentlenspro-review-mod] active` (32 characters). It says only that the mod
+  is loaded, never that a turn was reviewed or passed. The mod's entries are appended after any other mod's context, as
+  before. The `agentlenspro review-gate` and `review-supervisor` settings hooks of an agentlenspro with the matching reader
+  stand down for a turn only when the main transcript shows that context after the turn's prompt (see Requirements).
+  - The line comes from the hooks module only, never from the command hook `hooks/show.py`. A command hook still runs when
+    the module failed to register, and a line written then would stand the gate down in a session whose review never runs.
+  - Nothing is added until `register()` has run to its last statement, past the Stop and SubagentStop reviews (a module
+    flag), nor when the report store cannot be read: the gate then reviews that turn too.
+  - The Stop path fails closed in more places (one known hole, below). A deferral that cannot be stored blocks the stop again; up to 0.7.13 that
+    throw escaped the hook, which the engine skipped, so the stop went through unreviewed. A subagent whose wait for a
+    review slot cannot be set up is handed to the parent, like one that waited too long. The usage reads of the main and
+    the subagent review moved inside their `try`.
+  - Not run live: a prompt typed while a turn runs (its `prompt.submit` fires at queue time, by the measurement in the
+    contract) and a session with another `prompt.submit` mod loaded.
+  - Not tested: the slot-wait guard (no test makes `$.clock.after` throw or reject: the rig never fills the review slots,
+    and its mock clock owns that event), and the two usage reads moved into their `try` (neither can throw today).
+  - Known hole, narrowed, owner-visible: when a review cannot run three times in one turn, or a turn that used its two
+    blocking rounds cannot defer, AND the deferral cannot be stored, the stop is blocked ONCE more with a self-review
+    request. The block text says that the turn's latest work has no harness review and could not be deferred. It asks the
+    model to review its own turn in its reply: the strongest reason not to keep what it did, the most likely way it is
+    wrong, then a fix or a stated rejection of each point. Tool calls and edits that fix a point are allowed; a review fork
+    of its own is not, with one exception: if an agentlenspro gate with the veto asks for a review fork at a later stop of
+    that turn, the model spawns it as the gate says. This mod lets the next stop of that turn through; up to this change
+    every later stop was blocked again until the engine's own block cap (not measured here) let one through.
+    - "That turn" is told apart by the Stop's `prompt_id`, so a turn that never reached `turn.complete` cannot let the
+      next turn's first such stop through. By the type documentation the id is one per user prompt; that it stays the same
+      across a block continuation is measured 3/3 on Claude Code 2.1.332 only (a probe, TRDD-BFF6P9Z3). A Stop with no
+      `prompt_id` falls back to the `turn.complete` reset. A second bound does not rest on the id: after two self-review
+      blocks since the last `turn.complete`, every such stop goes through, so an id that changed on every stop could not
+      loop to the engine's block cap.
+    - A self-review by the same model is weaker than a harness review, and nothing checks that it was done. An agentlenspro
+      with the veto (TRDD-BFF6P9Z3) is built to run its gate for that turn: it looks for the block text in the transcript
+      at the next stop and then does not stand down (row shapes measured with a stand-in text in a probe, n=3, Claude Code
+      2.1.332; neither the real self-review path nor the reader on the real text has run live). Without the veto the gate
+      stands down for it too, and the self-review alone remains. The veto looks for the first key
+      (`[agentlenspro-review-mod] The review could not run (`) at the start of a line of the Stop feedback row and the
+      second (`has NO harness review`) after it to the end of the row text, so the block text keeps the first key as its
+      very first characters; rewording either key, or text put in front of the first on its line, breaks the veto (the mod
+      test is stricter on purpose: it wants the first key as the very first characters). The mod tests
+      pin copies of the keys and that position; a test in `src/test/reviewModLive.test.ts` checks the `selfReviewBlock`
+      template of `hooks/register.js` against the reader keys, and one that runs the real text through the reader is to
+      run there too.
+    - Yellow rows say that the deferral could not be stored, that the turn got a self-review only and no review by this mod,
+      and that an agentlenspro with the veto (TRDD-BFF6P9Z3) runs its gate for the turn. `defer()` now prints
+      its `REVIEW DEFERRED to the next stop (not dropped)` row and bumps its count only after the debt is stored, so this
+      path no longer shows that false row first.
+    - The debt is kept in the module's memory, so the next main review also reviews that work, the self-review's fixes
+      included. A reload of the mod loses it, and /clear, /resume and /branch drop it.
+    - The interrupted-turn review (a timer) does the same when its deferral cannot be stored: one yellow row and the debt
+      kept in memory. Up to this change that throw left the timer with no row and no debt.
+    - A proposal on this path gets no measurement and no deferred line.
+    - Not run live. Tested in `tests/fail-closed.test.ts` with a refused session-state write; the same file pins the two veto
+      keys and that the first one opens the block text.
+- **A report over the hook output limit is no longer lost from the screen** (TRDD-14468RRX, owner 2026-11-28: "make
+  sure the report is always read in full by the agent"). `hooks/show.py` saves the whole display, colour off, under
+  `.claude/tmp/agentlenspro-review-mod/reports/` before it cuts anything, and the line that marks the cut names that file
+  (up to 0.7.13 the cut lines were deleted). The model's copies were already whole and are now pinned by
+  `tests/full-report.test.ts`: the block string of a BLOCK and the context injected for a PASS hold the review text
+  character for character, as the mod returns them (what the engine does with a long one is not tested).
+- **A measure plan longer than 8 assumptions says how many were not run** (`N more assumptions not run (the harness runs
+  at most 8)`), and a raw plan longer than 2,000 characters says it was cut and how long it was. Up to 0.7.13 both were cut
+  with no word.
+- **The completion reviews have a cap of 10,000 tokens, and an answer that reached it says so** (TRDD-14468RRX). The
+  subagent review and the interrupted-turn fallback are `$.model.complete` calls. Their cap was 4,000 tokens and is 10,000
+  by owner order of 2026-11-28 ("put it at 10000"); left out, the host default would be 1,024. The host reports no stop
+  reason, so an answer whose `usage.output_tokens` reached the cap is taken as cut. It reaches the model and the user with
+  the first line `[review answer cut at the output limit of 10000 tokens; findings after the cut are missing]`.
+  - There is no retry.
+  - An answer that ended exactly at the cap is marked too.
+  - The proxy has not been checked against a live host. The host types document `usage.output_tokens` only as "Tokens the
+    call generated", and no real call has been seen to reach the cap.
+  - A cut answer whose verdict line says PASS is still treated as a PASS: only the line is added.
+  - The main review, a `$.model.fork`, is not checked: its cap is not known to the mod.
+- **The README no longer gives a marketplace install line** (see Install).
+- Tests: `tests/full-report.test.ts` (new, 5), `tests/cut-answer.test.ts` (new, 5), `tests/live-line.test.ts` (new, 4),
+  `tests/register-order.test.ts` (new, 1), `tests/fail-closed.test.ts` (new, 13), `tests/test_show.py` (7 new, 4 updated;
+  run it under `/usr/bin/python3` 3.9 too, since `hooks.json` runs a bare `python3`), and one assertion of
+  `tests/deferred-review.test.ts` (a prompt after the deferral line now gets the line).
 
 ### 0.7.13
 

@@ -16,7 +16,7 @@ import * as fs from 'fs'
 import * as http from 'http'
 import * as os from 'os'
 import * as path from 'path'
-import { spawnSync } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 import { agentlensDisabled, armKillSwitch } from '../cli/killSwitch'
 import { REVIVE_LOCK_TTL_MS } from '../cli/hookHandlers'
 import {
@@ -412,5 +412,139 @@ suite('statusline capture — N failed POSTs under the armed switch start exactl
     assert.strictEqual(agentlensDisabled(), true, 'precondition: the switch is armed')
     for (let i = 0; i < 20; i++) await captureStatusline(Buffer.from(JSON.stringify(SAMPLE)))
     assert.strictEqual(spawns.length, 0, `no revive under NO_REVIVE, got ${JSON.stringify(spawns)}`)
+  })
+})
+
+suite('statusline capture — inner command always runs through $SHELL -c (gh#26, TRDD-41SD57RL)', () => {
+  const cliJs = path.join(__dirname, '..', '..', '..', 'standalone', 'cli.js')
+  const available = fs.existsSync(cliJs)
+  const env = { ...process.env, AGENTLENS_UI_URL: 'http://127.0.0.1:1', AGENTLENS_STATUSLINE_TIMEOUT_MS: '150' }
+
+  // CONTROL: does `<shell> -c "<lone simple command>"` replace itself with the command? The inner
+  // /bin/sh prints its parent pid, which is the spawning process's own pid only when the outer
+  // shell ran it in place. Measured 2026-11-29: macOS sh/zsh/bash do; on GitHub Actions ubuntu
+  // `/bin/sh` forked (the shell stayed between), so the wrapper's behaviour is asserted RELATIVE
+  // to this control, never to an absolute "in place".
+  const runsInPlace = (shell: string): boolean => {
+    const c = spawnSync(shell, ['-c', "/bin/sh -c 'echo $PPID'"], { encoding: 'utf-8' })
+    return c.stdout.trim() === String(process.pid)
+  }
+
+  test('the wrapper runs the inner command exactly as the shell itself would (in place or forked, per shell)', function () {
+    if (!available) return this.skip()
+    const lines: string[] = []
+    for (const shell of ['/bin/sh', '/bin/zsh', '/bin/bash', '/bin/dash', '/usr/bin/dash', '/opt/homebrew/bin/dash'].filter(s => fs.existsSync(s))) {
+      const controlInPlace = runsInPlace(shell)
+      const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', "/bin/sh -c 'echo $PPID'"], {
+        input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: shell },
+      })
+      const wrapperInPlace = r.stdout.trim() === String(r.pid)
+      lines.push(`${shell}: ${controlInPlace ? 'in place' : 'forks'}`)
+      assert.strictEqual(wrapperInPlace, controlInPlace, `${shell}: the shell run directly is ${controlInPlace ? 'in place' : 'forking'} but under the wrapper it is ${wrapperInPlace ? 'in place' : 'forking'}`)
+    }
+    console.log(`gh#26 shell measurement: ${lines.join('; ')}`)
+  })
+
+  test('a cancel sent to the wrapper alone ends the inner program', async function () {
+    if (!available) return this.skip()
+    this.timeout(30_000)
+    const inPlace = runsInPlace('/bin/sh')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'al-sl-exec-'))
+    const snapFile = path.join(dir, 'ps.txt')
+    const child = spawn(process.execPath, [cliJs, 'statusline', '--inner', 'sleep 30'], {
+      stdio: ['pipe', 'ignore', 'ignore'], env: { ...env, SHELL: '/bin/sh' },
+    })
+    let sleepPid = 0
+    try {
+      child.stdin.end(JSON.stringify(SAMPLE))
+      const exited = new Promise<{ code: number | null; signal: string | null }>(r => child.on('exit', (code, signal) => r({ code, signal })))
+      let seen = ''
+      // Poll up to 10 s: on a loaded host node, the shell and sleep can take seconds to start.
+      for (let i = 0; i < 200 && !sleepPid; i++) {
+        await new Promise(r => setTimeout(r, 50))
+        // Snapshot the process table to a file, then parse the file (never pgrep / ps | grep).
+        fs.writeFileSync(snapFile, spawnSync('ps', ['-ww', '-eo', 'pid,ppid,command'], { encoding: 'utf-8' }).stdout)
+        const rows = fs.readFileSync(snapFile, 'utf-8').split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(m => m !== null)
+        const isSleep = (cmd: string): boolean => /^(\S*\/)?sleep(\s|$)/.test(cmd)
+        const kids = rows.filter(m => Number(m![2]) === child.pid)
+        seen = kids.map(m => m![3]).join(' | ')
+        if (inPlace) {
+          const hit = kids.find(m => isSleep(m![3]))
+          if (hit) sleepPid = Number(hit[1])
+        } else {
+          // The shell forked: the wrapper's child is `/bin/sh -c sleep 30`, and the sleep is the shell's child.
+          const sh = kids.find(m => /\s-c sleep 30$/.test(m![3]))
+          const hit = sh && rows.find(m => Number(m![2]) === Number(sh[1]) && isSleep(m![3]))
+          if (hit) sleepPid = Number(hit[1])
+        }
+      }
+      if (inPlace) {
+        assert.ok(sleepPid > 1, `the wrapper's child must be the program itself (the shell ran the lone command in place); saw: ${seen || '(none)'}`)
+        child.kill('SIGTERM')
+        const res = await exited
+        assert.strictEqual(res.code, 128 + 15, `exit code is 128+SIGTERM, got ${JSON.stringify(res)}`)
+        let alive = true
+        for (let i = 0; i < 40 && alive; i++) {
+          try { process.kill(sleepPid, 0); await new Promise(r => setTimeout(r, 50)) } catch { alive = false }
+        }
+        assert.strictEqual(alive, false, 'the forwarded SIGTERM must end the sleep within 2s of the cancel')
+      } else {
+        // KNOWN GAP (documented under "NOT covered" in runInner): on a shell that forks, a pid-only cancel
+        // reaches the shell, not the program, so the sleep may outlive the wrapper. Tracked by TRDD-I108BQOD; the
+        // card's fix should restore the sleep-ends assertion here. Asserted now is only what IS promised: the child is the shell, and the exit
+        // code is still 128+SIGTERM. Nothing is asserted about the sleep, which `finally` kills.
+        assert.ok(sleepPid > 1, `on a forking shell the wrapper's child is the shell and the sleep is its child; saw: ${seen || '(none)'}`)
+        child.kill('SIGTERM')
+        const res = await exited
+        assert.strictEqual(res.code, 128 + 15, `exit code is 128+SIGTERM, got ${JSON.stringify(res)}`)
+      }
+    } finally {
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      if (sleepPid > 1) { try { process.kill(sleepPid, 'SIGKILL') } catch { /* already gone */ } }
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a word-start ~/ in a plain command is expanded by the shell', function () {
+    if (!available) return this.skip()
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-sl-home-'))
+    try {
+      const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', '/bin/echo ~/x'], {
+        input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, HOME: home, SHELL: '/bin/sh' },
+      })
+      assert.strictEqual(r.stdout, `${home}/x\n`)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test('a command with a pipe still runs through the shell', function () {
+    if (!available) return this.skip()
+    const piped = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'echo hi | tr a-z A-Z'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/bin/sh' },
+    })
+    assert.strictEqual(piped.stdout, 'HI\n')
+    // And the shell really is what ran it: with a dead SHELL the same command prints nothing.
+    const dead = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'echo hi | tr a-z A-Z'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/nonexistent/sh' },
+    })
+    assert.strictEqual(dead.stdout, '')
+  })
+
+  test('an inner command killed by a signal is reported as 128+n, as a shell reports it', function () {
+    if (!available) return this.skip()
+    // The shell kills itself, so the wrapper sees a signal and no exit code; the old handler reported 0.
+    const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'kill -9 $$'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/bin/sh' },
+    })
+    assert.strictEqual(r.status, 128 + 9)
+  })
+
+  test('a command that is not a binary exits 127, as the shell reports it', function () {
+    if (!available) return this.skip()
+    const missing = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'agentlens-no-such-command-xyz'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/bin/sh' },
+    })
+    assert.strictEqual(missing.status, 127, 'the shell reports command-not-found as 127')
   })
 })

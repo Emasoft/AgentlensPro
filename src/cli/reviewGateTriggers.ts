@@ -158,7 +158,7 @@ export function stripHeredocBodies(cmd: string, failOpen: boolean): string {
   return kept.join('\n')
 }
 
-/** A LITERAL path under /dev/null, /tmp, /private/tmp, or the project's gitignored `reports/`
+/** A LITERAL path under /dev/null, /tmp, /private/tmp, the macOS TMPDIR (/var/folders/xx/hash/T), or the project's gitignored `reports/`
  *  and `*_dev/` dirs (INSIDE them — the dir itself is not exempt, so `rm -rf reports_dev` arms).
  *  Anything the shell would expand fails closed. Relative paths resolve against the hook's cwd —
  *  the SESSION cwd, so `cd elsewhere && > x` resolves wrong and arms (by design), and a session
@@ -180,19 +180,24 @@ export function isEphemeralTarget(target: string, cwd: string): boolean {
   if (target === '/dev/null') return true
   const abs = path.resolve(cwd, target)
   if (abs.startsWith('/tmp/') || abs.startsWith('/private/tmp/')) return true
+  // macOS TMPDIR (`/var/folders/<xx>/<hash>/T/`, also under /private): the same scratch as /tmp, and where `mktemp` and
+  // `$TMPDIR` writes land on this platform (gh#22 decision (a)).
+  if (/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\//.test(abs)) return true
   return /^(reports|[a-z]+_dev)\//.test(path.relative(cwd, abs))
 }
 
-/** A DECLARED-ROLE worker's write target the classifier cannot resolve, whose STATIC directory is nevertheless
- *  ephemeral — so the write is that role's report or scratch output. TRDD-QQ2XIIZ6, round-2 review amendment A:
- *  a role (`ROLE: MEASURE|REVIEW|INVESTIGATE`, read by reviewGate's workerDeclaredRole) relaxes ONLY the fail-closed
- *  rule for UNRESOLVABLE targets; a resolvable write outside the ephemeral dirs (a role fork writing `src/a.ts`)
- *  still demands review, so labelling a worker a role never switches review off for its real writes.
- *  Unresolvable = still holds `$` or a backtick after the same-command literal assignments were applied (a
- *  `$(date +%s)` stamp, a `for i …` loop variable). Exempt only when (1) the text before the first `$` or backtick,
- *  cut at its last `/`, is a non-empty directory that is itself ephemeral (judged by isEphemeralTarget on a probe
- *  file inside it, after normalising `..`), and (2) the DYNAMIC remainder from that `$` or backtick holds no `/`,
- *  no `..` and no backslash.
+/** A write target the classifier cannot resolve whose STATIC directory is nevertheless a literal ephemeral one, and
+ *  whose dynamic part sits in the LAST path component only — a loop variable (`/tmp/x-$id.txt`), a `$(date +%s)` stamp
+ *  (`reports_dev/x/$(date +%s).md`), a `$D/x-$i.txt` whose `$D` `resolve` already replaced by a same-command literal.
+ *  gh#22; first written for declared-role workers (TRDD-QQ2XIIZ6, round-2 review amendment A), then opened to every
+ *  caller because the same read-only diagnostic loops armed the gate for the main session: owner decision 2026-11-29
+ *  (a) a literal exempt directory (isEphemeralTarget) exempts a name holding `$var`, `${var}` or `$(…)`; (b) a variable
+ *  in a DIRECTORY component still arms; (c) a resolvable write outside the exempt roots (`src/a.ts`, `~/.claude` config
+ *  and rules, any non-temp path outside the repository) still arms for every caller: it is reviewable work.
+ *  Unresolvable = still holds `$` or a backtick after the same-command literal assignments were applied. Exempt only
+ *  when (1) the text before the first `$` or backtick, cut at its last `/`, is a non-empty directory that is itself
+ *  ephemeral (judged by isEphemeralTarget on a probe file inside it, after normalising `..`), and (2) the DYNAMIC
+ *  remainder from that `$` or backtick holds no `/`, no `..` and no backslash.
  *  WHY a CONTENT rule (review of 668fc421): the danger is what the dynamic part can expand to, not its syntax. A
  *  `/` lets it climb or descend (the round-1 review's `$(printf ../src)/a.ts`); `..` as a whole name is the parent
  *  directory itself (`cp x "reports/$(printf ..)"` and `mv` write into the project root; `rm` itself refuses a
@@ -200,11 +205,12 @@ export function isEphemeralTarget(target: string, cwd: string): boolean {
  *  writing it (`'..\57src\57a.ts'`, `'\56\56'`). One rule covers `$(…)` and backtick spans alike, so a backtick
  *  stamp (`docs_dev/`date +%s`-r.md`) passes like `$(date +%s)` does. Only a QUOTED backtick span reaches here
  *  whole: shellWords treats an unquoted backtick as a command separator, so the target word ends AT the backtick
- *  and the span's text becomes its own segment — a gap for every caller, not only roles (recorded on TRDD-QQ2XIIZ6).
+ *  and the span's text becomes its own segment — a gap for every caller (recorded on TRDD-QQ2XIIZ6).
  *  Accepted residual: a dynamic part whose OUTPUT is computed rather than spelled — an unassigned or runtime
- *  variable, a computed `X=$(…)`, a `for X in …` loop variable, `$(cat f)`, `$(printf %s%s . .)` — can still
- *  expand to `..` or `../`; only a declared-role worker can use it. */
-export function isRoleScratchTarget(target: string, cwd: string): boolean {
+ *  variable, a computed `X=$(…)`, a `for X in …` loop over a glob or `$(…)` (a literal loop is judged value by value, expandLoopVars), `$(cat f)`, `$(printf %s%s . .)` — can still
+ *  expand to `..` or `../`. That is accepted on purpose: the review gate is a cost control, not a security boundary, and an
+ *  exempt literal directory does NOT prove where the write lands. Never rely on this function to confine a write. */
+export function isDynamicNameInEphemeralDir(target: string, cwd: string): boolean {
   const cut = target.search(/[$`]/)
   if (cut < 0) return false
   if (/[/\\]|\.\./.test(target.slice(cut))) return false
@@ -213,12 +219,35 @@ export function isRoleScratchTarget(target: string, cwd: string): boolean {
   return isEphemeralTarget(path.join(dir, '_'), cwd)
 }
 
+/** gh#22: the targets a write target names when it holds `$v` / `${v}` of a `for v in <literal words>` loop recorded
+ *  in `loops` (the map as of the target's segment): every combination of the loop values substituted, or null when no
+ *  loop variable is named. An EMPTY array means too many combinations to judge (over 64), which the caller treats as
+ *  armed, never as exempt. The substituted values are plain literals (the loop recorded no `$`, backtick or glob), so
+ *  isEphemeralTarget resolves `..` and `/` in them instead of guessing: `for v in a ../../etc; do … > /tmp/x/$v` yields
+ *  `/tmp/x/a` and `/tmp/x/../../etc`, and the second one escapes /tmp. */
+function expandLoopVars(target: string, loops: Map<string, string[]> | undefined): string[] | null {
+  if (loops === undefined || loops.size === 0) return null
+  const names = new Set<string>()
+  for (const m of target.matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g)) {
+    const name = m[1] ?? m[2]
+    if (loops.has(name)) names.add(name)
+  }
+  if (names.size === 0) return null
+  let results = [target]
+  for (const name of names) {
+    const ref = new RegExp(String.raw`\$\{${name}\}|\$${name}(?![A-Za-z0-9_])`, 'g')
+    results = results.flatMap((t) => (loops.get(name) as string[]).map((v) => t.replace(ref, () => v)))
+    if (results.length > 64) return []
+  }
+  return results
+}
+
 /** WHY: `(` is a shellWords separator, so an UNQUOTED `docs_dev/$(date +%s)-r.md` reaches the target checks as
  *  `docs_dev/$` — the substitution and everything after its `)` are out of sight, and that is exactly where the
- *  round-1 review's `$(printf ../src)/a.ts` puts its `/`, so isRoleScratchTarget's no-`/` rule alone would pass
+ *  round-1 review's `$(printf ../src)/a.ts` puts its `/`, so isDynamicNameInEphemeralDir's no-`/` rule alone would pass
  *  it (TRDD-QQ2XIIZ6). For a target the tokenizer cut there (it ends in `$`), the RAW command must show EVERY
  *  `<target>(` as a flat substitution — no nested paren, quote, backslash or backtick — holding no `/`, then a word
- *  tail holding none, then the word's end; and neither may hold `..`, the content rule isRoleScratchTarget cannot
+ *  tail holding none, then the word's end; and neither may hold `..`, the content rule isDynamicNameInEphemeralDir cannot
  *  apply to text it never sees (`cp x reports/$(printf ..)` and `mv` write into the project root; `rm` itself
  *  refuses a trailing `..`). Anything else fails closed. */
 export function isFlatCutSubstitution(cmd: string, target: string): boolean {
@@ -323,27 +352,50 @@ export const PKG_WRITE_VERBS = ['add', 'remove', 'uninstall', 'rm', 'un', 'link'
 const GIT_WRITE = new Set(GIT_WRITE_SUBCOMMANDS)
 const GH_MUTATING = new Set(GH_MUTATING_VERBS)
 const PKG_WRITE = new Set(PKG_WRITE_VERBS)
-// gh api classifies on the METHOD, not on the flags: `-X GET` / `--method=GET` is a READ, while
-// `-f`/`-F`/`--field` alone are query params for a default GET (also a read) — gh#23 released a
-// mutating `-X DELETE` when the old regex keyed on the mere presence of `-X` or a field flag.
+// Flags of `gh api` that take a separate value: the token after one is that value, never the endpoint.
+// Checked against `gh api --help` on 2026-11-29; its boolean flags (--include, --paginate, --silent, --slurp,
+// --verbose, --allow-escape-sequences) are left out on purpose, so the endpoint after one is still found.
+const GH_API_VALUE_FLAGS = new Set(['-X', '--method', '-f', '-F', '--field', '--raw-field', '-H', '--header', '--input', '-q', '--jq', '-t', '--template', '--hostname', '--cache', '-p', '--preview'])
+// gh api picks its METHOD from the flags when none is given. `gh api --help` (read 2026-11-29):
+// "The default HTTP request method is GET normally and POST if any parameters were added". So an
+// explicit method decides (`-X GET` / `--method=GET` is a read, any other method a write), and with
+// no method a parameter flag (-f, -F, --field, --raw-field, attached or spaced) or a body from
+// --input makes the call a POST, i.e. a write. The rule this replaces classed every call without a
+// method as a read, which let `gh api repos/o/r/issues -f title=x` (an issue create) pass as a read
+// (TRDD-1ZVRZGF1). gh#23 itself had asked for that half ("no method with only -f/-F" as a read),
+// which contradicts the documented gh default. GraphQL is a POST for every query, so for the
+// `graphql` endpoint only a `mutation` in the arguments, or a body the gate cannot read (--input,
+// or a field read from a file with `=@`), counts as a write.
 function ghApiIsMutating(args: string[]): boolean {
-  for (let i = 0; i < args.length; i++) {
+  let hasParams = false
+  let hasInput = false
+  let method: string | undefined
+  let endpoint: string | undefined
+  for (let i = 1; i < args.length; i++) {
     const a = args[i]
-    let method: string | undefined
-    if (a === "-X" || a === "--method") method = args[i + 1]
-    else if (a.startsWith("-X")) method = a.slice(2)
-    else if (a.startsWith("--method=")) method = a.slice("--method=".length)
-    if (method === undefined) continue
-    return !/^get$/i.test(method)
+    // The LAST method flag wins, as in gh's flag parser: `-X GET ... -X DELETE` is a DELETE.
+    // A trailing `-X` with no value keeps the method seen before it (gh itself rejects that call).
+    if (a === '-X' || a === '--method') { if (args[i + 1] !== undefined) method = args[i + 1] }
+    else if (a.startsWith('-X')) method = a.slice(2)
+    else if (a.startsWith('--method=')) method = a.slice('--method='.length)
+    if (a === '--input' || a.startsWith('--input=')) hasInput = true
+    else if (/^(-f|-F|--field|--raw-field)$/.test(a) || /^-[fF]./.test(a) || /^--(field|raw-field)=/.test(a)) hasParams = true
+    if (GH_API_VALUE_FLAGS.has(a)) i++
+    else if (endpoint === undefined && !a.startsWith('-')) endpoint = a
   }
-  return false
+  if (method !== undefined) return !/^get$/i.test(method)
+  if (!hasParams && !hasInput) return false
+  // THE ENDPOINT decides graphql, not any argument: `args.includes('graphql')` sent a REST write whose flag
+  // value was the word graphql (`-f title=x --jq graphql`) down the graphql branch, where it passed as a read.
+  if (endpoint === 'graphql') return hasInput || args.some((a) => /\bmutation\b/.test(a) || /=@/.test(a))
+  return true
 }
 // Prefix words that are not the command: wrappers, and the shell keywords that head a compound
 // body or condition (`for …; do git commit; done` put `do` in command position and released the
 // commit; `if git commit; then` and `while ! git push` did the same one review later).
 const WRAPPERS = /^(sudo|env|time|nohup|nice|caffeinate|exec|command|xargs|if|while|until|!|do|then|else|elif|\{|\})$/
 const SHELLS = /^(bash|sh|zsh|dash|ksh)$/
-export const ALL_ARGS_ARE_TARGETS = ['tee', 'rm', 'touch']
+export const ALL_ARGS_ARE_TARGETS = ['tee', 'rm', 'touch', 'unlink']
 export const LAST_ARG_IS_TARGET = ['cp', 'mv', 'rsync', 'ln', 'install']
 // A redirect operator, attached or bare (`>file`/`>`), fd dups included (`2>&1`) — used to strip
 // redirect words out of a segment's ARGUMENTS before classification. `cargo install --list
@@ -360,10 +412,11 @@ const ASSIGNMENT_RE = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/
  *  assignment only takes effect for LATER segments). Any other shape (`$(mktemp)`, `${NAME:-x}`,
  *  a name with no recorded literal) is returned unchanged and arms. */
 type Resolve = (word: string, segIdx: number) => string
-/** Whether a write target is exempt: `isEphemeralTarget` after `resolve`, or — for a declared-role worker only
- *  — `isRoleScratchTarget`. Built once per command in commandWriteReasons and threaded to every target check, so
+/** Whether a write target is exempt: `isEphemeralTarget` after `resolve`, or a dynamic LAST path component under a literal
+ *  ephemeral directory (isDynamicNameInEphemeralDir, gh#22), or — for a declared-role worker only — a same-command
+ *  `$(mktemp …)` directory (isMktempTarget). Built once per command in commandWriteReasons and threaded to every target check, so
  *  the redirect pass, the tee/rm/cp targets and the fastedit file-first target all judge alike (TRDD-QQ2XIIZ6). */
-type Scratch = (target: string, segIdx: number) => boolean
+type Scratch = (target: string, segIdx: number, removal?: boolean) => boolean
 
 // TRDD-J2K6IM4R: `fastedit multi-edit --help` armed the gate — argparse prints help and exits
 // before ANY subcommand handler runs, so nothing is written, yet the classifier only looked at
@@ -387,6 +440,8 @@ function hasStandaloneHelp(args: string[]): boolean {
   return false
 }
 
+/** Ends the reason of every armed removal (rm, unlink, rmdir): the owner decision of 2026-11-29 to delete through the janitor safe-delete. */
+const SAFE_DELETE_HINT = ' (use the janitor safe-delete: recoverable)'
 /** `via` names the launcher (`xargs`, `find -exec`) when the targets are not in this segment's text. */
 function segmentWriteReason(base: string, args: string[], via: string | null, cwd: string, scratch: Scratch, segIdx: number): string | null {
   const flagless = args.filter((a) => !a.startsWith('-'))
@@ -436,13 +491,18 @@ function segmentWriteReason(base: string, args: string[], via: string | null, cw
     }
     return null
   }
-  if (ALL_ARGS_ARE_TARGETS.includes(base) || LAST_ARG_IS_TARGET.includes(base)) {
-    if (via !== null) return `${base} via ${via} (targets unknown)`
-    const targets = ALL_ARGS_ARE_TARGETS.includes(base) ? flagless : flagless.slice(-1)
+  // Owner decision 2026-11-29 (see `judge`): rm, unlink and rmdir are all removals, judged by the one rule there (a literal
+  // path strictly inside an exempt directory, else armed). The reason names the janitor's safe-delete, which moves the
+  // files into `.trashcan/` and is recoverable. `rmdir` joined the rm path: a literal `rmdir src/x` now arms like `rm`.
+  const removal = base === 'rm' || base === 'unlink' || base === 'rmdir'
+  if (removal || ALL_ARGS_ARE_TARGETS.includes(base) || LAST_ARG_IS_TARGET.includes(base)) {
+    if (via !== null) return `${base} via ${via} (targets unknown)` + (removal ? SAFE_DELETE_HINT : '')
+    const targets = removal || ALL_ARGS_ARE_TARGETS.includes(base) ? flagless : flagless.slice(-1)
     // `scratch` resolves a same-command literal `$VAR` target to its recorded value before the
     // ephemeral check; the reported message still names the original text (`t`), not the value.
-    const bad = targets.find((t) => !scratch(t, segIdx))
-    return bad === undefined ? null : `${base} ${bad}`
+    const bad = targets.find((t) => !scratch(t, segIdx, removal))
+    if (bad === undefined) return null
+    return removal ? `${base} ${bad}${SAFE_DELETE_HINT}` : `${base} ${bad}`
   }
   return null
 }
@@ -483,7 +543,7 @@ export function commandWriteReason(cmd: string, cwd: string): string | null {
  *  finds them ([] when its text shows only reads). The worker path needs every segment's reason:
  *  a card record chained before a real write must not hide that write.
  *  `opts.roleScratch`: the caller verified the writer declared a ROLE (reviewGate's workerDeclaredRole), so an
- *  UNRESOLVABLE target inside an ephemeral directory is that role's scratch, not a write (isRoleScratchTarget). */
+ *  UNRESOLVABLE target holding only a `$mktemp` directory variable is that role's scratch (isMktempTarget); every other dynamic-name rule applies to all callers (isDynamicNameInEphemeralDir, gh#22). */
 export function commandWriteReasons(cmd: string, cwd: string, opts: { roleScratch?: boolean } = {}): string[] {
   // shortcut: a bash -c / eval string contributes only its first reason, upgrade if workers start chaining inside one
   const reasons: string[] = []
@@ -521,18 +581,33 @@ export function commandWriteReasons(cmd: string, cwd: string, opts: { roleScratc
   // recorded is MKTEMP, for a `D=$(mktemp …)` (isMktempAssignment): it never resolves to a path, and
   // only a declared-role worker's `$D` / `$D/<name>` target may use it (isMktempTarget).
   const cumulative: Map<string, string | typeof MKTEMP>[] = [new Map()]
+  // gh#22: `for NAME in <literal words>` records its values, positionally like `cumulative`, so a write target naming
+  // the loop variable can be judged value by value (expandLoopVars) instead of guessed. Only a word list with no
+  // `$`, backtick, `~`, glob or brace is literal; anything else records nothing. The loop variable also drops its
+  // `cumulative` literal: inside the loop `$NAME` is the loop's value, not an earlier `NAME=/tmp/x` (before gh#22
+  // `D=/tmp/x; for D in src; do > $D/f; done` resolved `$D` to the stale /tmp/x and released a write into src).
+  const loopValues: Map<string, string[]>[] = [new Map()]
   for (let k = 0; k < segments.length; k++) {
     const seg = segments[k]
     const next = new Map(cumulative[cumulative.length - 1])
+    const nextLoops = new Map(loopValues[loopValues.length - 1])
     if (seg.every((w) => ASSIGNMENT_RE.test(w.word))) {
       seg.forEach((w, j) => {
         const m = ASSIGNMENT_RE.exec(w.word) as RegExpExecArray
+        nextLoops.delete(m[1])
         if (!/[$`~*?{}[\]]/.test(m[2])) next.set(m[1], m[2])
         else if (isMktempAssignment(cmd, m[1], m[2], w.quoted, j === seg.length - 1 ? segments[k + 1] : undefined)) next.set(m[1], MKTEMP)
         else next.delete(m[1])
       })
+    } else if (!seg[0].quoted && seg[0].word === 'for' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(seg[1]?.word ?? '') && seg[2]?.word === 'in') {
+      const name = seg[1].word
+      const values = seg.slice(3)
+      next.delete(name)
+      if (values.length > 0 && values.every((w) => !/[$`~*?{}[\]]/.test(w.word))) nextLoops.set(name, values.map((w) => w.word))
+      else nextLoops.delete(name)
     }
     cumulative.push(next)
+    loopValues.push(nextLoops)
   }
   // WHY: `$SP/file` (a scratchpad redirect) blocked a session three times on 2026-10-09, so the suffix
   // must resolve too; isEphemeralTarget still judges the joined path, so `$SP/../..` still arms.
@@ -543,17 +618,52 @@ export function commandWriteReasons(cmd: string, cwd: string, opts: { roleScratc
     return typeof value === 'string' ? value + (m[3] ?? '') : word
   }
 
-  // WHY (TRDD-QQ2XIIZ6, amendment A): every write target is judged here, after `resolve`. A declared-role worker
-  // additionally passes an UNRESOLVABLE target whose static directory is ephemeral (isRoleScratchTarget) and, when
-  // the tokenizer cut it at a `$(`, whose hidden substitution and tail hold no `/` or `..` (isFlatCutSubstitution),
-  // and a `$D` / `$D/<name>` target whose D holds a same-command `$(mktemp …)` (isMktempTarget); a resolvable target
-  // outside the ephemeral dirs still arms for every caller, role or not.
-  const scratch: Scratch = (target, segIdx) => {
-    const r = resolve(target, segIdx)
+  // WHY (gh#22, TRDD-QQ2XIIZ6): every write target is judged here, after `resolve`, for EVERY caller and every verb that
+  // takes a target (redirect, tee, cp, mv, touch, `fastedit create|edit`). The review gate is a COST CONTROL, not a
+  // security boundary: a false arm costs one full-context review fork over read-only diagnostics, and a false release
+  // skips one review. So a target passes when it is a literal ephemeral path (isEphemeralTarget), or when only its LAST
+  // path component is dynamic and the directory before it is a literal ephemeral one (isDynamicNameInEphemeralDir; when
+  // the tokenizer cut a `$(`, isFlatCutSubstitution too). That lets `D=/tmp/o; … > $D/x-$i.txt` and
+  // `> reports_dev/x/$(date +%s).md` through: before gh#22 the `$` made every such target undecidable and armed the gate.
+  // That exemption does NOT prove where the write lands: a file-name variable can expand to `../x` and leave the
+  // directory. It is kept on purpose; nobody should read it as a boundary.
+  // Where the variable is a `for v in a b c` loop variable whose values are all literal in the same command, nothing
+  // is guessed: each value is substituted and EVERY resulting target is judged (loopValues, expandLoopVars), so
+  // `for v in a ../../etc; do … > /tmp/x/$v; done` arms. A loop over `$(…)`, a glob or a brace list records no values and
+  // falls back to the file-name rule above.
+  // A variable in a DIRECTORY component still arms unless `resolve` or a literal loop substituted it. Everything else
+  // outside the repository (`~/.claude` config and rules, any non-temp path) arms too, because those writes are
+  // reviewable work, not scratch. Only a declared-role worker (opts.roleScratch, reviewGate's workerDeclaredRole)
+  // additionally passes a `$D` / `$D/<name>` target whose D holds a same-command `$(mktemp …)` (isMktempTarget).
+  // WHY (owner decision 2026-11-29, gh#22): "just use janitor safe delete". A delete through the janitor's safe-delete
+  // (`uv run .../safe_delete.py <paths>` or `/janitor-safe-delete`) moves the files into `.trashcan/` and is recoverable, so
+  // agents use it and the gate stops pattern-matching the shell shapes of `rm`. Three review rounds each found another
+  // bypass of the pattern approach (an expansion that collapses onto its directory, an exempt root spelled four ways, a
+  // glob after an expansion), because the danger of a removal is what the target expands to, which text cannot prove.
+  // RULE for a REMOVAL (rm, unlink, rmdir; `removal` is set by segmentWriteReason): after `resolve` and the literal-loop
+  // expansion, it is released ONLY when the target is a literal path (no `$` except `$$`, backtick, `*`, `?` or `[`) strictly INSIDE an
+  // exempt directory (isEphemeralTarget; the exempt root itself is not inside, so `rm -rf reports_dev` and `rm -rf /tmp/`
+  // arm). Every other spelling arms, for every caller, with a reason that points at the safe-delete. The one release kept
+  // is a declared-role worker's own same-command `$(mktemp -d)` directory (isMktempTarget): a throwaway it created itself.
+  // The dynamic-name release above (isDynamicNameInEphemeralDir) stays for every NON-removal verb, where a bare-directory
+  // target fails or does nothing.
+  const judge = (r: string, raw: string, segIdx: number, removal: boolean): boolean => {
+    if (removal) {
+      // `$$` always expands to the shell's pid (digits, never empty), so `rm -f /tmp/x.$$` cannot collapse onto /tmp. `$RANDOM`
+      // is NOT exempt: dash and POSIX sh leave it empty, and `rm -rf /tmp/$RANDOM` would then delete all of /tmp.
+      if (r !== '/dev/null' && !/[$`*?[]/.test(r.replace(/\$\$/g, '0')) && isEphemeralTarget(r, cwd)) return true
+      return opts.roleScratch === true && isMktempTarget(raw, cumulative[segIdx])
+    }
     if (isEphemeralTarget(r, cwd)) return true
+    if (isDynamicNameInEphemeralDir(r, cwd) && (!r.endsWith('$') || isFlatCutSubstitution(cmd, raw))) return true
     if (opts.roleScratch !== true) return false
-    if (isMktempTarget(target, cumulative[segIdx])) return true
-    return isRoleScratchTarget(r, cwd) && (!r.endsWith('$') || isFlatCutSubstitution(cmd, target))
+    return isMktempTarget(raw, cumulative[segIdx])
+  }
+  const scratch: Scratch = (target, segIdx, removal = false) => {
+    const r = resolve(target, segIdx)
+    const expanded = expandLoopVars(r, loopValues[segIdx])
+    if (expanded === null) return judge(r, target, segIdx, removal)
+    return expanded.length > 0 && expanded.every((t) => judge(t, target, segIdx, removal))
   }
   for (let idx = 0; idx < segments.length; idx++) {
     const reason = classifyCommand(segments[idx], null, cwd, scratch, idx)
@@ -611,7 +721,7 @@ function deployOrDesignVerbWriteReason(base: string, args: string[], scratch: Sc
     // WHY: a file-first write into reports/, *_dev/ or /tmp is scratch, not work. Only the first positional
     // counts, and one after a flag arms (`--content-file /tmp/c src/new.ts`: /tmp/c is that flag's value).
     // The target is judged by `scratch` (TRDD-QQ2XIIZ6), like every redirect and tee target: a same-command literal
-    // `$VAR` resolves first, and only a declared-role worker's unresolvable stamp may pass isRoleScratchTarget.
+    // `$VAR` resolves first, and a dynamic LAST path component under a literal ephemeral dir passes (gh#22).
     const k = args.findIndex((a, n) => n > 0 && !a.startsWith('-'))
     if (FASTEDIT_FILE_FIRST_VERBS.has(sub) && k > 0 && !args[k - 1].startsWith('-') && scratch(args[k], segIdx)) return null
     return `fastedit ${sub}`

@@ -42,8 +42,8 @@ test('a review deferred by the round cap is told to the model in one line at the
   const context = await submit($, seen)
   expect(context).toEqual([`${LINE_HEAD} (${CAP})${LINE_TAIL} That turn's proposal${MEASURE}`])
   expect(context[0]?.includes('\n')).toBe(false)
-  // Told once.
-  expect(await submit($, seen)).toEqual([])
+  // Told once: the next prompt carries only the mod's one line for a prompt with nothing to deliver (0.7.14, LIVE_LINE).
+  expect(await submit($, seen)).toEqual(['[agentlenspro-review-mod] active'])
 })
 
 test('a deferred turn with no proposal gets the line without the measurement sentence', async ($, on) => {
