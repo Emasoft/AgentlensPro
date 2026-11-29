@@ -4,7 +4,7 @@ title: Review mod never defers a review - a turn is reviewed at its own stop or 
 column: backburner
 status: tasked
 created: 2026-11-29T21:07:17+0100
-updated: 2026-11-29T21:18:05+0100
+updated: 2026-11-29T21:20:22+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -35,6 +35,7 @@ Traced case (llm-externalizer session 2193d068, times UTC): turn ended 15:18:12 
 
 2026-11-29 (AskUserQuestion, verbatim choices): cap case = 'Review again, no cap (Recommended)' - every stop gets its own immediate fork review, however many rounds, bounded only by Claude Code's own 9-block limit; after PASS = 'Continue at once (Recommended)' - the PASS report of a proposal turn is handed to the agent immediately on the warm cache with an instruction to carry the proposal out, once per proposal, and turn-protocol-and-review.md is updated to match.
 2026-11-29, re-asked after the premise changed (the Claude Code limit is 8 consecutive stop-hook continuations and resets on every tool call, so no cap means unbounded paid rounds when rounds call tools): USER chose 'Keep no cap' (verbatim option label).
+2026-11-29, USER (verbatim): "anyway, it is not correct that any stop gets its own fork. i told you that a check must be done by the mod on the content of the previous turn to decide if the turn was not significant enough to require an adversarial review. for example if a turn is only a chron beat of the janitor, the fork should not happen. if the turn only contains answers to user questions, and not actual decisions or proposals or changes to the codebase, it should not trigger the review. if it only consist in plugins loading and updating, janitor arming, just installing a tool or running a chore basic workflow, or scanning for secrets leaks, or just running ubs or a linter without acting on the results, or running a skill or a command with a predefined procedure that involves no decision, then the fork must not happen. the check must be smart heuristic code, not consuming any token. Is this clear?" Fact found the same turn: shouldReview in agentlenspro-review-mod/hooks/register.js returns true for ANY turn with a non-empty final message, so today every answer-only turn is reviewed, against this ruling.
 
 ## Implementation spec
 
