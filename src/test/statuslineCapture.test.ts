@@ -415,12 +415,12 @@ suite('statusline capture — N failed POSTs under the armed switch start exactl
   })
 })
 
-suite('statusline capture — inner command spawn and cancel reap (gh#26)', () => {
+suite('statusline capture — inner command: shell always, exec when plain (gh#26, TRDD-41SD57RL)', () => {
   const cliJs = path.join(__dirname, '..', '..', '..', 'standalone', 'cli.js')
   const available = fs.existsSync(cliJs)
   const env = { ...process.env, AGENTLENS_UI_URL: 'http://127.0.0.1:1', AGENTLENS_STATUSLINE_TIMEOUT_MS: '150' }
 
-  test('innerNeedsShell: plain words spawn directly, any shell syntax keeps the shell', () => {
+  test('innerNeedsShell: plain words qualify for exec, any shell syntax keeps the plain script', () => {
     for (const plain of ['/bin/echo hi', 'node  script.js  --flag value', '/usr/bin/true', 'python3 ~/.claude/statusline.py']) {
       assert.strictEqual(innerNeedsShell(plain), false, plain)
     }
@@ -432,24 +432,56 @@ suite('statusline capture — inner command spawn and cancel reap (gh#26)', () =
     }
   })
 
-  test('a plain inner command runs WITHOUT a shell', function () {
+  test('a plain command is exec\'d: the shell replaces itself, so the wrapper\'s child is the program', async function () {
     if (!available) return this.skip()
-    // SHELL names a binary that does not exist: a shell spawn would fail and print nothing, so
-    // seeing the output proves argv[0] was spawned directly.
-    const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', '/bin/echo hi'], {
-      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/nonexistent/sh' },
+    this.timeout(15_000)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'al-sl-exec-'))
+    const snapFile = path.join(dir, 'ps.txt')
+    const child = spawn(process.execPath, [cliJs, 'statusline', '--inner', 'sleep 30'], {
+      stdio: ['pipe', 'ignore', 'ignore'], env: { ...env, SHELL: '/bin/sh' },
     })
-    assert.strictEqual(r.stdout, 'hi\n')
-    assert.strictEqual(r.status, 0)
+    let sleepPid = 0
+    try {
+      child.stdin.end(JSON.stringify(SAMPLE))
+      const exited = new Promise<{ code: number | null; signal: string | null }>(r => child.on('exit', (code, signal) => r({ code, signal })))
+      let seen = ''
+      for (let i = 0; i < 60 && !sleepPid; i++) {
+        await new Promise(r => setTimeout(r, 50))
+        // Snapshot the process table to a file, then parse the file (never pgrep / ps | grep).
+        fs.writeFileSync(snapFile, spawnSync('ps', ['-eo', 'pid,ppid,command'], { encoding: 'utf-8' }).stdout)
+        const rows = fs.readFileSync(snapFile, 'utf-8').split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l)).filter(m => m !== null)
+        const kids = rows.filter(m => Number(m![2]) === child.pid)
+        seen = kids.map(m => m![3]).join(' | ')
+        const hit = kids.find(m => m![3].startsWith('sleep'))
+        if (hit) sleepPid = Number(hit[1])
+      }
+      assert.ok(sleepPid > 1, `the wrapper's child must be the exec'd program (command starting with sleep), not the shell; saw: ${seen}`)
+      child.kill('SIGTERM')
+      const res = await exited
+      assert.strictEqual(res.code, 128 + 15, `exit code is 128+SIGTERM, got ${JSON.stringify(res)}`)
+      let alive = true
+      for (let i = 0; i < 40 && alive; i++) {
+        try { process.kill(sleepPid, 0); await new Promise(r => setTimeout(r, 50)) } catch { alive = false }
+      }
+      assert.strictEqual(alive, false, 'the forwarded SIGTERM must end the sleep within 2s of the cancel')
+    } finally {
+      try { child.kill('SIGKILL') } catch { /* already gone */ }
+      if (sleepPid > 1) { try { process.kill(sleepPid, 'SIGKILL') } catch { /* already gone */ } }
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
   })
 
-  test('a word-start ~/ is expanded to HOME without a shell, as the shell would expand it', function () {
+  test('a word-start ~/ in a plain command is expanded by the shell', function () {
     if (!available) return this.skip()
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-sl-home-'))
-    const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', '/bin/echo ~/x'], {
-      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, HOME: home, SHELL: '/nonexistent/sh' },
-    })
-    assert.strictEqual(r.stdout, `${home}/x\n`)
+    try {
+      const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', '/bin/echo ~/x'], {
+        input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, HOME: home, SHELL: '/bin/sh' },
+      })
+      assert.strictEqual(r.stdout, `${home}/x\n`)
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true })
+    }
   })
 
   test('a command with a pipe still runs through the shell', function () {
@@ -465,43 +497,11 @@ suite('statusline capture — inner command spawn and cancel reap (gh#26)', () =
     assert.strictEqual(dead.stdout, '')
   })
 
-  test('a plain word that is not a binary (shell builtin, missing command) behaves as under the shell', function () {
+  test('a plain command that is not a binary exits 127, as `exec missing` does under sh', function () {
     if (!available) return this.skip()
     const missing = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', 'agentlens-no-such-command-xyz'], {
       input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, SHELL: '/bin/sh' },
     })
-    assert.strictEqual(missing.status, 127, 'the shell reports command-not-found as 127; the direct spawn must fall back to it')
-  })
-
-  test('SIGTERM to the wrapper reaps the inner command and its descendants', async function () {
-    if (!available) return this.skip()
-    this.timeout(15_000)
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'al-sl-reap-'))
-    const pidFile = path.join(dir, 'sleep.pid')
-    // Needs the shell ($!, &, wait): a backgrounded sleep that would outlive a killed shell.
-    const child = spawn(process.execPath, [cliJs, 'statusline', '--inner', `sleep 300 & echo $! > ${pidFile}; wait`], {
-      stdio: ['pipe', 'ignore', 'ignore'], env: { ...env, SHELL: '/bin/sh' },
-    })
-    let sleepPid = 0
-    try {
-      child.stdin.end(JSON.stringify(SAMPLE))
-      const exited = new Promise<{ code: number | null; signal: string | null }>(r => child.on('exit', (code, signal) => r({ code, signal })))
-      for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) await new Promise(r => setTimeout(r, 50))
-      sleepPid = Number(fs.readFileSync(pidFile, 'utf-8').trim())
-      assert.ok(sleepPid > 1, 'the inner command must have started its sleep')
-      process.kill(sleepPid, 0) // alive before the cancel, or the assertion below proves nothing
-      child.kill('SIGTERM')
-      const res = await exited
-      assert.strictEqual(res.code, 128 + 15, `exit code is 128+SIGTERM, got ${JSON.stringify(res)}`)
-      let alive = true
-      for (let i = 0; i < 40 && alive; i++) {
-        try { process.kill(sleepPid, 0); await new Promise(r => setTimeout(r, 50)) } catch { alive = false }
-      }
-      assert.strictEqual(alive, false, 'the backgrounded sleep must be gone within 2s of the cancel')
-    } finally {
-      try { child.kill('SIGKILL') } catch { /* already gone */ }
-      if (sleepPid > 1) { try { process.kill(sleepPid, 'SIGKILL') } catch { /* already gone */ } }
-      fs.rmSync(dir, { recursive: true, force: true })
-    }
+    assert.strictEqual(missing.status, 127, 'the shell reports command-not-found as 127')
   })
 })

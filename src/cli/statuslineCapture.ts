@@ -282,10 +282,19 @@ export function parseStatuslineArgs(argv: string[]): { inner: string | null; sub
  *  this file deliberately has none — a hand-rolled one would drift from the shell's own rules and
  *  silently mangle a user's status line. Anything not provably plain goes to the shell, as before. */
 export function innerNeedsShell(inner: string): boolean {
-  // A word-start `~/` is plain: runInner expands it exactly as the shell does (HOME + the rest), and the command the
-  // issue measured, `python3 ~/.claude/statusline.py`, would otherwise always pay for the shell (gh#26).
+  // A word-start `~/` is plain: the shell still expands it under `exec` (runInner always runs the shell), so it needs no
+  // quote parser, and `python3 ~/.claude/statusline.py`, the command the issue measured, can take the exec form (gh#26).
   return inner.trim() === '' || /[|&;<>()$`\\"'*?[\]{}~#=\n\r]/.test(inner.replace(/(^|\s)~\//g, '$1/'))
 }
+
+/** Words `exec <word> ...` cannot run: shell builtins and reserved words. A command starting with one
+ *  keeps its plain form (`exit 3` must exit 3, not fail to exec). */
+const EXEC_UNSAFE_WORDS: ReadonlySet<string> = new Set([
+  'exit', 'return', 'cd', 'set', 'unset', 'export', 'readonly', 'local', 'declare', 'typeset', 'eval', 'exec',
+  'source', '.', ':', 'read', 'wait', 'trap', 'shift', 'alias', 'unalias', 'ulimit', 'umask', 'builtin', 'command',
+  'type', 'times', 'hash', 'jobs', 'fg', 'bg', 'break', 'continue', 'if', 'then', 'else', 'elif', 'fi', 'for',
+  'while', 'until', 'do', 'done', 'case', 'esac', 'function', 'time', '!',
+])
 
 /** Signals on which an in-flight inner command is reaped with us, and their numbers for the
  *  conventional 128+n exit code. */
@@ -294,60 +303,47 @@ const REAPED_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGHUP', 'SIGINT'
 /** Run the inner status-line command with our stdin, inheriting stdout so its bytes reach Claude
  *  Code untouched. Resolves with its exit code.
  *
- *  gh#26 item 1: this runs at Claude Code's refresh rate, so a plain command (no shell syntax) is
- *  spawned directly — one process fewer per refresh than `$SHELL -c`. If the direct spawn fails
- *  (a shell builtin or keyword such as `exit`, or a command not on PATH) the same string is re-run
- *  through the shell, so the behaviour, exit code (127 for not found) and stderr are exactly what
- *  they were before this optimisation.
+ *  WHY `$SHELL -c` ALWAYS, and `exec` for a plain command (gh#26 item 1, TRDD-41SD57RL). A direct
+ *  spawn of argv[0] would skip what `$SHELL -c` does first: zsh reads ~/.zshenv, bash reads
+ *  $BASH_ENV (PATH, pyenv, Homebrew python) and `~` is expanded, so it can run a DIFFERENT `python3`
+ *  with no signal. So the shell always starts; for a plain command whose first word is not a
+ *  builtin or keyword the script is `exec <inner>`: the shell does everything it did before, then
+ *  REPLACES ITSELF with the program, which is one process fewer per refresh at steady state.
  *
- *  gh#26 cancel reap: Claude Code CANCELS an in-flight status-line script when a new update
- *  triggers, and a shell child kept running after its parent was cancelled. The child therefore
- *  starts in its OWN process group (`detached` without unref — we still wait for it), and on
- *  SIGTERM/SIGHUP/SIGINT the signal goes to the whole group, so the inner command and its
- *  descendants cannot outlive us. The handlers are removed when the child ends. */
+ *  WHY the cancel handling is this narrow (gh#26 and its review). The docs say only that Claude
+ *  Code cancels the in-flight script: no signal, no pid-versus-group. So the child stays in OUR
+ *  process group: a group kill aimed at us still reaps everything, as before. A catchable signal
+ *  (SIGTERM/SIGHUP/SIGINT) sent to our pid alone is forwarded to the child (under `exec` the child
+ *  IS the status-line program), then we exit 128+n; the handlers are removed when the child ends.
+ *  NOT covered: SIGKILL (nothing runs), and a shell pipeline's grandchildren on a pid-only signal.
+ *  A `detached` child in its own group would reap those, but it would ESCAPE a group kill aimed at
+ *  us: that trades a known path for an unknown one, so it is not used. */
 function runInner(inner: string, payload: Buffer): Promise<number> {
   return new Promise((resolve) => {
-    // `~/x` becomes HOME + `/x`, the shell's own expansion of an unquoted word-start `~/` (see innerNeedsShell).
-    const words = innerNeedsShell(inner) ? null : inner.trim().split(/\s+/).map((w) => (w.startsWith('~/') ? os.homedir() + w.slice(1) : w))
-    const launch = (argv: string[] | null): void => {
-      let child: ChildProcess
-      try {
-        child = argv
-          ? spawn(argv[0], argv.slice(1), { stdio: ['pipe', 'inherit', 'inherit'], detached: true })
-          : spawn(process.env.SHELL || '/bin/sh', ['-c', inner], { stdio: ['pipe', 'inherit', 'inherit'], detached: true })
-      } catch {
-        return resolve(0) // could not spawn — see the exit-code note in runStatuslineCommand
-      }
-      let finished = false
-      const handlers = REAPED_SIGNALS.map((sig): [NodeJS.Signals, () => void] => [sig, () => {
-        // Negative pid = the child's whole process group. ESRCH (already gone) is not an error.
-        if (child.pid !== undefined) { try { process.kill(-child.pid, sig) } catch { /* group already gone */ } }
-        process.exit(128 + os.constants.signals[sig])
-      }])
-      for (const [sig, fn] of handlers) process.on(sig, fn)
-      const finish = (code: number): void => {
-        if (finished) return
-        finished = true
-        for (const [sig, fn] of handlers) process.removeListener(sig, fn)
-        resolve(code)
-      }
-      // A child that exits without draining stdin makes the write fail with EPIPE. That is its
-      // prerogative, not an error of ours, so the handler is required — an unhandled 'error' on a
-      // stdio stream is a process-level throw, which would blank the status line.
-      child.stdin?.on('error', () => { /* child closed stdin early */ })
-      try { child.stdin?.end(payload) } catch { /* same */ }
-      child.on('error', () => {
-        if (finished) return
-        if (argv) {
-          // Direct spawn failed: retry through the shell (see the doc above).
-          finished = true
-          for (const [sig, fn] of handlers) process.removeListener(sig, fn)
-          launch(null)
-        } else finish(0)
-      })
-      child.on('close', (code) => finish(typeof code === 'number' ? code : 0))
+    const firstWord = inner.trim().split(/\s+/)[0]
+    const script = !innerNeedsShell(inner) && !EXEC_UNSAFE_WORDS.has(firstWord) ? `exec ${inner.trim()}` : inner
+    let child: ChildProcess
+    try {
+      child = spawn(process.env.SHELL || '/bin/sh', ['-c', script], { stdio: ['pipe', 'inherit', 'inherit'] })
+    } catch {
+      return resolve(0) // could not spawn — see the exit-code note in runStatuslineCommand
     }
-    launch(words)
+    const handlers = REAPED_SIGNALS.map((sig): [NodeJS.Signals, () => void] => [sig, () => {
+      if (child.pid !== undefined) { try { process.kill(child.pid, sig) } catch { /* child already gone */ } }
+      process.exit(128 + os.constants.signals[sig])
+    }])
+    for (const [sig, fn] of handlers) process.on(sig, fn)
+    const finish = (code: number): void => {
+      for (const [sig, fn] of handlers) process.removeListener(sig, fn)
+      resolve(code)
+    }
+    // A child that exits without draining stdin makes the write fail with EPIPE. That is its
+    // prerogative, not an error of ours, so the handler is required — an unhandled 'error' on a
+    // stdio stream is a process-level throw, which would blank the status line.
+    child.stdin?.on('error', () => { /* child closed stdin early */ })
+    try { child.stdin?.end(payload) } catch { /* same */ }
+    child.on('error', () => finish(0))
+    child.on('close', (code) => finish(typeof code === 'number' ? code : 0))
   })
 }
 
