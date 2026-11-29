@@ -81,8 +81,10 @@ that tool (the usual end of an interactive background agent).
    same scanner what the turn did, on a non-sidechain copy of those messages written next to the display file
    (and deleted by `hooks/show.py`).
 2. It runs the same REVIEW (and, when the agent's last message carries the proposal line, the MEASUREMENT) with
-   `$.model.complete` on `claude-sonnet-5-5`, over those messages (the first prompt plus the newest, about 60,000
-   characters) and the git context. Not `$.model.fork`: a fork repeats the main thread's request.
+   `$.model.complete` on `claude-sonnet-5-5`, over those messages (the first prompt plus the newest, about 120,000
+   characters; a long tool result keeps its head and its tail) and the git context. Not `$.model.fork`: a fork repeats
+   the main thread's request. When that copy leaves messages out or cuts a part, the review prompt says what, and
+   forbids stating as fact what the copy does not show (issue #21).
 3. A report with a BLOCKER or SHOULD-FIX holds the agent once so it can correct itself; a report with NITs only goes to the parent and does not hold it. An agent that ends with text is
    held once and reads the report as `Stop hook feedback`. An agent that reports with `SubagentHandback` has
    that call refused once: it reads the report as the tool's error, fixes or rejects each finding, and calls
@@ -128,10 +130,16 @@ and (d) alone bounds it to 2 reviews.
   and on the mods documentation: no live session has yet run an Esc, a compaction and a Stop, or a `/clear` with a
   box held.
 - The review fork has no tools: it judges what the conversation and the diff show it.
+- A command a finding gives (SETTLE WITH, or one to read or search files) is asked to follow the tool rules in effect in
+  the reviewed session (the user's CLAUDE.md and rules files, where the conversation shows them), with absolute paths, no
+  `cd` and no cut of its output (issue #33). The mod names no tool. A subagent review sees only the bounded copy of the
+  agent's messages (its brief up to 16,000 characters, head and tail), not its CLAUDE.md, so there the rules bind only as
+  far as those messages show them.
 - Cost: one fork per changing turn, three for a proposal, each re-reading the whole conversation from the
   prompt cache (at a 400k context, about 40k input-equivalent tokens per fork) plus its answer.
 - Subagent cost: one uncached `claude-sonnet-5-5` completion per reviewed subagent turn (three with a proposal),
-  each about the agent's messages (up to ~60,000 characters) plus the git context (up to 40,000 characters) plus
+  each about the agent's messages (up to ~120,000 characters, a tool result up to 8,000 of them: its head and its last
+  quarter, issue #32) plus the git context (up to 40,000 characters) plus
   its answer (up to 10,000 tokens), times the fan-out, plus one extra subagent turn per block or refused handback.
   The usage table prices it with the `claude-sonnet-5` rates (pricing.ts has no `claude-sonnet-5-5` row; the
   longest-prefix rule picks `claude-sonnet-5`).
@@ -155,6 +163,26 @@ The mod is to ship inside the agentlenspro npm package and load through `CLAUDE_
 setup is to write.
 
 ## Changes
+
+### 0.7.15
+
+- **A long tool result reaches the subagent reviewer with its head and its tail** (issue #32). It keeps up to 8,000
+  characters: the first 6,000, a `[... cut at` mark, then the last 2,000, so error and summary lines at the end survive.
+  Up to 0.7.14 only the first 2,000 were kept. The copy of the conversation grows from about 60,000 to about 120,000
+  characters, so that about as many messages stay in view.
+- **The reviewer is told when its copy is incomplete** (issue #21). A copy may leave messages out or cut a part: the
+  bounded copy of a subagent turn, or the last 40 messages, as JSON, of the interrupted-turn fallback. When it does, the
+  review prompt says what is missing. It also forbids stating as fact, or marking as checked or VERIFIED, that the agent did
+  not do something the copy does not show; a finding that rests only on an unseen part is a NIT at most. A newest message
+  too long for the copy is named as left out, no longer as an "earlier" one. The main review fork reads its own
+  conversation and gets no such note.
+- **Commands a finding gives follow the tool rules of the reviewed session** (issue #33). This covers SETTLE WITH and any
+  command that reads or searches files. They use the tools those rules allow, with absolute paths, never `cd` and never a
+  cut of the output. The mod names no tool itself. A subagent reviewer sees those rules only where the agent's brief
+  carries them, so the first prompt of a subagent now keeps up to 16,000 characters, head and tail. Up to 0.7.14 it kept
+  the first 2,000 only.
+- New test `tests/review-view.test.ts` (8 tests, run with `claude plugin test`). `tests/rig.ts` records the prompt and
+  the system prompt of each completion, and the main conversation rows the fallback reads.
 
 ### 0.7.14
 

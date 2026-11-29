@@ -827,10 +827,13 @@ async function runMeasure($, session, lastMessage, subject = null) {
 // line, one numbered line per item with " — " as the only separator, then closing lines; no markdown, no prose sections. They
 // are injected into the model context, so brevity is the point. The review verdict is "VERDICT: PASS|BLOCK" on line 1 and the
 // measure summary is "MEASURE: ..." (never "VERDICT:"), so parseVerdict and FINDING_LINE read only review lines.
-// `subject` (0.6.0): null for the main thread, whose conversation the fork already holds; for a subagent, `{ label, rows }`,
-// the agent's bounded messages, handed in the prompt because a completion holds no conversation. Same review otherwise.
-function reviewPrompt({ interrupted, lastMessage, scan, measure, pending, debt, git, round, subject = null }) {
+// `subject` (0.6.0): null for the main thread, whose conversation the fork already holds; for a subagent, `{ label, rows,
+// clipped }`, the agent's bounded messages (boundedRows), handed in the prompt because a completion holds no conversation.
+// Same review otherwise. `clipped`: what a copy the mod built leaves out (boundedRows, or the interrupted-turn fallback), null
+// when it leaves out nothing; a subagent passes it in `subject`.
+function reviewPrompt({ interrupted, lastMessage, scan, measure, pending, debt, git, round, subject = null, clipped = null }) {
   const turn = subject ? `The ${subject.label}'s most recent turn (the end of its conversation below)` : "The most recent turn above"
+  const cutNote = clipped ?? (subject ? subject.clipped ?? null : null)
   return [
     HARNESS_HEAD,
     "ROLE: REVIEW",
@@ -838,6 +841,10 @@ function reviewPrompt({ interrupted, lastMessage, scan, measure, pending, debt, 
       ? "The user INTERRUPTED the most recent turn above (Esc). Review the work that turn did before it was cut off."
       : `${turn} just ended${round > 1 ? ` (review round ${round}: the previous round's findings are in the conversation; check each was fixed or explicitly rejected with a reason)` : ""}.`,
     subject ? `The ${subject.label}'s conversation (the harness's bounded copy of its messages, oldest first):\n<<<\n${subject.rows}\n>>>` : "",
+    // Issues #21 and #32: a reviewer shown a cut copy reported what it was not shown as not done, and stated that as checked,
+    // or raised a finding only the cut part would settle. Only where the mod built the copy and left something out; the main
+    // thread fork reads its conversation, not a copy.
+    cutNote ? `THE COPY SHOWN TO YOU IS INCOMPLETE: ${cutNote}. What it leaves out is not evidence that something did not happen: a message, a tool call or the end of a result you were not shown may exist. Never state as fact, or mark as checked or VERIFIED, that the agent did not do, run, send or write something the shown copy does not cover; a finding that rests only on a part you were not shown says "unverifiable from the review view" and is a NIT at most.` : "",
     lastMessage ? `Its final message${subject ? "" : " to the user"} was:\n<<<\n${lastMessage}\n>>>` : "",
     `Scanner: work = ${scan.work ? `${scan.work.cause} — ${scan.work.detail}` : "none"}; proposal = ${scan.proposal}.`,
     measure ? `\n${measure}\n` : "",
@@ -848,6 +855,11 @@ function reviewPrompt({ interrupted, lastMessage, scan, measure, pending, debt, 
     "Review EVERYTHING the most recent turn did or proposed: its claims and answers, its reasoning, every command it ran (read-only ones included), any proposal, and any change. A turn with no change is still reviewed: hunt false or unsupported claims, answers that skip what was asked, and conclusions stronger than the evidence shown. Also hunt: a PROXY read in place of the thing (a pipe's exit status for the tool's, a preview for the file, one run for the variance, an assumed format for the real one); broken references; untested or unverified changes; silent failure paths; destructive or irreversible actions without confirmation; scope beyond the request.",
     `You are the REVIEWER, not the agent: write about the ${subject ? "subagent" : "main agent"} in the third person ("the agent", "the turn"). Never write "I", "me" or "my" about the agent's actions.`,
     "Never recommend, in a finding or in SETTLE WITH, an action the user forbade in the conversation (for example running code the user said not to run); if the only settling check is forbidden, write that instead of the command.",
+    // Issue #33: up to 0.7.14 the SETTLE WITH commands of the reviews used grep, head, tail, sed and cd, which the tool rules
+    // of the reviewed session forbade, so the agent could not run them as written. The line names no tool: tool rules differ
+    // from machine to machine and this mod ships to every user (orchestrator decision 2026-11-29). The fallback of the line
+    // above stays reachable.
+    "Every command a finding gives (SETTLE WITH, or one to read or search files) obeys the tool rules in effect in the reviewed session (the user's CLAUDE.md and rules files, where the conversation shows them): where those rules name the tools allowed for reading and searching files, use only those. Use absolute paths, never cd, and never cut a command's output (no head, tail or cut). When no allowed tool can settle a check, write that instead of a command.",
     "OUTPUT FORMAT: plain text, exactly these lines and nothing else. No preamble, no markdown headings or bold, no restating the question; every item is exactly one line; the separator is \" — \".",
     "Line 1: exactly \"VERDICT: PASS\" or \"VERDICT: BLOCK\" (BLOCK only when at least one finding is a BLOCKER).",
     "Then numbered findings, one per line: N. [BLOCKER|SHOULD-FIX|NIT] <claim> — <evidence> — <fix>",
@@ -939,11 +951,24 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
     calls.push(...res.calls)
     if (!res.ok) {
       // A fork from the aborted conversation can fail; fall back to a plain completion over the transcript.
+      // Issue #21: the last 40 messages, cut to the last 60000 chars of their JSON. Up to 0.7.14 the reviewer was not told
+      // either cut, so it could read an earlier message or the head of the first one shown as missing work; clipped says so.
       let excerpt = ""
-      try { excerpt = JSON.stringify((await $.session.messages()).slice(-40)).slice(-60000) } catch (err) { excerpt = `(messages unavailable: ${errText(err)})` }
+      let clipped = null
+      try {
+        const msgs = await $.session.messages()
+        const shown = msgs.slice(-40)
+        const json = JSON.stringify(shown)
+        excerpt = json.slice(-60000)
+        const left = [
+          ...(msgs.length > shown.length ? [`${msgs.length - shown.length} earlier messages not shown (the last ${shown.length} of ${msgs.length} are)`] : []),
+          ...(json.length > excerpt.length ? [`the JSON is cut to its last ${excerpt.length} of ${json.length} chars, so it opens inside a message`] : []),
+        ]
+        clipped = left.length > 0 ? left.join("; ") : null
+      } catch (err) { excerpt = `(messages unavailable: ${errText(err)})` }
       // One local cap for the call and for the cut check, so the two cannot drift apart (verdictOf, TRDD-14468RRX).
       const cap = COMPLETION_MAX_TOKENS
-      const c = await $.model.complete({ model: COMPLETION_MODEL, system: reviewPrompt({ interrupted: true, lastMessage: null, scan, measure, pending: null, git, round: 1 }), prompt: `The interrupted conversation's last messages (JSON):\n${excerpt}`, maxTokens: cap })
+      const c = await $.model.complete({ model: COMPLETION_MODEL, system: reviewPrompt({ interrupted: true, lastMessage: null, scan, measure, pending: null, git, round: 1, clipped }), prompt: `The interrupted conversation's last messages (JSON):\n${excerpt}`, maxTokens: cap })
       calls.push(callRecord("review (interrupted, completion)", COMPLETION_MODEL, c))
       res = c.isAnswered ? verdictOf(c, cap) : { ok: false, why: `fork: ${res.why}; completion: ${c.reason}` }
     }
@@ -1227,8 +1252,18 @@ const MAX_CONCURRENT_SUBAGENT_REVIEWS = 2
 // How long a subagent turn waits for a review slot before its review is handed to the parent: 10 minutes.
 const SLOT_WAIT_MS = 600000
 // The conversation handed to the reviewer: its first prompt and as many of the newest messages as fit.
-const ROWS_MAX = 60000
+// 120000, was 60000 (issue #32): a tool result now keeps up to RESULT_PART_MAX chars instead of 2000, and boundedRows stops at
+// the first row that does not fit, so the old budget would have shown fewer rows and left more of the turn out (issue #21).
+const ROWS_MAX = 120000
+// A message text (the first prompt excepted, FIRST_PROMPT_MAX) or a tool input: its head only (clip).
 const ROW_PART_MAX = 2000
+// A tool result: its head and its last quarter (clipEnds, issue #32), 8000 chars in all, 4x the old 2000.
+const RESULT_PART_MAX = 8000
+// The first prompt of a subagent (its brief): its head and its last quarter (clipEnds), 16000 chars in all. Issue #33: the
+// review prompt binds finding commands to the tool rules the reviewed agent works under, and a subagent reviewer sees those
+// rules only where the brief carries them; a brief of this machine carries its tool contract about 3000 chars in, past the
+// old 2000-char head.
+const FIRST_PROMPT_MAX = 16000
 // The janitor's agents (`ai-maestro-janitor:*`, or the bare `janitor-*` form some sessions list): their writes are the
 // janitor's actions (owner order 2026-09-15, same exclusion as review-gate's JANITOR_AGENT_RE).
 const JANITOR_AGENT = /^(?:ai-maestro-janitor:|janitor-)/
@@ -1362,28 +1397,65 @@ const clip = (s, n) => {
   return t.length > n ? `${t.slice(0, n)} [... cut at ${n} of ${t.length} chars]` : t
 }
 
-function rowText(r) {
-  const parts = [`[${r.role}]${r.text ? ` ${clip(r.text, ROW_PART_MAX)}` : ""}`]
-  for (const u of r.toolUses || []) {
-    parts.push(`  tool_use ${u.tool} ${clip(JSON.stringify(u.input ?? {}), ROW_PART_MAX)}`)
-    if (u.text !== undefined) parts.push(`  result${u.isError ? " (error)" : ""}: ${clip(u.text, ROW_PART_MAX)}`)
-  }
-  return parts.join("\n")
+// A tool result cut to its head AND its tail (issue #32): the error and summary lines of a command are often its last,
+// and up to 0.7.14 a result kept only its first 2000 chars, so a reviewer raised findings that only the cut tail would
+// settle. Both marks start "[... cut at", the string the review prompt names when the copy has a cut (reviewPrompt).
+const clipEnds = (s, n) => {
+  const t = String(s ?? "")
+  if (t.length <= n) return t
+  const tail = Math.floor(n / 4)
+  const head = n - tail
+  return `${t.slice(0, head)}\n[... cut at ${head} of ${t.length} chars: ${t.length - n} chars not shown, its last ${tail} follow]\n${t.slice(-tail)}`
 }
 
-// Bounded: the first prompt, then the newest messages that fit in ROWS_MAX, oldest first.
+// One row as the reviewer reads it, and how many of its parts were cut (boundedRows counts them for the prompt). `isFirst`:
+// the first prompt, whose text keeps FIRST_PROMPT_MAX chars, head and tail, instead of ROW_PART_MAX, head only.
+function rowView(r, isFirst = false) {
+  let cuts = 0
+  const part = (s, n, cut) => {
+    const t = String(s ?? "")
+    if (t.length > n) cuts++
+    return cut(t, n)
+  }
+  const parts = [`[${r.role}]${r.text ? ` ${isFirst ? part(r.text, FIRST_PROMPT_MAX, clipEnds) : part(r.text, ROW_PART_MAX, clip)}` : ""}`]
+  for (const u of r.toolUses || []) {
+    parts.push(`  tool_use ${u.tool} ${part(JSON.stringify(u.input ?? {}), ROW_PART_MAX, clip)}`)
+    if (u.text !== undefined) parts.push(`  result${u.isError ? " (error)" : ""}: ${part(u.text, RESULT_PART_MAX, clipEnds)}`)
+  }
+  return { text: parts.join("\n"), cuts }
+}
+
+// Bounded: the first prompt, then the newest messages that fit in ROWS_MAX, oldest first. Returns { text, clipped }: clipped
+// says what the copy leaves out (messages not shown, parts cut), null when it leaves out nothing. Issue #21: the reviewer is
+// told (reviewPrompt), so it does not report a message or a result tail it was not shown as one that does not exist.
 function boundedRows(rows) {
-  const head = rowText(rows[0])
+  // The first prompt is the brief, where the tool rules the agent works under are often pasted: issue #33 binds the
+  // reviewer to them, so it keeps up to FIRST_PROMPT_MAX chars, head and tail (rowView).
+  const first = rowView(rows[0], true)
   const tail = []
-  let size = head.length
+  let size = first.text.length
+  let cuts = first.cuts
   for (let i = rows.length - 1; i >= 1; i--) {
-    const t = rowText(rows[i])
-    if (size + t.length > ROWS_MAX) break
-    tail.unshift(t)
-    size += t.length
+    const v = rowView(rows[i])
+    if (size + v.text.length > ROWS_MAX) break
+    tail.unshift(v.text)
+    size += v.text.length
+    cuts += v.cuts
   }
   const skipped = rows.length - 1 - tail.length
-  return [head, ...(skipped > 0 ? [`[... ${skipped} earlier messages not shown]`] : []), ...tail].join("\n\n")
+  // A newest row that does not fit beside the first prompt leaves the tail empty: the messages not shown are then the newest, the turn
+  // under review among them, and the line must not call them "earlier".
+  const gap = skipped === 0 ? null
+    : tail.length > 0 ? `${skipped} earlier messages not shown`
+    : `${skipped === 1 ? "the one message" : `the ${skipped} messages`} after the first prompt not shown, the newest included: the newest does not fit in this ${ROWS_MAX}-char copy`
+  const left = [
+    ...(gap ? [gap] : []),
+    ...(cuts > 0 ? [`${cuts} long part${cuts === 1 ? "" : "s"} cut where marked "[... cut at" (a tool result and the first prompt keep their head and their last chars, any other message text or tool input its head only)`] : []),
+  ]
+  return {
+    text: [first.text, ...(gap ? [`[... ${gap}]`] : []), ...tail].join("\n\n"),
+    clipped: left.length > 0 ? left.join("; ") : null,
+  }
 }
 
 // The rows as a transcript the shared scanner reads: one `user`/`assistant` entry per row, the tool uses as tool_use
@@ -1506,7 +1578,10 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     if (proposal) scan.proposal = true
     st.rounds++
     $.ui.status(proposal ? `review: measuring and reviewing ${tag}…` : `review: reviewing ${tag}…`)
-    const subject = { label: tag, rows: boundedRows(rows) }
+    // rows stays a string (runMeasure puts it in its plan prompt as is); clipped says what this copy leaves out, for the
+    // review prompt (issue #21: a reviewer that is not told reads a message it was not shown as one that does not exist).
+    const bounded = boundedRows(rows)
+    const subject = { label: tag, rows: bounded.text, clipped: bounded.clipped }
     const git = await gitContext($, ctx.cwd)
     const measured = proposal ? await runMeasure($, { cwd: ctx.cwd }, lastMessage, subject) : null
     if (measured) calls.push(...measured.calls)

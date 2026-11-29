@@ -67,14 +67,18 @@ export type Rig = {
   completeAnswer: { text: string; outputTokens: number } | null
   // The maxTokens each $.model.complete call passed, in order.
   completeMaxTokens: (number | undefined)[]
+  // The system prompt ('' when none) and the prompt of each $.model.complete call, in order (issues #21, #32).
+  completePrompts: { system: string; prompt: string }[]
   // The rows $.session.messages({ agentId }) answers for a subagent (any agent id).
   agentRows: SessionMessage[]
+  // The rows $.session.messages() answers for the main conversation (issue #21: the interrupted-turn fallback reads them).
+  mainRows: SessionMessage[]
   // Every file write the mod made, path and text, in order: the display file of a subagent is among them (TRDD-14468RRX).
   writes: { path: string; text: string }[]
 }
 
 export function rig(on: On, reviewText: string | null): Rig {
-  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], agentRows: [], writes: [] }
+  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], completePrompts: [], agentRows: [], mainRows: [], writes: [] }
   // Events the mod passes on with next(e).
   on('turn.complete', () => ({ text: '' }))
   on('classic.UserPromptSubmit', () => ({}))
@@ -125,6 +129,7 @@ export function rig(on: On, reviewText: string | null): Rig {
   on('model.complete', ($, e) => {
     seen.called.push('model.complete')
     seen.completeMaxTokens.push(e.maxTokens)
+    seen.completePrompts.push({ system: e.system === undefined ? '' : String(e.system), prompt: String(e.prompt) })
     // completeAnswer null: the completion answers with no text (empty-reply), as every completion did before 14468RRX.
     const answer = seen.completeAnswer
     return answer === null
@@ -133,8 +138,8 @@ export function rig(on: On, reviewText: string | null): Rig {
   })
   on('session.messages', ($, e) => {
     seen.called.push('session.messages')
-    // A subagent's own rows when the call names an agent; the main conversation reads as empty.
-    return { value: e.agentId ? seen.agentRows : [] }
+    // A subagent's own rows when the call names an agent; the main conversation reads as mainRows (empty by default).
+    return { value: e.agentId ? seen.agentRows : seen.mainRows }
   })
   on('session.model', () => {
     seen.called.push('session.model')
