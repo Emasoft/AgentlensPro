@@ -152,6 +152,50 @@ suite('review-gate triggers: a dynamic LAST path component under a literal exemp
     assert.deepStrictEqual(commandWriteReasons('for i in 1 2; do cmd > /tmp/x-$i.txt; done; git commit -m x', CWD), ['git commit'])
     assert.deepStrictEqual(commandWriteReasons('cmd > /tmp/x-$i.txt; echo y > src/a.ts', CWD), ['redirect into src/a.ts'])
   })
+
+  // gh#22 review finding: a REMOVAL whose last component is only an expansion can collapse onto its exempt directory
+  // (`rm -rf reports_dev/$X` with X unset is `rm -rf reports_dev/`, deleting the private reports). Before the fix the
+  // dynamic-name release let the ARM rows through: they FAIL on the code before the change (rm, rmdir). The PASS rows
+  // are controls that must not move: literal text beside the expansion cannot collapse, and a redirect or `touch` into
+  // a bare directory is harmless, so the removal rule is not extended to them.
+  // Round 3: the exact reason of the `$(cat f)` row is UNVERIFIED until the pre-push run (nothing was run when it was
+  // pinned); it is the cut word `docs_dev/$` by the same tokenizer rule as `cp reports/$(printf ..)` above.
+  test('a removal whose last component is only an expansion arms; the same name for any other verb stays released', () => {
+    assert.strictEqual(commandWriteReason('rm -rf reports_dev/$X', CWD), 'rm reports_dev/$X')
+    assert.strictEqual(commandWriteReason('rm -rf /tmp/${X}', CWD), 'rm /tmp/${X}')
+    assert.deepStrictEqual(commandWriteReasons('rm -r docs_dev/$(cat f)', CWD), ['rm docs_dev/$'])
+    assert.strictEqual(commandWriteReason('rmdir /tmp/$X', CWD), 'rmdir /tmp/$X')
+    assert.strictEqual(commandWriteReason('rm -rf reports_dev/x-$i.txt', CWD), null, 'control: literal text beside the expansion')
+    assert.deepStrictEqual(commandWriteReasons('rm reports_dev/$(date +%s)-x.log', CWD), [], 'control: the tokenizer cuts the `$(`, the raw text shows a literal tail')
+    // Round 3: if this row fails, the tokenizer emits the tail as its own word; pin what the run shows.
+    assert.deepStrictEqual(commandWriteReasons('rm reports_dev/$(date +%s)_x.log', CWD), [], 'control: a `_` tail is literal text too')
+    assert.strictEqual(commandWriteReason('echo x > /tmp/$X', CWD), null, 'control: redirect unchanged')
+    assert.strictEqual(commandWriteReason('touch /tmp/$X', CWD), null, 'control: touch unchanged')
+    assert.strictEqual(commandWriteReason('rmdir src/x', CWD), null, 'control: a literal rmdir was never classified')
+  })
+
+  // Round-3 review findings: the collapse reached the exempt root by other routes. ARM rows: an empty variable, the root
+  // itself in every spelling, a glob, a glob after an expansion, and a trailing slash. `unlink` deletes a file like `rm`.
+  // Controls: a named file inside a root, and `unlink` of a temp file.
+  test('a removal that names an exempt root or everything in it arms; a named file inside it stays released', () => {
+    assert.strictEqual(commandWriteReason('X=; rm -rf reports_dev/$X', CWD), 'rm reports_dev/$X')
+    assert.strictEqual(commandWriteReason('rm -rf reports_dev/', CWD), 'rm reports_dev/')
+    assert.strictEqual(commandWriteReason('rm -rf reports_dev', CWD), 'rm reports_dev')
+    assert.strictEqual(commandWriteReason('rm -rf /tmp/', CWD), 'rm /tmp/')
+    assert.strictEqual(commandWriteReason('rm -rf reports_dev/*', CWD), 'rm reports_dev/*')
+    assert.strictEqual(commandWriteReason('rm -rf reports_dev/$X*', CWD), 'rm reports_dev/$X*')
+    assert.strictEqual(commandWriteReason('rm -rf reports_dev/$X/', CWD), 'rm reports_dev/$X/')
+    assert.strictEqual(commandWriteReason('unlink src/a.ts', CWD), 'unlink src/a.ts')
+    assert.strictEqual(commandWriteReason('rm -rf reports_dev/old.md', CWD), null, 'control')
+    assert.strictEqual(commandWriteReason('rm -rf /tmp/x', CWD), null, 'control')
+    assert.strictEqual(commandWriteReason('unlink /tmp/x', CWD), null, 'control')
+  })
+
+  test('the removal rule holds for a role worker too, and its own mktemp cleanup still passes', () => {
+    assert.deepStrictEqual(commandWriteReasons('rm -rf reports_dev/$X', CWD, { roleScratch: true }), ['rm reports_dev/$X'])
+    assert.deepStrictEqual(commandWriteReasons('D="$(mktemp -d -t fe)"\nrm -rf "$D"', CWD, { roleScratch: true }), [])
+    assert.deepStrictEqual(commandWriteReasons('D=/tmp/x; rm -rf $D', CWD), [], 'an assigned literal resolves before the check')
+  })
 })
 
 suite('review-gate triggers: write-shaped commands', () => {

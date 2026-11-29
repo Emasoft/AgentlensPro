@@ -219,6 +219,54 @@ export function isDynamicNameInEphemeralDir(target: string, cwd: string): boolea
   return isEphemeralTarget(path.join(dir, '_'), cwd)
 }
 
+/** gh#22 review finding: whether the LAST path component of a write target (the text after the last `/` before its first
+ *  `$` or backtick) is ONLY expansions and globs, with no literal character of its own: `$X`, `${X}`, `$(cmd)`, a backtick
+ *  span, `$X*`, or the bare `$` the tokenizer leaves when it cuts an unquoted `$(`. Such a name can expand to the empty
+ *  string (or, with a glob, to everything) and collapse the target onto its directory, which is harmless for a write and
+ *  destructive for `rm -rf` (see `judge` in commandWriteReasons). `x-$i.txt` and `$X.txt` hold literal text and return
+ *  false. Errs toward true: a component that starts with `$(` and ends with `)` (or a backtick pair) counts as one
+ *  expansion even if it holds two, which only arms.
+ *  A cut `$` hides what follows the substitution, so when `cmd` is given the RAW command is read the way
+ *  isFlatCutSubstitution reads it: a literal character after the closing `)` (`reports_dev/$(date +%s)-x.log`) means the
+ *  name cannot collapse and the target is NOT expansion-only. Without `cmd`, or when the raw text shows no flat
+ *  `<raw>(…)` at all, a bare `$` counts as expansion-only (arms). Several occurrences arm when any one has no tail.
+ *  Round-3 review findings: `*`, `?` and `[...]` are stripped with the expansions (`$X*` is every name once X is empty),
+ *  and a lone `$` left in the tail (adjacent `$(a)$(b)`, whose second `$` the flat match leaves behind) is an expansion,
+ *  not literal text. */
+function isExpansionOnlyLastComponent(target: string, cmd?: string, raw: string = target): boolean {
+  const cut = target.search(/[$`]/)
+  if (cut < 0) return false
+  const comp = target.slice(target.lastIndexOf('/', cut) + 1)
+  const simple = /\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!$-]|\*|\?|\[[^\]]*\]/g
+  const tailSimple = /\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!$-]|\*|\?|\[[^\]]*\]|\$/g
+  if (comp === '$') {
+    if (cmd === undefined) return true
+    const esc = raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const flat = new RegExp(`${esc}\\([^()'"\\\\\`/]*\\)([^\\s;&|<>()'"\\\\\`/]*)(?=$|[\\s;&|<>()])`, 'g')
+    const tails = [...cmd.matchAll(flat)].map((m) => m[1])
+    return tails.length === 0 || tails.some((t) => t.replace(tailSimple, '') === '')
+  }
+  const rest = comp.replace(simple, '')
+  return rest === '' || /^\$\([\s\S]*\)$/.test(rest) || /^`[\s\S]*`$/.test(rest)
+}
+
+/** gh#22 round-3 review finding: whether a REMOVAL target is an exempt root itself, or names everything in one. The
+ *  exemption of isEphemeralTarget covers what is INSIDE /tmp, the TMPDIR root, `reports/` and a `*_dev/` folder, never
+ *  the folder; but a target that reached `judge` through an empty expansion or a glob (`X=; rm -rf reports_dev/$X`,
+ *  `rm -rf /tmp/`, `rm -rf reports_dev/*`) names the root, and `rm -rf` of a root deletes every other session's scratch
+ *  files or the private reports, which nothing regenerates. Takes the resolved target: normalised, trailing slashes
+ *  dropped, then (1) it equals /tmp, /private/tmp, a /var/folders/<a>/<b>/T root, `reports` or a `<name>_dev` folder
+ *  relative to cwd, or (2) its last component is only `*`, `?*` or `[…]*`. */
+function isRemovalRootCollapse(target: string, cwd: string): boolean {
+  if (target === '') return false
+  const n = path.normalize(target).replace(/\/+$/, '')
+  const last = n.slice(n.lastIndexOf('/') + 1)
+  if (/^(?:\*+|\?+\*+|\[[^\]]*\]\*+)$/.test(last)) return true
+  const abs = path.resolve(cwd, n === '' ? '/' : n)
+  if (abs === '/tmp' || abs === '/private/tmp' || /^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T$/.test(abs)) return true
+  return /^(reports|[a-z]+_dev)$/.test(path.relative(cwd, abs))
+}
+
 /** gh#22: the targets a write target names when it holds `$v` / `${v}` of a `for v in <literal words>` loop recorded
  *  in `loops` (the map as of the target's segment): every combination of the loop values substituted, or null when no
  *  loop variable is named. An EMPTY array means too many combinations to judge (over 64), which the caller treats as
@@ -395,7 +443,7 @@ function ghApiIsMutating(args: string[]): boolean {
 // commit; `if git commit; then` and `while ! git push` did the same one review later).
 const WRAPPERS = /^(sudo|env|time|nohup|nice|caffeinate|exec|command|xargs|if|while|until|!|do|then|else|elif|\{|\})$/
 const SHELLS = /^(bash|sh|zsh|dash|ksh)$/
-export const ALL_ARGS_ARE_TARGETS = ['tee', 'rm', 'touch']
+export const ALL_ARGS_ARE_TARGETS = ['tee', 'rm', 'touch', 'unlink']
 export const LAST_ARG_IS_TARGET = ['cp', 'mv', 'rsync', 'ln', 'install']
 // A redirect operator, attached or bare (`>file`/`>`), fd dups included (`2>&1`) — used to strip
 // redirect words out of a segment's ARGUMENTS before classification. `cargo install --list
@@ -416,7 +464,7 @@ type Resolve = (word: string, segIdx: number) => string
  *  ephemeral directory (isDynamicNameInEphemeralDir, gh#22), or — for a declared-role worker only — a same-command
  *  `$(mktemp …)` directory (isMktempTarget). Built once per command in commandWriteReasons and threaded to every target check, so
  *  the redirect pass, the tee/rm/cp targets and the fastedit file-first target all judge alike (TRDD-QQ2XIIZ6). */
-type Scratch = (target: string, segIdx: number) => boolean
+type Scratch = (target: string, segIdx: number, removal?: boolean) => boolean
 
 // TRDD-J2K6IM4R: `fastedit multi-edit --help` armed the gate — argparse prints help and exits
 // before ANY subcommand handler runs, so nothing is written, yet the classifier only looked at
@@ -489,12 +537,20 @@ function segmentWriteReason(base: string, args: string[], via: string | null, cw
     }
     return null
   }
+  // gh#22 review finding: `rmdir` was never a write verb here (a plain `rmdir src/x` still reads as null, unchanged), but a
+  // target that is ONLY an expansion can collapse to a bare directory, so it arms unless `scratch` resolves it (an
+  // assigned literal, a literal loop, a role's own mktemp dir). Same removal rule as `rm` (see `judge`). `unlink` deletes
+  // a file like `rm` does, so round-3 review moved it into the rm path below (ALL_ARGS_ARE_TARGETS, removal = true).
+  if (base === 'rmdir') {
+    const bad = flagless.find((t) => isExpansionOnlyLastComponent(t) && !scratch(t, segIdx, true))
+    return bad === undefined ? null : `${base} ${bad}`
+  }
   if (ALL_ARGS_ARE_TARGETS.includes(base) || LAST_ARG_IS_TARGET.includes(base)) {
     if (via !== null) return `${base} via ${via} (targets unknown)`
     const targets = ALL_ARGS_ARE_TARGETS.includes(base) ? flagless : flagless.slice(-1)
     // `scratch` resolves a same-command literal `$VAR` target to its recorded value before the
     // ephemeral check; the reported message still names the original text (`t`), not the value.
-    const bad = targets.find((t) => !scratch(t, segIdx))
+    const bad = targets.find((t) => !scratch(t, segIdx, base === 'rm' || base === 'unlink'))
     return bad === undefined ? null : `${base} ${bad}`
   }
   return null
@@ -628,17 +684,34 @@ export function commandWriteReasons(cmd: string, cwd: string, opts: { roleScratc
   // outside the repository (`~/.claude` config and rules, any non-temp path) arms too, because those writes are
   // reviewable work, not scratch. Only a declared-role worker (opts.roleScratch, reviewGate's workerDeclaredRole)
   // additionally passes a `$D` / `$D/<name>` target whose D holds a same-command `$(mktemp …)` (isMktempTarget).
-  const judge = (r: string, raw: string, segIdx: number): boolean => {
+  // WHY (gh#22 review finding): the dynamic-name release is NOT granted to a REMOVAL target whose last component is ONLY
+  // an expansion (isExpansionOnlyLastComponent). `$X`, `${X}`, `$(cmd)` or a backtick span can expand to the empty
+  // string, and then `reports_dev/$X` is `reports_dev/` itself: `rm -rf reports_dev/$X` with X unset deletes the whole
+  // folder of private reports, which nothing regenerates, and `rm -rf /tmp/$X` with X empty deletes all of /tmp on a
+  // shared machine (other sessions' scratchpads), which is worse. Redirect, touch, tee, cp, mv and fastedit create into a
+  // bare directory fail or do nothing, so only removal (`removal`, set for rm, rmdir, unlink) is held back. A name with
+  // literal text beside the expansion (`reports_dev/x-$i.txt`, or `reports_dev/$(date +%s)-x.log`, whose tail the
+  // tokenizer hides but the raw command shows) cannot collapse and stays released. `${X:?}` cannot collapse either (the
+  // shell errors before rm runs), but it is armed all the same: a harmless over-arm, noted and not exempted. This holds
+  // for every caller including roleScratch; the `$D` / `$D/<name>` mktemp rule below is a different branch
+  // (isMktempTarget) and still releases a role worker's `rm -rf "$D"` of its own `mktemp -d`.
+  // WHY (gh#22 round-3 review finding): a removal is judged on the RESOLVED, loop-expanded target before any release
+  // rule: when that target IS an exempt root (isRemovalRootCollapse: /tmp, the TMPDIR root, reports, a *_dev folder) or
+  // its last component is only a glob (`reports_dev/*`), `rm -rf` deletes the whole root, so it arms whatever the
+  // spelling or the caller. The dynamic-name rule is the usual way such a target gets released (an empty variable or a
+  // glob in the last component), which is why the check sits ahead of it.
+  const judge = (r: string, raw: string, segIdx: number, removal: boolean): boolean => {
+    if (removal && isRemovalRootCollapse(r, cwd)) return false
     if (isEphemeralTarget(r, cwd)) return true
-    if (isDynamicNameInEphemeralDir(r, cwd) && (!r.endsWith('$') || isFlatCutSubstitution(cmd, raw))) return true
+    if (!(removal && isExpansionOnlyLastComponent(r, cmd, raw)) && isDynamicNameInEphemeralDir(r, cwd) && (!r.endsWith('$') || isFlatCutSubstitution(cmd, raw))) return true
     if (opts.roleScratch !== true) return false
     return isMktempTarget(raw, cumulative[segIdx])
   }
-  const scratch: Scratch = (target, segIdx) => {
+  const scratch: Scratch = (target, segIdx, removal = false) => {
     const r = resolve(target, segIdx)
     const expanded = expandLoopVars(r, loopValues[segIdx])
-    if (expanded === null) return judge(r, target, segIdx)
-    return expanded.length > 0 && expanded.every((t) => judge(t, target, segIdx))
+    if (expanded === null) return judge(r, target, segIdx, removal)
+    return expanded.length > 0 && expanded.every((t) => judge(t, target, segIdx, removal))
   }
   for (let idx = 0; idx < segments.length; idx++) {
     const reason = classifyCommand(segments[idx], null, cwd, scratch, idx)
