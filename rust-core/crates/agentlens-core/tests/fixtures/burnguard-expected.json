@@ -168,7 +168,7 @@
    {
     "code": "BURN_SPIKE",
     "active": true,
-    "detail": "live burn is 400k tokens/min on the 5-min window (threshold 250k). At the current rate the 5h window fills in ~42min, the 7d in ~2.0h (account a@example.com). Identify the source NOW: agentlenspro-cli --risk names the senders; investigate_burn --windowHours 1 for depth.",
+    "detail": "live burn is 400k tokens/min on the 5-min window (threshold 250k). At the current rate the 5h window fills in ~42min, the 7d in ~2.0h (account a@example.com). Identify the source NOW: agentlenspro --risk names the senders; investigate_burn --windowHours 1 for depth.",
     "evidence": {
      "fiveMinTokensPerMin": 400000,
      "threshold": 250000

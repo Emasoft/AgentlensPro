@@ -2751,7 +2751,7 @@
   },
   {
    "code": "FANOUT_HEADSUP",
-   "text": "⚠ AgentlensPro: 6 agent launches from this project in the last 2min (explore, fork). Most of that traffic is on claude-opus-5 — pin cheaper models on fan-out agents. Check headroom before widening the fan-out: agentlenspro-cli --risk."
+   "text": "⚠ AgentlensPro: 6 agent launches from this project in the last 2min (explore, fork). Most of that traffic is on claude-opus-5 — pin cheaper models on fan-out agents. Check headroom before widening the fan-out: agentlenspro --risk."
   },
   null,
   "live",
