@@ -288,7 +288,8 @@ const REAPED_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGHUP', 'SIGINT'
  *  `$SHELL -c` does first: zsh reads ~/.zshenv, bash reads $BASH_ENV (PATH, pyenv, Homebrew python)
  *  and `~` is expanded, so it can run a DIFFERENT `python3` with no signal. No `exec` prefix is
  *  added: measured on macOS (2026-11-29), sh, zsh and bash given a lone simple command under -c
- *  already replace themselves with it (its parent is our process, no shell in between). The prefix
+ *  already replace themselves with it (its parent is our process, no shell in between); on GitHub
+ *  Actions ubuntu `/bin/sh` did not (it forked: the "not covered" case below). The prefix
  *  bought nothing there, and a builtin missing from a hand-kept list of words `exec` cannot run
  *  (zsh `print`, bash `shopt`) would have broken the status line.
  *
