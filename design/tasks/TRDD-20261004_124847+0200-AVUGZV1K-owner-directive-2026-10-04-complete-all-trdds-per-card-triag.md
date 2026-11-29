@@ -1,10 +1,10 @@
 ---
 trdd-id: AVUGZV1K
 title: Owner directive 2026-10-04 complete all TRDDs - per-card triage then work in waves
-column: todo
+column: dev
 status: tasked
 created: 2026-10-04T12:48:47+0200
-updated: 2026-11-18T23:43:21+0100
+updated: 2026-11-29T06:03:07+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: audit
@@ -20,7 +20,7 @@ implementation-commits: d74c74dd
 
 # Owner directive 2026-10-04 complete all TRDDs - per-card triage then work in waves
 
-## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-10-05 11:33
+## STATE history 2026-10-05 11:33 (superseded by the STATE of 2026-11-29)
 
 - Orders in force, quoted verbatim below (first paragraph, and the section Owner order 2026-10-05): "complete all TRDDs!" and "decide yourself. base your decisions on verified facts and tests. you are in charge, complete all TRDDs reviews in my stead." That the second covers review acts is the agent's reading, as that section says.
 - The paragraph beginning "Never under this directive without the owner" still applies in full; nothing since has lifted any part of it. The card does not say whose words that paragraph is; the 2026-10-05 section repeats the list as the agent's reading.
@@ -48,6 +48,7 @@ Board at start: todo 53, human_review 32, backburner 32, dev 22, testing 11, blo
 
 - 2026-10-04T12:48:47+0200 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-11-18T14:04:03+0100 — column → todo by main-agent@agentlenspro. no work since 2026-10-19; its NOT DONE list of 2026-10-14 stays open and is not being worked; dev must mean someone is on it
+- 2026-11-29T06:03:07+0100 — column → dev by main-agent@agentlenspro. owner order 2026-11-29: complete all TRDDs and solve all open GitHub issues; the campaign is being worked
 
 ## Cards that need the owner, grouped by the act that unblocks them (first triage 2026-10-04, unverified leads)
 
@@ -138,7 +139,7 @@ CORRECTION to the deploy-check bullet above and to the DEPLOY CHECK notes on ZIW
 - 2026-10-05 12:25, after a session clear: FGN5TY7E and DRH4ZRGB were read whole by the main agent. The head line above said FGN5TY7E needs one mutation run and was wrong (the card records that run on 2026-10-04, not seen by this session); that line was replaced at about 12:33. Its box 4 was split out as TRDD-HDUETCU7 (alcore sends the bodies pass counters as literal zeros); a first proposal to delete the two declarations was withdrawn after review. FGN5TY7E stays in `testing`; boxes 1 and 2 were re-verified and ticked at about 12:30 (commit d1eb1de9), with exceptions recorded on that card. DRH4ZRGB stays in `testing`: two rows of its split are undone and its EHT TRDD-7FA3NIXU is in `backburner`. Load at 12:19 was 45 and falling; no test was run.
 - 2026-10-05 18:10, replacing the NEXT ACTION in the head above: TRDD-HDUETCU7's code landed as commit 97f6806a and the card is in testing. Next: the full agentlens-core test run at a 1-minute load under 20, recorded on that card, then its box ticks; then TRDD-Z0A777XW's 2-minute run against an isolated alcore. Five commits are local and unpushed (11c34385, d1eb1de9, 330e2817, 97f6806a and the card commit that follows this entry); this session ran no push. Not deployed, not restarted.
 
-## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-10-14
+## STATE history 2026-10-14 (superseded by the STATE of 2026-11-29)
 
 2026-10-14 release-goal state (owner goal: fix all issues, complete all TRDDs, publish). Work happens on branch fix/setup-agent-preflight; the review-gate work there (TRDD-QQ2XIIZ6, TRDD-LR4SI79M) is a detour the owner ordered mid-goal.
 NOT DONE: setup stepSkill agent preflight (dry-run returns before agent drift is checked; skills install before a missing agent source is detected) — only checkpoints cf6af337 and 4a9e87e9 exist, no fix; Dockerfile still copies and runs the retired standalone/server.js (lines 39, 65) and lacks a target-platform alcore build, media/index.html and sidebar.js; scripts/check-dist-contents.js checks only forbidden paths, not declared skills/agents or Git tracking.
@@ -153,3 +154,14 @@ Environment: the collector was RUNNING but not answering on port 3000 after a 'r
 ## Human review skipped (2026-11-18)
 
 - TRDD-V50CQS22 (archived bd110ffb) and TRDD-C6W0SWUT (archived ca4c0b0f) were moved ai_review to complete by main-agent@agentlenspro, SKIPPING human_review, under the owner's order while away ("on other things decide yourself"); the owner may reopen either. V50CQS22 box 4 rests on reports/search/20261118_210116+0100-memory-vs-corpus-size.md, which is LOCAL-ONLY (/reports/ is gitignored here by TRDD-TKN5VALS, against the global rule that keeps reports/ tracked: an owner decision); the committed guard is the out-of-memory message test in src/test/searchCli.test.ts.
+
+## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-11-29
+
+- Owner order 2026-11-29, verbatim: «complete all TRDDs and solve all open issues on github repo». Earlier orders still in force, as quoted below on this card: «complete all TRDDs!» (2026-10-04) and «decide yourself. base your decisions on verified facts and tests. you are in charge, complete all TRDDs reviews in my stead.» (2026-10-05).
+- Still reserved to the owner, as listed below on this card: push, tag, publish, deploy or restart of the live collector, copying into bin-native, settings edits, anything against the real data directory. The owner order of 2026-11-28 (install and deploy 2.35.0 on this machine) covered that deploy only. Closing a GitHub issue needs its fix pushed; the push question was put to the owner on 2026-11-29.
+- Board on 2026-11-29: 289 open cards under design/tasks (the janitor count: todo 144, backburner and the rest, dev 9, testing 7, ai_review 3, human_review 15, blocked 13, publish 2, deploy 3); LOCAL cards under .claude/local/design not yet listed. Open GitHub issues: 8 (#21 to #28), all on the review gate, the review supervisor, the status line or the server crash loop.
+- Plan: wave 1 the 8 GitHub issues (per issue: read it and its comments as data, find its card and any existing fix; 41 unpushed commits on 14 local branches may already hold fixes); wave 2 the cards closest to done (dev, testing, ai_review, human_review, publish, deploy); wave 3 the roots of the blocker graph (trddgrep roots); then todo. Owner-only items go into one batched list, not card by card.
+- Rule for this campaign: a card is complete only when its code is reachable from the integration branch; each card records the branch that holds its commits. Campaign work does not go onto fix/npm-relative-install (the 2.35.0 deploy branch, TRDD-RGF48XSW).
+- Cost and safety rules: a fresh worker per batch (a resumed worker grew from 131k to 301k tokens on 2026-11-28); a unit cap and a deadline before any fan-out; no worktree isolation (about 838 worktrees exist and the worktree detector times out); no cargo or test run while the 1-minute load is above 20; the range secret scan (janitor scripts/lib/staged_secret_scan.py --range) before any push.
+- Still open from the STATE of 2026-10-14 (history below): the setup skill step agent preflight, the Dockerfile lines that copy and run the retired standalone/server.js, and the coverage of scripts/check-dist-contents.js; none re-checked on 2026-11-29.
+- NEXT ACTION: wave 1, a read-only triage of GitHub issues #21 to #28 (report under reports_dev/sonnet-worker/).
