@@ -524,6 +524,51 @@ suite('reviewGate — agentCannotSpawn reads the project .claude/agents (gh#24)'
   })
 })
 
+// ── agents are identified by their name: field and found in subfolders (gh#24, TRDD-EYBPFPJK) ──
+suite('reviewGate — agentCannotSpawn finds an agent by its name field, in subfolders too (gh#24)', () => {
+  const agent = (file: string, front: string): void => {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, `---\n${front}\n---\nbody`)
+  }
+
+  test('a project agent in a subfolder, whose file name differs from its name, is found by the name', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-repo-'))
+    fs.mkdirSync(path.join(repo, '.git'))
+    agent(path.join(repo, '.claude', 'agents', 'writers', 'spec-section-writer.md'), 'name: spec\ntools: Bash, Read, Edit, Write')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache, repo), true, 'found by name: in a subfolder, so released')
+  })
+
+  test('a file that declares another name does not answer to its file stem', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
+    agent(path.join(user, 'spec.md'), 'name: other\ntools: Bash, Read')
+    assert.strictEqual(agentCannotSpawn('spec', user, cache), false, 'spec.md is the agent other: spec stays unresolved, so demanded')
+    assert.strictEqual(agentCannotSpawn('other', user, cache), true, 'the agent is found under its real name')
+  })
+
+  test('a user agent is found by name through a subfolder and through a symlinked file', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
+    agent(path.join(user, 'review', 'x.md'), 'name: lean2\ntools: Read')
+    assert.strictEqual(agentCannotSpawn('lean2', user, cache), true)
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-src-'))
+    agent(path.join(elsewhere, 'real.md'), 'name: linked\ntools: Read')
+    fs.symlinkSync(path.join(elsewhere, 'real.md'), path.join(user, 'linked.md'))
+    assert.strictEqual(agentCannotSpawn('linked', user, cache), true, 'the symlink is followed; unfollowed, linked would stay unresolved and be demanded')
+  })
+
+  test('a quoted name value matches, and a file without a name still answers to its stem', () => {
+    const user = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-u-'))
+    const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'rg-n-c-'))
+    agent(path.join(user, 'q.md'), 'name: "quoted"\ntools: Read')
+    agent(path.join(user, 'plain.md'), 'tools: Read')
+    assert.strictEqual(agentCannotSpawn('quoted', user, cache), true)
+    assert.strictEqual(agentCannotSpawn('plain', user, cache), true)
+  })
+})
+
 // ── KEPT VERBATIM — agentCannotSpawn / declaredToolsHaveAgent (built-in + plugin-cache), unchanged ──
 suite('reviewGate — agentCannotSpawn / declaredToolsHaveAgent (built-in + plugin-cache)', () => {
   test('a built-in with no Agent tool and no definition file is RELEASED, not wedged', () => {

@@ -364,19 +364,58 @@ export function declaredToolsHaveAgent(front: string): boolean | null {
   return inline.replace(/^\[/, '').replace(/\]$/, '').split(',').map(strip).includes('Agent')
 }
 
+// An agent's IDENTITY is the `name:` field of its frontmatter, not its file name: "identity comes only from the
+// `name` frontmatter field", and `.claude/agents/` and `~/.claude/agents/` are "scanned recursively", subfolders
+// included (sub-agents docs, read 2026-11-29). Looking up `<type>.md` missed every agent whose file is named
+// otherwise or sits in a subfolder, and could read a file that declares a DIFFERENT name (gh#24, TRDD-EYBPFPJK).
+// A file with no `name:` still answers to its own file stem, the shape older hand-made agents and tests use.
+function agentDefName(text: string): string | null {
+  const fm = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/.exec(text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'))
+  const m = fm === null ? null : /^name:[ \t]*(.*?)[ \t]*$/m.exec(fm[1])
+  return m === null ? null : m[1].replace(/^(['"])(.*)\1$/, '$2')
+}
+
+// The definition of agent `bare` inside ONE agents directory, searched the way Claude Code scans it. Symlinked
+// files and folders are followed (installers link agents in); the depth cap stops a symlink cycle. When two files
+// declare the same name the first one read wins, as in Claude Code, whose order there is undocumented.
+function readAgentDefIn(agentsDir: string, bare: string): string | null {
+  let byStem: string | null = null
+  const walk = (dir: string, depth: number): string | null => {
+    let names: string[]
+    try { names = fs.readdirSync(dir) } catch { return null }
+    for (const n of names) {
+      const p = path.join(dir, n)
+      let st: fs.Stats
+      try { st = fs.statSync(p) } catch { continue }
+      if (st.isDirectory()) {
+        const found = depth < 8 ? walk(p, depth + 1) : null
+        if (found !== null) return found
+        continue
+      }
+      if (!st.isFile() || !n.endsWith('.md')) continue
+      let text: string
+      try { text = fs.readFileSync(p, 'utf8') } catch { continue }
+      const name = agentDefName(text)
+      if (name === bare) return text
+      if (name === null && byStem === null && n === `${bare}.md`) byStem = text
+    }
+    return null
+  }
+  return walk(agentsDir, 0) ?? byStem
+}
+
 // PROJECT SCOPE, as Claude Code finds it: "Project subagents are discovered by walking up from the current
 // working directory, so every `.claude/agents/` between there and the repository root is scanned", and "the
 // definition closest to the working directory" wins (sub-agents docs, read 2026-11-29). The walk stops at the
 // first directory that holds `.git` (a worktree's `.git` is a file and counts too), or at `/` when there is no
-// repository. Keyed on the FILE NAME like the user lookup in agentCannotSpawn, although Claude Code keys an
-// agent on its `name` field and also scans subfolders (gh#24, TRDD-EYBPFPJK).
-// Outside a repository the walk can therefore read an unrelated ancestor's file. That direction RELEASES a
-// review; it is accepted because the MAIN session's gate still demands a review of a worker's writes when that
-// worker returns. Only a worker the main session spawned gets that second check; one spawned by another
-// subagent does not.
+// repository. Outside a repository the walk can therefore read an unrelated ancestor's file. That direction
+// RELEASES a review. It is accepted for a worker the main session spawned, whose writes the main gate reviews at
+// its return (workerWriteDetail reads that worker's own transcript). A worker spawned by another subagent, and a
+// main session started with `--agent`, get no such second check.
 function readProjectAgentDef(startDir: string, bare: string): string | null {
   for (let dir = path.resolve(startDir); ; dir = path.dirname(dir)) {
-    try { return fs.readFileSync(path.join(dir, '.claude', 'agents', `${bare}.md`), 'utf8') } catch { /* not in this directory */ }
+    const text = readAgentDefIn(path.join(dir, '.claude', 'agents'), bare)
+    if (text !== null) return text
     if (fs.existsSync(path.join(dir, '.git')) || path.dirname(dir) === dir) return null
   }
 }
@@ -415,7 +454,8 @@ export function agentCannotSpawn(
   // report (gh#24, TRDD-EYBPFPJK). `projectDir` undefined skips it, which is what the unit tests rely on.
   if (text === null && plugin === '' && projectDir !== undefined) text = readProjectAgentDef(projectDir, bare)
   if (text === null) {
-    try { text = fs.readFileSync(path.join(agentsDir, `${bare}.md`), 'utf8') } catch { /* unresolved */ }
+    // By `name:` field and through subfolders, like the project scope above (gh#24).
+    text = readAgentDefIn(agentsDir, bare)
   }
   // A NAMESPACED AGENT WE CANNOT FIND CANNOT BE PROVEN ABLE TO SPAWN, and an unprovable demand is a
   // permanent wedge — the agent has no exit. Release it: a missed review is recoverable, a bricked
