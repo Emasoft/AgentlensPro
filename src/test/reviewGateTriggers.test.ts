@@ -17,6 +17,8 @@ import { stripHeredocBodies, recordWrite } from '../cli/reviewGateTriggers'
 // Paths use `/proj` and `/tmp` — a `/Users/<name>` fixture would trip check-identities.
 
 const CWD = '/proj'
+// The suffix every armed removal (rm, unlink, rmdir) reason carries: the owner's decision to use the janitor safe-delete.
+const SAFE_DELETE = ' (use the janitor safe-delete: recoverable)'
 
 suite('review-gate triggers: a $VAR/suffix write target resolves through the recorded literal', () => {
   test('a redirect to $SP/f.py after SP=/tmp/x is scratch, not work', () => {
@@ -153,48 +155,53 @@ suite('review-gate triggers: a dynamic LAST path component under a literal exemp
     assert.deepStrictEqual(commandWriteReasons('cmd > /tmp/x-$i.txt; echo y > src/a.ts', CWD), ['redirect into src/a.ts'])
   })
 
-  // gh#22 review finding: a REMOVAL whose last component is only an expansion can collapse onto its exempt directory
-  // (`rm -rf reports_dev/$X` with X unset is `rm -rf reports_dev/`, deleting the private reports). Before the fix the
-  // dynamic-name release let the ARM rows through: they FAIL on the code before the change (rm, rmdir). The PASS rows
-  // are controls that must not move: literal text beside the expansion cannot collapse, and a redirect or `touch` into
-  // a bare directory is harmless, so the removal rule is not extended to them.
-  // Round 3: the exact reason of the `$(cat f)` row is UNVERIFIED until the pre-push run (nothing was run when it was
-  // pinned); it is the cut word `docs_dev/$` by the same tokenizer rule as `cp reports/$(printf ..)` above.
-  test('a removal whose last component is only an expansion arms; the same name for any other verb stays released', () => {
-    assert.strictEqual(commandWriteReason('rm -rf reports_dev/$X', CWD), 'rm reports_dev/$X')
-    assert.strictEqual(commandWriteReason('rm -rf /tmp/${X}', CWD), 'rm /tmp/${X}')
-    assert.deepStrictEqual(commandWriteReasons('rm -r docs_dev/$(cat f)', CWD), ['rm docs_dev/$'])
-    assert.strictEqual(commandWriteReason('rmdir /tmp/$X', CWD), 'rmdir /tmp/$X')
-    assert.strictEqual(commandWriteReason('rm -rf reports_dev/x-$i.txt', CWD), null, 'control: literal text beside the expansion')
-    assert.deepStrictEqual(commandWriteReasons('rm reports_dev/$(date +%s)-x.log', CWD), [], 'control: the tokenizer cuts the `$(`, the raw text shows a literal tail')
-    // Round 3: if this row fails, the tokenizer emits the tail as its own word; pin what the run shows.
-    assert.deepStrictEqual(commandWriteReasons('rm reports_dev/$(date +%s)_x.log', CWD), [], 'control: a `_` tail is literal text too')
-    assert.strictEqual(commandWriteReason('echo x > /tmp/$X', CWD), null, 'control: redirect unchanged')
-    assert.strictEqual(commandWriteReason('touch /tmp/$X', CWD), null, 'control: touch unchanged')
-    assert.strictEqual(commandWriteReason('rmdir src/x', CWD), null, 'control: a literal rmdir was never classified')
+  // Owner decision 2026-11-29: "just use janitor safe delete". A removal (rm, unlink, rmdir) is released ONLY when its
+  // RESOLVED target (after the same-command assignment and the literal-loop expansion) is a literal path, with no `$` except `$$`,
+  // backtick, `*`, `?` or `[`, strictly INSIDE an exempt directory; everything else arms, for every caller, with the reason
+  // `<verb> <target> (use the janitor safe-delete: recoverable)`. The one release kept is a role worker's own same-command
+  // `$(mktemp -d)` directory. Outcome changes versus f6d06856: `rm reports_dev/$(date +%s)-x.log`, `rm -rf
+  // reports_dev/x-$i.txt` and `rm -rf /tmp/x-$i` went from released to ARMED (a name with literal text beside an expansion
+  // was released then); `rmdir src/x` went from not classified to ARMED (like `rm`); every other row keeps its outcome, and
+  // every armed reason gained the safe-delete suffix.
+  test('a removal whose target is not a plain literal path inside an exempt directory arms', () => {
+    const arm = (cmd: string, why: string): void => assert.strictEqual(commandWriteReason(cmd, CWD), why + SAFE_DELETE, cmd)
+    arm('rm -rf reports_dev/$X', 'rm reports_dev/$X')
+    arm('rm reports_dev/$(date +%s)-x.log', 'rm reports_dev/$')        // changed: released before (tail is literal text)
+    arm('rm -rf /tmp/x-$i', 'rm /tmp/x-$i')                            // changed: released before
+    arm('rm -rf /tmp/x-$RANDOM', 'rm /tmp/x-$RANDOM')                  // $RANDOM is empty under dash and POSIX sh: rm -rf /tmp/x- is fine, /tmp/$RANDOM is all of /tmp
+    arm('rm -rf /tmp/x-$RANDOMx', 'rm /tmp/x-$RANDOMx')                // $RANDOMx is another variable, empty when unset: must stay armed
+    arm('rm -rf reports_dev/*', 'rm reports_dev/*')
+    arm('rm -rf reports_dev', 'rm reports_dev')                        // the exempt root itself is not inside it
+    arm('rm -rf /tmp/', 'rm /tmp/')
+    arm('rm -rf reports_dev/', 'rm reports_dev/')                      // trailing slash: isEphemeralTarget resolves it to the root, not inside it
+    arm('rm -rf reports_dev/$X*', 'rm reports_dev/$X*')               // a glob after an expansion
+    arm('rm -rf reports_dev/$X/', 'rm reports_dev/$X/')
+    arm('rm -r docs_dev/$(cat f)', 'rm docs_dev/$')                   // cut by the tokenizer
+    arm('rm reports_dev/$(date +%s)_x.log', 'rm reports_dev/$')
+    arm('rm -rf /tmp/${X}', 'rm /tmp/${X}')
+    arm('rm -rf /tmp/{a,../etc}', 'rm /tmp/{a,../etc}')                // brace expansion can leave /tmp; isEphemeralTarget rejects `{}`
+    arm('X=; rm -rf reports_dev/$X', 'rm reports_dev/$X')
+    arm('unlink src/a.ts', 'unlink src/a.ts')
+    arm('rmdir src/x', 'rmdir src/x')                                  // changed: not classified before
+    arm('rmdir /tmp/$X', 'rmdir /tmp/$X')
+    arm('rm -rf src/x', 'rm src/x')
+    assert.deepStrictEqual(commandWriteReasons('rm -rf reports_dev/$X', CWD, { roleScratch: true }), ['rm reports_dev/$X' + SAFE_DELETE], 'the same for a role worker')
   })
 
-  // Round-3 review findings: the collapse reached the exempt root by other routes. ARM rows: an empty variable, the root
-  // itself in every spelling, a glob, a glob after an expansion, and a trailing slash. `unlink` deletes a file like `rm`.
-  // Controls: a named file inside a root, and `unlink` of a temp file.
-  test('a removal that names an exempt root or everything in it arms; a named file inside it stays released', () => {
-    assert.strictEqual(commandWriteReason('X=; rm -rf reports_dev/$X', CWD), 'rm reports_dev/$X')
-    assert.strictEqual(commandWriteReason('rm -rf reports_dev/', CWD), 'rm reports_dev/')
-    assert.strictEqual(commandWriteReason('rm -rf reports_dev', CWD), 'rm reports_dev')
-    assert.strictEqual(commandWriteReason('rm -rf /tmp/', CWD), 'rm /tmp/')
-    assert.strictEqual(commandWriteReason('rm -rf reports_dev/*', CWD), 'rm reports_dev/*')
-    assert.strictEqual(commandWriteReason('rm -rf reports_dev/$X*', CWD), 'rm reports_dev/$X*')
-    assert.strictEqual(commandWriteReason('rm -rf reports_dev/$X/', CWD), 'rm reports_dev/$X/')
-    assert.strictEqual(commandWriteReason('unlink src/a.ts', CWD), 'unlink src/a.ts')
-    assert.strictEqual(commandWriteReason('rm -rf reports_dev/old.md', CWD), null, 'control')
-    assert.strictEqual(commandWriteReason('rm -rf /tmp/x', CWD), null, 'control')
-    assert.strictEqual(commandWriteReason('unlink /tmp/x', CWD), null, 'control')
-  })
-
-  test('the removal rule holds for a role worker too, and its own mktemp cleanup still passes', () => {
-    assert.deepStrictEqual(commandWriteReasons('rm -rf reports_dev/$X', CWD, { roleScratch: true }), ['rm reports_dev/$X'])
-    assert.deepStrictEqual(commandWriteReasons('D="$(mktemp -d -t fe)"\nrm -rf "$D"', CWD, { roleScratch: true }), [])
+  test('a removal of a literal path inside an exempt directory, or of a resolved literal, stays released', () => {
+    assert.strictEqual(commandWriteReason('rm -rf /tmp/x', CWD), null)
+    assert.strictEqual(commandWriteReason('rm -f /tmp/x.$$', CWD), null, 'control: $$ expands to digits, never empty')
+    assert.strictEqual(commandWriteReason('rm reports_dev/old.md', CWD), null)
+    assert.strictEqual(commandWriteReason('unlink /tmp/x', CWD), null)
+    assert.strictEqual(commandWriteReason('rmdir /tmp/x', CWD), null)
     assert.deepStrictEqual(commandWriteReasons('D=/tmp/x; rm -rf $D', CWD), [], 'an assigned literal resolves before the check')
+    assert.deepStrictEqual(commandWriteReasons('for i in 1 2; do rm -rf /tmp/x-$i; done', CWD), [], 'a literal loop is judged value by value')
+    assert.deepStrictEqual(commandWriteReasons('D="$(mktemp -d -t fe)"\nrm -rf "$D"', CWD, { roleScratch: true }), [], "a role worker's own mktemp directory")
+  })
+
+  test('the new removal rule leaves every other verb on the dynamic-name release', () => {
+    assert.strictEqual(commandWriteReason('echo x > /tmp/$X', CWD), null, 'control: redirect')
+    assert.strictEqual(commandWriteReason('touch /tmp/$X', CWD), null, 'control: touch')
   })
 })
 
@@ -214,13 +221,13 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['if git commit -m x; then :; fi', 'git commit'],          // the CONDITION is a command too
     ['while ! git push; do sleep 1; done', 'git push'],
     ['{ git commit -m x; }', 'git commit'],
-    ['find . -print0 | xargs -0 rm', 'rm via xargs (targets unknown)'],  // `-0` is xargs's option, not the command
-    ['xargs -I {} rm {} < list', 'rm via xargs (targets unknown)'],
-    ['find . | xargs -n 1 rm', 'rm via xargs (targets unknown)'],  // a SEPARATE option value (third review)
-    ['find . | xargs -P 4 rm', 'rm via xargs (targets unknown)'],
-    ['find . -exec rm {} \\;', 'rm via find -exec (targets unknown)'],
-    ['find . -exec ls {} \\; -exec rm {} \\;', 'rm via find -exec (targets unknown)'],  // EVERY -exec (fourth review)
-    ['find . -exec sudo rm {} \\;', 'rm via find -exec (targets unknown)'],           // through the wrapper walk
+    ['find . -print0 | xargs -0 rm', 'rm via xargs (targets unknown)' + SAFE_DELETE],  // `-0` is xargs's option, not the command
+    ['xargs -I {} rm {} < list', 'rm via xargs (targets unknown)' + SAFE_DELETE],
+    ['find . | xargs -n 1 rm', 'rm via xargs (targets unknown)' + SAFE_DELETE],  // a SEPARATE option value (third review)
+    ['find . | xargs -P 4 rm', 'rm via xargs (targets unknown)' + SAFE_DELETE],
+    ['find . -exec rm {} \\;', 'rm via find -exec (targets unknown)' + SAFE_DELETE],
+    ['find . -exec ls {} \\; -exec rm {} \\;', 'rm via find -exec (targets unknown)' + SAFE_DELETE],  // EVERY -exec (fourth review)
+    ['find . -exec sudo rm {} \\;', 'rm via find -exec (targets unknown)' + SAFE_DELETE],           // through the wrapper walk
     ['find . -name \'*.log\' -delete', 'find -delete'],
     ['echo "->"| tee notes.md', 'tee notes.md'],               // a quoted `>` must not glue the pipe
     ['git -c a=b commit -m x', 'git commit'],                   // `-c k=v` takes a value
@@ -246,10 +253,11 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['cmd | tee out.txt', 'tee out.txt'],
     ['cp a src/b', 'cp src/b'],
     ['mv a b', 'mv b'],
-    ['rm -rf src/x', 'rm src/x'],
-    ['rm /proj/.git/index.lock', 'rm /proj/.git/index.lock'],
+    ['rm -rf src/x', 'rm src/x' + SAFE_DELETE],
+    ['rm /proj/.git/index.lock', 'rm /proj/.git/index.lock' + SAFE_DELETE],
     ['touch new.ts', 'touch new.ts'],
-    ['find . | xargs rm', 'rm via xargs (targets unknown)'],
+    ['find . | xargs rm', 'rm via xargs (targets unknown)' + SAFE_DELETE],
+    ['find . | xargs rmdir', 'rmdir via xargs (targets unknown)' + SAFE_DELETE],
     ['pnpm add x', 'pnpm add'],
     ['pnpm install foo', 'pnpm install <pkg>'],
     ['uv add y', 'uv add'],
@@ -550,7 +558,7 @@ suite('review-gate triggers: write-shaped commands', () => {
     for (const sub of GIT_WRITE_SUBCOMMANDS) assert.strictEqual(commandWriteReason(`git ${sub} x`, CWD), `git ${sub}`)
     for (const verb of GH_MUTATING_VERBS) assert.strictEqual(commandWriteReason(`gh pr ${verb} 1`, CWD), `gh pr ${verb}`)
     for (const verb of PKG_WRITE_VERBS) assert.strictEqual(commandWriteReason(`npm ${verb} x`, CWD), `npm ${verb}`)
-    for (const c of ALL_ARGS_ARE_TARGETS) assert.strictEqual(commandWriteReason(`${c} /tmp/a src/b`, CWD), `${c} src/b`)
+    for (const c of ALL_ARGS_ARE_TARGETS) assert.strictEqual(commandWriteReason(`${c} /tmp/a src/b`, CWD), `${c} src/b` + (c === 'rm' || c === 'unlink' ? SAFE_DELETE : ''))
     for (const c of LAST_ARG_IS_TARGET) assert.strictEqual(commandWriteReason(`${c} src/a /tmp/b`, CWD), null, `${c}: last arg ephemeral`)
     for (const c of LAST_ARG_IS_TARGET) assert.strictEqual(commandWriteReason(`${c} /tmp/a src/b`, CWD), `${c} src/b`)
   })

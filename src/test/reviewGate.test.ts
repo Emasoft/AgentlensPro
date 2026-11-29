@@ -271,7 +271,7 @@ suite('reviewGate — worker writes reach the main gate', () => {
     assert.deepStrictEqual(role('cp x reports/$(printf ..)'), ['cp reports/$'])
     assert.deepStrictEqual(role('mv x docs_dev/$(printf ..)'), ['mv docs_dev/$'])
     assert.deepStrictEqual(role('echo x > docs_dev/$(printf ..)-x'), ['redirect into docs_dev/$'], '`..` with a word tail')
-    assert.deepStrictEqual(role('rm -rf reports/$(printf ..)'), ['rm reports/$'], 'pinned: harmless today, `rm` refuses a trailing `..`')
+    assert.deepStrictEqual(role('rm -rf reports/$(printf ..)'), ['rm reports/$ (use the janitor safe-delete: recoverable)'], 'pinned: harmless today, `rm` refuses a trailing `..`')
     assert.deepStrictEqual(role('cp x reports/$(date +%s)'), [], 'control: a stamp still passes')
   })
 
@@ -298,7 +298,7 @@ suite('reviewGate — worker writes reach the main gate', () => {
     assert.deepStrictEqual(role('TMPDIR=src; D=$(mktemp -d); cat > "$D/min.ts"'), ['redirect into $D/min.ts'], 'TMPDIR moves it')
     assert.deepStrictEqual(role('D=$(mktemp -d); for D in src; do echo x > $D/a.ts; done'), ['redirect into $D/a.ts'], 'a loop rebinds D')
     assert.deepStrictEqual(role('echo x > "$D/a.ts"; D=$(mktemp -d)'), ['redirect into $D/a.ts'], 'used before it is assigned')
-    assert.deepStrictEqual(role('D=$(mktemp -d); rm -rf "$D"/*'), ['rm $D/*'], 'a glob: a failed mktemp would make it /*')
+    assert.deepStrictEqual(role('D=$(mktemp -d); rm -rf "$D"/*'), ['rm $D/* (use the janitor safe-delete: recoverable)'], 'a glob: a failed mktemp would make it /*')
   })
 
   test('the same mktemp write from a worker with NO declared role still demands review', () => {
