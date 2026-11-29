@@ -1,30 +1,48 @@
 # agentlenspro-review-mod
 
 A Claude Code mod that makes the adversarial review part of the harness cycle. The model is never asked to
-spawn a reviewer: the mod runs the review itself at the end of every turn that changed something, and
-blocks the stop when the review finds blockers.
+spawn a reviewer: the mod runs the measurement and then the review itself at the end of every turn that did work,
+made a decision or a proposal, states a decision in its reply or names in it a design_dev draft it wrote, and
+blocks the stop when the review finds blockers. A turn is reviewed at its own stop, on the warm prompt cache, or
+marked NOT REVIEWED: since 0.8.0 nothing is deferred to a later stop (TRDD-IB3SE3R5).
 
 ## What it does
 
 At every main-thread **Stop**:
 
 1. Asks the shared scanner what the turn did:
-   `agentlenspro review-gate --json-verdict --transcript <t> --cwd <c>`. It reads the verdict's `work`
-   and `proposal` fields, which are reported whatever review credits the turn carries, so a fork the model
-   spawned on its own cannot skip the harness review.
-2. If the turn has a **proposal** (a line starting `PROPOSAL FOR ACTION - PLEASE REVIEW`), runs the
-   **MEASUREMENT**: a `$.model.fork` lists the proposal's load-bearing assumptions, each with one read-only
-   command; the mod runs those commands itself with `$.process.run` (argument list, no shell, a read-only
-   program allowlist with write flags refused); a second fork turns the observed output into
-   confirmed / refuted / unmeasurable verdicts.
-3. If the turn has **work** or a proposal, runs the **REVIEW**: a `$.model.fork` over the whole
-   conversation (served from the prompt cache), plus the turn's final message, the measure report and the
-   `git diff HEAD` the mod reads (so a worker's writes are reviewed too).
+   `agentlenspro review-gate --json-verdict --transcript <t> --cwd <c>`. It reads the verdict fields `work`
+   and `proposal`, which are reported whatever review credits the turn carries, so a fork the model
+   spawned on its own cannot skip the harness review; since 0.8.0 also `decision` and `actions` when the
+   installed agentlenspro reports them (an older one is read as no decision and no actions, never refused).
+2. If the turn will be reviewed (step 3), first runs the **MEASUREMENT** (since 0.8.0 on every reviewed main turn,
+   TRDD-IB3SE3R5 item M; up to 0.7.15 only on a new proposal): a `$.model.fork` lists the load-bearing assumptions of
+   a **new proposal** (a line starting `PROPOSAL FOR ACTION - PLEASE REVIEW`), or, with no new proposal, the
+   load-bearing claims of the final reply and of the actions the turn took, each with one read-only command; the mod
+   runs those commands itself with `$.process.run` (argument list, no shell, a read-only program allowlist with write
+   flags refused); a second fork turns the observed output into confirmed / refuted / unmeasurable verdicts. When
+   the reply makes no checkable claim and the turn took no checkable action, the plan is empty and the measurement
+   writes no row: the review runs alone. A proposal the turn was already told to carry out is not measured as a
+   proposal again. A janitor turn is neither measured nor reviewed.
+3. If the turn did **work**, made a **decision** or a **proposal**, its final reply states a decision in words
+   (a phrase such as `from now on` or a Plan/Decision heading, outside code, quotes and quoted user text), or its
+   final reply names, by path or file name, a `design_dev/` draft the turn wrote (an unmarked "here are two button
+   styles, pick one" reply is a choice for the user; item D, outside fenced blocks, quoted lines and quoted user
+   text, inline code counted), runs the **REVIEW**: a `$.model.fork` over the whole conversation (served from the
+   prompt cache), plus the final message of the turn, the measure report, the `git diff HEAD` the mod reads (so a
+   worker writes are reviewed too) and, for a proposal turn or a turn that names its drafts, the `design_dev/`
+   drafts (gitignored, so git does not show them as a rule; a draft git already shows is named, not repeated). An
+   answer-only turn is neither reviewed nor measured (0.8.0; up to 0.7.15 every turn with a reply was reviewed),
+   nor is a turn whose every consequential action repeats a memgrep write that a PASSed review already covered. A
+   review fork that fails is retried once on the same stop when the hook budget leaves room (a fork already retries
+   an API error once itself).
 4. **VERDICT: BLOCK** → the stop is blocked with the report; the model must address each finding in the same
-   turn. **VERDICT: PASS** → the stop goes through, and the report is injected into the model's context with
-   the next prompt (typed, sent by a mod, or a hand-back; janitor prompts included), raw and once, with a head
-   asking the model to apply each finding or say why it rejects it. Since 0.7.14 every prompt carries the mod's
-   context, appended after any other mod's: that report or a deferral line when one is waiting, otherwise the one line
+   turn. There is no round cap: every stop with new output is reviewed again. **VERDICT: PASS** of a new
+   proposal → the stop is blocked once with the report and the order to carry the proposal out, at once, on the
+   warm cache. **VERDICT: PASS** otherwise → the stop goes through, and the report is injected into the model
+   context with the next prompt (typed, sent by a mod, or a hand-back; janitor prompts included), raw and once,
+   with a head asking the model to apply each finding or say why it rejects it. Since 0.7.14 every prompt carries
+   the mod context, appended after any other mod context: that report when one is waiting, otherwise the one line
    `[agentlenspro-review-mod] active`.
 5. The user sees every report too (PASS and BLOCK), plus the token usage and cost of the review calls and any
    review failure. The **usage table is shown to the user only** and never reaches the model. The report is plain
@@ -57,8 +75,11 @@ row says what the review did, with the verdict before the cost:
   the review ran to its end and found no blocker.
 - `review-mod: review of the interrupted turn finished: BLOCK (the agent gets the findings with the next prompt) · cost … · …`:
   the review ran to its end and found blockers.
-- `review-mod: REVIEW DEFERRED, the review of the interrupted turn did not finish (reason in the row above) · cost … · usage box after the next completed reply`:
-  the review made model calls and produced no report; the work is reviewed at the next stop.
+- `review-mod: NOT REVIEWED, the review of the interrupted turn did not finish (reason in the row above) · cost … · usage box after the next completed reply`:
+  the review made model calls and produced no report. Since 0.8.0 that turn is NOT REVIEWED and stays so: the row above
+  says why, the model gets a final note with its next prompt (no review will follow, do not wait, do not fork), and no
+  later stop reviews it (up to 0.7.15 it was deferred as a debt). A review that cannot start (no transcript path, a
+  failed scan) gives the same row and note without the usage row.
 
 The report and its usage box are held in session state (`$.state`, key `heldInterrupted`) and shown, oldest first,
 each under the heading `interrupted turn HH:MM`, ahead of the next main-thread Stop's own display (janitor turns
@@ -110,15 +131,55 @@ review cannot start another; guards (a), (b) and (c) each alone keep a main revi
 and (d) alone bounds it to 2 reviews.
 ## Limits
 
-- At most 2 blocking review rounds per turn; changes made after the second round are deferred (as a debt,
-  below) to the next stop, never dropped.
-- A review that cannot run (scanner failure, unreadable transcript, fork failure, an exception) BLOCKS the
-  stop and is retried at the next stop, up to the round cap. Past the cap nothing is dropped: the unreviewed
-  work is kept as a debt and the NEXT stop must review it (even if that turn changed nothing), logged as
-  `REVIEW DEFERRED`. The same holds for an interrupted turn whose review could not run. Since 0.7.13 the model is
-  told too, in one line at its next prompt, with the reason. A deferred proposal is not measured later: when the
-  deferred turn had a proposal, or the mod could not tell, that line asks for the proposal again in the next reply,
-  where the stop measures it.
+- No round cap on a main turn (0.8.0, owner 2026-11-29: "Review again, no cap"): every stop with new output gets its
+  own immediate review, however many rounds. Subagent turns keep their cap of 2 reviews. Rounds that call tools are
+  bounded by nothing: each is a paid review (owner, "Keep no cap").
+- Nothing is deferred (0.8.0, owner 2026-11-29: "no deferred adversarial reviews must be allowed. either is done or not
+  done"): a review deferred to a later stop forks after the next turn changed the context and writes the whole of it
+  into the cache again. A review that cannot run (no transcript path, a failed scan, a failed fork, an exception) is
+  retried once on the same stop when the hook budget leaves room. The hook has 10 s of its own time, which time inside
+  mods API calls does not use (mods reference, Limits), a fork takes no timeout, and no whole-dispatch bound of a mod
+  Stop hook is documented, so the retry runs while `next.budget.remainingMs` is at least 2,000 and the stop is not
+  abandoned. A turn still not reviewed is blocked ONCE with the no-harness-review text: it starts with
+  `[agentlenspro-review-mod] The review could not run (` and says `has NO harness review`, the two keys the
+  agentlenspro reader looks for (TRDD-BFF6P9Z3). An agentlenspro with that veto then runs its review gate for the turn,
+  which may ask for one review fork, the one the text allows. The later failed stops of that turn go through (at most
+  2 such blocks before `turn.complete`, a bound that does not rest on the prompt id). The self-review request of
+  0.7.14 is gone, and so are the debt, the deferral line and the deferral count in `$.store`.
+- The continuation limit (0.8.0): Claude Code ends a run of stop-hook continuations at 8 in a row (every stop hook
+  counts; a tool call resets the count). After 6 main stops in a row with no main-loop tool call between them, the mod
+  hands nothing back. The review still runs; a BLOCK is shown to the user and delivered with the next prompt under
+  `this revision was BLOCKED and the turn was ended by the continuation limit`, the PASS of a proposal waits for the
+  next prompt under `review done (PASS); continuation limit reached; resume to carry out the proposal`, and a review
+  that failed gets no block at all, not even the no-harness-review one (the one case where a turn keeps no review
+  and no fork; the user sees it and the model is told). This is the one place a session may sit idle. A main-loop
+  tool call is read from the `turn.step` responses that ask for a tool; server tools (the advisor) are not counted.
+- The PASS of a new proposal is handed back at once with the order to carry it out (0.8.0, owner "Continue at once"),
+  once per proposal: per turn (the prompt id, reset at `turn.complete`), and a hash of the proposal text in the final
+  message tells two proposals of one turn apart. At the stop after the implementation the proposal is still in the
+  transcript, so the scan reports it; that stop is not continued again, and it is measured for its claims and actions,
+  not as a proposal again.
+- What a turn must hold to be reviewed (0.8.0): work, a decision or a proposal from the scanner, a named draft (below),
+  or a decision phrase in the prose of the final reply. The phrase list is `from now on`, `instead of`, `new procedure`,
+  `I decided`, `I will change`, `change of plan`, and Plan or Decision headings; fenced code, inline code, lines
+  starting with `>` and lines quoting the prompt of the turn (a double-quoted span of 8 or more characters) are not
+  read. The list is
+  switched off with `DECISION_PHRASE_CHECK` in `hooks/register.js`, and is exported as `decisionPhrase` for measuring
+  it on a sample. A turn whose every consequential action repeats a memgrep write that a PASSed review covered, with
+  no proposal and no phrase, is not reviewed either; every other action is never a repeat (file edits, free-text
+  tools, outward, destructive and design-folder actions, git add and git commit). The cache of reviewed actions lives
+  in the module (a reload empties it) and `/clear`, `/resume` and `/branch` empty it. An agentlenspro that reports no
+  `actions` never lets a turn be skipped as repeated.
+- Drafts under `design_dev/` (0.8.0, card commits a4b21ff8 and 04f15615): a write there (class `draft` in the
+  verdict) is no reason to review by itself. A turn whose final reply names, by path or file name, a draft it wrote is
+  reviewed and measured (item D: an unmarked "here are two button styles, pick one" reply asks the user to choose);
+  fenced blocks, lines starting with `>` and lines quoting the prompt are not read, inline code is. Such a turn, and a
+  turn with a proposal or a decision phrase that wrote or names `design_dev/` files, gets a "Draft artifacts" section
+  in its review prompt, because `design_dev/` is gitignored and the git context does not show it as a rule: the text
+  of each svg, css, html, md or json file (cut at 4,000 characters) and only the path, size and type of any other file
+  (an image included). A draft whose content git already shows (its text as a new file, or its own section of the
+  diff) is named, not repeated. Only regular files inside the working directory are read (their real path under the
+  real path of the cwd), at most 20 per review.
 - The held report and usage box of an interrupted turn are shown only by a later main-thread Stop of the same
   conversation. `/clear`, `/resume` and `/branch` drop them: by the mods documentation the engine resets the session
   state there (the copy for the model, `pendingReview`, goes with the same reset), and the mod empties the value
@@ -135,8 +196,14 @@ and (d) alone bounds it to 2 reviews.
   `cd` and no cut of its output (issue #33). The mod names no tool. A subagent review sees only the bounded copy of the
   agent's messages (its brief up to 16,000 characters, head and tail), not its CLAUDE.md, so there the rules bind only as
   far as those messages show them.
-- Cost: one fork per changing turn, three for a proposal, each re-reading the whole conversation from the
-  prompt cache (at a 400k context, about 40k input-equivalent tokens per fork) plus its answer.
+- Cost: two forks per reviewed main turn and stop since 0.8.0, the measure plan and the review (item M: up to 0.7.15
+  the measurement ran only on a new proposal), and three when the plan lists checks, whose observed output a third
+  fork judges; the read-only commands of a measurement run locally and cost no tokens. There is no round cap since
+  0.8.0: each BLOCK round adds its measure and review forks again, a failed review that is retried adds one review
+  fork (the measurement is not run again), and the PASS of a proposal adds
+  one model turn, its continuation. Each fork re-reads the whole conversation from the prompt cache (at a 400k
+  context, about 40k input-equivalent tokens per fork) plus its answer, so the measurement on every reviewed turn
+  roughly doubles the fork cost of a turn that is not a proposal. Answer-only and janitor turns cost nothing.
 - Subagent cost: one uncached `claude-sonnet-5-5` completion per reviewed subagent turn (three with a proposal),
   each about the agent's messages (up to ~120,000 characters, a tool result up to 8,000 of them: its head and its last
   quarter, issue #32) plus the git context (up to 40,000 characters) plus
@@ -149,12 +216,16 @@ and (d) alone bounds it to 2 reviews.
 ## Requirements
 
 - The `agentlenspro` CLI on PATH, with `work` and `proposal` in `review-gate --json-verdict`
-  (AgentlensPro TRDD-KZCSO0R2). An older CLI is refused on the status line rather than reviewing less.
+  (AgentlensPro TRDD-KZCSO0R2). An older CLI is refused on the status line rather than reviewing less. The fields
+  `decision` and `actions` (TRDD-IB3SE3R5) are read when present; without them a decision-only turn is not reviewed
+  and no turn is skipped as repeated.
 - `python3` on PATH for the Stop command hook `hooks/show.py` (standard library only).
 - The settings hooks `agentlenspro review-gate` (Stop, SubagentStop) and `agentlenspro review-supervisor` (UserPromptSubmit,
   Stop) stay registered. An agentlenspro with the matching reader (TRDD-RGF48XSW) stands them down for a turn whose main
   transcript shows the prompt context of this mod after the prompt of the turn, and runs them otherwise. A turn this mod
-  leaves unreviewed while they stand down is reviewed by neither (see the known hole under 0.7.14). With an older
+  leaves unreviewed while they stand down is reviewed by neither, except a turn it blocked with the no-harness-review text:
+  an agentlenspro with the veto (TRDD-BFF6P9Z3, commit 8625a039) runs its gate for that turn. The one turn left with
+  neither is a failed review at the continuation limit (see Limits). With an older
   agentlenspro, remove them by hand: they ask the model to spawn review forks, which this mod replaces.
 
 ## Install
@@ -163,6 +234,61 @@ The mod is to ship inside the agentlenspro npm package and load through `CLAUDE_
 setup is to write.
 
 ## Changes
+
+### 0.8.0
+
+TRDD-IB3SE3R5. Owner rulings of 2026-11-29: a review "either is done or not done", never deferred; "Review again, no cap";
+"Continue at once"; and only a significant turn is reviewed ("if the turn only contains answers to user questions, and
+not actual decisions or proposals or changes to the codebase, it should not trigger the review").
+
+- **No review is deferred any more.** A turn is reviewed at its own stop, on the warm cache, or marked NOT REVIEWED.
+  `defer`, `deferFromTimer`, `deferredLine`, the debt fields of the stored record (`pendingReview`), the in-memory debt,
+  the deferral line of `prompt.submit` and the deferral count in `$.store` are gone. Traced case: a session sat idle
+  after `REVIEW DEFERRED to the next stop (not dropped)` until the user typed again, hours later.
+- **No round cap on a main turn.** Every stop with new output is reviewed again; subagent turns keep 2 rounds
+  (`SUBAGENT_MAX_ROUNDS`). The BLOCK re-check of an interrupted turn has no cap either.
+- **A failed review is retried once on the same stop** when the hook budget leaves room (`RETRY_MIN_MS`, read from
+  `next.budget`; an API error, which the fork retries itself, gets no third call). A turn still not reviewed is blocked
+  once with the no-harness-review text, which keeps the two veto keys of the agentlenspro reader, so an agentlenspro
+  with the veto runs its gate for the turn and may ask for one review fork. The self-review request of 0.7.14 is gone.
+  `selfReviewBlock` keeps its name and its two placeholders, which `src/test/reviewModLive.test.ts` reads; the second
+  one now says what happened to the retry. An interrupted turn whose review cannot run or finish is NOT REVIEWED, shown
+  in one row and told to the model as final.
+- **The PASS of a new proposal is handed back at once** with "carry it out now, applying the findings", once per
+  proposal (per turn, plus a hash of the proposal text), so the session no longer waits for the next prompt. The stop
+  after the implementation is not continued again, and it is measured for its claims and actions, not as a proposal.
+- **The continuation limit**: after 6 main stops in a row with no tool call, nothing is handed back; the report waits
+  for the next prompt with a line that says why, and the user sees it.
+- **Only significant turns are reviewed**: work, a decision (new verdict field `decision`), a proposal, a named
+  `design_dev/` draft (below), or a decision phrase in the prose of the final reply (switch `DECISION_PHRASE_CHECK`,
+  exported matcher `decisionPhrase`). An answer-only turn is no longer reviewed or measured. A turn that only repeats
+  memgrep writes a PASSed review covered (new verdict field `actions`) is not reviewed either; every other action is
+  never a repeat. Janitor turns stay excluded from both review and measurement (owner, 2026-11-29: "no true new
+  decision is made by the janitor, ever, by design").
+- **The measurement runs before every main review** (item M, owner answer "Every reviewed turn"; up to 0.7.15 only on
+  a new proposal). With no new proposal it checks the load-bearing claims of the final reply and the actions of the
+  turn; when there is nothing checkable the plan is empty and no MEASURE row is written, so the review runs alone. The
+  interrupted-turn review is measured the same way. A measure call that throws (a fork another mod refuses) becomes one
+  `MEASURE did not run: <reason>` row and the review still runs. A subagent review still measures only a proposal. Cost: one more
+  fork per reviewed turn (two when the plan lists checks).
+- **Drafts under `design_dev/` reach the reviewer** of a proposal that wrote or names them (a "Draft artifacts"
+  section with their text, or only the path, size and type of a binary such as an image): `design_dev/` is
+  gitignored, so the git context does not show them as a rule; a draft git already shows is named, not repeated.
+  A turn whose final reply names a draft it wrote (by path or file name; fenced blocks, quoted lines and quoted user
+  text excluded, inline code counted) is reviewed and measured, with that section (item D): an unmarked "here are two
+  button styles, pick one" reply asks the user to choose.
+- New tests: `tests/proposal-continuation.test.ts`, `tests/continuation-limit.test.ts`, `tests/significance.test.ts`,
+  `tests/phrase.test.ts`; `tests/deferred-review.test.ts` and `tests/fail-closed.test.ts` rewritten (95 tests in 12
+  files, run with `claude plugin test`).
+- Run live on Claude Code 2.1.332 (card item 7, tmux sessions with the transcripts kept, 2026-11-29): the PASS of a
+  proposal was handed back once, and the stop after the implementation was measured for its claims and reviewed; with
+  every fork refused, the turn got one no-harness-review block, the next stop went through, and the gate of agentlenspro
+  2.35.0 then asked for one review fork (the veto); and Claude Code ran the Stop hook 9 times on a hook that always
+  blocks, overriding the 9th block (8 continuations; `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` raises the cap), so the hook does
+  run on the overridden stop and its block is lost; the mod holds back from the 7th stop. A fork asked to call Bash
+  and Write got "A model fork cannot use tools" for both and left no entry in the session transcript. The phrase list
+  is not yet measured on a sample (card item R4) and may be switched off before release; one live false positive:
+  "instead of" in a reply that only explained a tool choice.
 
 ### 0.7.15
 

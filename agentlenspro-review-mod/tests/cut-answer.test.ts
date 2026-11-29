@@ -50,11 +50,11 @@ test('control: an interrupted-turn fallback answer below the cap carries no cut 
   expect(context[0]).not.toContain('review answer cut at the output limit')
 })
 
-test('a cut fallback answer with no verdict line is deferred with the cut in its reason', async ($, on) => {
+test('a cut fallback answer with no verdict line is NOT REVIEWED with the cut in its reason', async ($, on) => {
   const seen = rig(on, null)
   seen.completeAnswer = { text: '1. [BLOCKER] a finding the answer was cut inside', outputTokens: CAP }
   await interruptAndReview($, seen)
-  expect(seen.rows).toContain(`REVIEW DEFERRED to the next stop (not dropped): interrupted turn: the review answer has no VERDICT line (the answer was cut at the output limit of ${CAP} tokens)`)
+  expect(seen.rows).toContain(`NOT REVIEWED by the harness: interrupted turn: the review answer has no VERDICT line (the answer was cut at the output limit of ${CAP} tokens); no review of it will follow`)
 })
 
 test('a subagent review answer that reached the cap holds the agent and reaches the parent and the user with the cut line first', async ($, on) => {
