@@ -4,7 +4,7 @@ title: Review mod never defers a review - a turn is reviewed at its own stop or 
 column: backburner
 status: tasked
 created: 2026-11-29T21:07:17+0100
-updated: 2026-11-29T22:05:22+0100
+updated: 2026-11-29T22:08:09+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -41,6 +41,7 @@ Traced case (llm-externalizer session 2193d068, times UTC): turn ended 15:18:12 
 2026-11-29, USER (verbatim): "also any writing operation involving the content of the design folder is likely a new decision, so it should always trigger a fork. even if it is just an operation to archive some completed TRDD or formalize some requirements draft into PRRDs, they are still messing with the future plans, so they must always be evaluated by the adversarial agent in case they were wrong moves."
 2026-11-29, USER (verbatim): "there is also the local scope design folder (the one inside the local .claude folder) that should trigger the fork in case of any writing operation. Instead the design_dev, sometimes present for intermediate artifacts or incomplete parts (usually holding things that are going to be processed or merged into design files to be at the end saved in the design folder, or discarded, like mockup pictures or temporary variations of svg or css/html prototypes to be picked or discarded later, or simply still under development and not ready for the design folder) can be ignored and not triggering a fork in case of writing operations during the turn, unless the elements of a proposals written in the same turn are from there, so they became part of a proposal still to be refined and that needs the scrutiny of the fork agent adversarial review. A proposed new style for a button is not final so its not ready for the design folder, but it belongs to the design_dev folder, and since it is still presented as a sample artifact for a proposal, it should be reviewed by the fork agent. This is very common for example during the development of the ui of a mobile app ui or of a website page style."
 2026-11-29, USER (verbatim): "to sum it up: any write operation in the design folder (either local, project or user scoped) must trrigger a fork agent review, while only SOME writing operations in the design_dev folder must trigger a fork agent review. (note that i said this about the adversarial reviews, but the same identical rules applies to the meadurements reports, since they always accompany and precede the adversarial reviews, of course)." Then (AskUserQuestion, verbatim choices): measurement = 'Every reviewed turn (Recommended)' - the measurement runs on every turn that gets a review, just before it (supersedes the 2026-11-14 proposals-only rule); janitor = 'No, keep them excluded' - janitor-opened turns are never reviewed or measured, even when they write to a design folder.
+2026-11-29, USER (verbatim): "the janitor will never take decisions. the writing operations of the janitor will only be maintainance chores and formatting fixes, security or secrets redaction or quarantining, or at best updating dependencies or adding standard configuration entries in config files or applying predefined rulesets. no true new decision is made by the janitor, ever, by design." (This is the reason janitor-opened turns stay excluded from review and measurement.)
 
 ## Implementation spec
 
