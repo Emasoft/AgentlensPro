@@ -282,7 +282,9 @@ export function parseStatuslineArgs(argv: string[]): { inner: string | null; sub
  *  this file deliberately has none — a hand-rolled one would drift from the shell's own rules and
  *  silently mangle a user's status line. Anything not provably plain goes to the shell, as before. */
 export function innerNeedsShell(inner: string): boolean {
-  return inner.trim() === '' || /[|&;<>()$`\\"'*?[\]{}~#=\n\r]/.test(inner)
+  // A word-start `~/` is plain: runInner expands it exactly as the shell does (HOME + the rest), and the command the
+  // issue measured, `python3 ~/.claude/statusline.py`, would otherwise always pay for the shell (gh#26).
+  return inner.trim() === '' || /[|&;<>()$`\\"'*?[\]{}~#=\n\r]/.test(inner.replace(/(^|\s)~\//g, '$1/'))
 }
 
 /** Signals on which an in-flight inner command is reaped with us, and their numbers for the
@@ -305,7 +307,8 @@ const REAPED_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGHUP', 'SIGINT'
  *  descendants cannot outlive us. The handlers are removed when the child ends. */
 function runInner(inner: string, payload: Buffer): Promise<number> {
   return new Promise((resolve) => {
-    const words = innerNeedsShell(inner) ? null : inner.trim().split(/\s+/)
+    // `~/x` becomes HOME + `/x`, the shell's own expansion of an unquoted word-start `~/` (see innerNeedsShell).
+    const words = innerNeedsShell(inner) ? null : inner.trim().split(/\s+/).map((w) => (w.startsWith('~/') ? os.homedir() + w.slice(1) : w))
     const launch = (argv: string[] | null): void => {
       let child: ChildProcess
       try {

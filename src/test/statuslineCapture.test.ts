@@ -421,12 +421,12 @@ suite('statusline capture — inner command spawn and cancel reap (gh#26)', () =
   const env = { ...process.env, AGENTLENS_UI_URL: 'http://127.0.0.1:1', AGENTLENS_STATUSLINE_TIMEOUT_MS: '150' }
 
   test('innerNeedsShell: plain words spawn directly, any shell syntax keeps the shell', () => {
-    for (const plain of ['/bin/echo hi', 'node  script.js  --flag value', '/usr/bin/true']) {
+    for (const plain of ['/bin/echo hi', 'node  script.js  --flag value', '/usr/bin/true', 'python3 ~/.claude/statusline.py']) {
       assert.strictEqual(innerNeedsShell(plain), false, plain)
     }
     // One probe per character of the documented set, plus a leading env assignment and empty input.
     for (const syn of ['a | b', 'a & b', 'a ; b', 'a < f', 'a > f', '(a)', 'echo $HOME', 'echo `x`', 'a\\ b',
-      'echo "a b"', "echo 'a b'", 'ls *.js', 'ls ?', 'ls [a]', 'echo {a,b}', 'ls ~', 'a # c', 'FOO=1 a', 'a --x=y',
+      'echo "a b"', "echo 'a b'", 'ls *.js', 'ls ?', 'ls [a]', 'echo {a,b}', 'ls ~', 'cat a~/b', 'ls ~user/x', 'a # c', 'FOO=1 a', 'a --x=y',
       'a\nb', '', '   ']) {
       assert.strictEqual(innerNeedsShell(syn), true, JSON.stringify(syn))
     }
@@ -441,6 +441,15 @@ suite('statusline capture — inner command spawn and cancel reap (gh#26)', () =
     })
     assert.strictEqual(r.stdout, 'hi\n')
     assert.strictEqual(r.status, 0)
+  })
+
+  test('a word-start ~/ is expanded to HOME without a shell, as the shell would expand it', function () {
+    if (!available) return this.skip()
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'al-sl-home-'))
+    const r = spawnSync(process.execPath, [cliJs, 'statusline', '--inner', '/bin/echo ~/x'], {
+      input: JSON.stringify(SAMPLE), encoding: 'utf-8', env: { ...env, HOME: home, SHELL: '/nonexistent/sh' },
+    })
+    assert.strictEqual(r.stdout, `${home}/x\n`)
   })
 
   test('a command with a pipe still runs through the shell', function () {
