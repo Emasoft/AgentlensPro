@@ -44,7 +44,7 @@ suite('TRDD-IB3SE3R5 B1/B2: classification of the chore, check, read-only and bu
     ['tldr structure src/a.ts', null, null], ['tldr body src/a.ts --from 1 --to 5 -f text', null, null],
     ['tldr search --regex x src --lang typescript -k 100', null, null], ['tldr references foo src', null, null],
     ['jgrep "does x" /proj/src', null, null],
-    ['node /home/u/.claude/skills/quicksilver/scripts/qs.mjs filter "q" /proj/src', null, null],
+    ['node /Users/name/.claude/skills/quicksilver/scripts/qs.mjs filter "q" /proj/src', null, null],
     ['node ~/.claude/skills/quicksilver/scripts/qs.mjs find "x" f.ts --top 5', null, null],
     ['memgrep recall "x" dir', null, null], ['memgrep find x dir', null, null], ['memgrep overview dir', null, null],
     ['memgrep validate p.md', null, null],
@@ -117,7 +117,7 @@ suite('TRDD-IB3SE3R5 B1/B2: classification of the chore, check, read-only and bu
     assert.strictEqual(commandWriteReason('python ~/.claude/plugins/cache/x/scripts/publish.py', CWD), 'plugin script publish.py (publish)')
     assert.strictEqual(commandWriteReason('uv run ~/.claude/plugins/cache/x/scripts/release.py --push', CWD), 'plugin script release.py (publish)')
     assert.strictEqual(commandWriteReason('uv run ~/.claude/plugins/cache/x/scripts/release.py publish', CWD), 'plugin script release.py (publish)')
-    assert.strictEqual(commandWriteReason('bash /home/u/.claude/plugins/data/x/publish.sh', CWD), 'plugin script publish.sh (publish)')
+    assert.strictEqual(commandWriteReason('bash /Users/name/.claude/plugins/data/x/publish.sh', CWD), 'plugin script publish.sh (publish)')
     assert.strictEqual(commandWriteReason('uv run ~/.claude/plugins/cache/x/scripts/arm_prepare.py --publish', CWD), 'plugin script arm_prepare.py (publish)')
     assert.strictEqual(commandWriteReason('uv run ~/.claude/plugins/cache/x/scripts/other.py --branch pushed', CWD), null) // `pushed` is not the word push
     assert.strictEqual(commandWriteReason('uv run ./scripts/publish.py', CWD), null) // outside a plugin folder: classified as before

@@ -5,7 +5,7 @@ import { scanTranscriptLines, decideGate } from '../cli/reviewGate'
 // TRDD-IB3SE3R5 (design-folder rule, owner 2026-11-29): a write into a design/ tree is work, class 'design', and never a chore.
 // The three trees: PROJECT design/, LOCAL .claude/local/design/, the janitor's USER design/. Paths use /proj (no real username).
 const CWD = '/proj'
-const JANITOR_DESIGN = '/home/u/.claude/plugins/data/ai-maestro-janitor-ai-maestro-plugins/design/tasks/TRDD-x.md'
+const JANITOR_DESIGN = '/Users/name/.claude/plugins/data/ai-maestro-janitor-ai-maestro-plugins/design/tasks/TRDD-x.md'
 
 suite('TRDD-IB3SE3R5 draft class: writes under a design_dev/ folder are never work', () => {
   const turnOf = (...blocks: unknown[]): string[] => [
