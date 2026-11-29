@@ -47,7 +47,10 @@ suite('TRDD-IB3SE3R5 B1/B2: classification of the chore, check, read-only and bu
     ['node /home/u/.claude/skills/quicksilver/scripts/qs.mjs filter "q" /proj/src', null, null],
     ['node ~/.claude/skills/quicksilver/scripts/qs.mjs find "x" f.ts --top 5', null, null],
     ['memgrep recall "x" dir', null, null], ['memgrep find x dir', null, null], ['memgrep overview dir', null, null],
-    ['memgrep validate p.md', null, null], ['memgrep lint dir', null, null],
+    ['memgrep validate p.md', null, null],
+    ['memgrep lint dir', null, null],                                              // lint autofixes pages by default, but the owner ruled it a CHORE in every form (formatting fixes)
+    ['memgrep lint dir --no-fix', null, null], ['memgrep lint dir --diff', null, null], ['memgrep lint --help', null, null], // the pure check forms stay read
+    ['memgrep lint dir --apply-fixes', null, null],
     ['memgrep recall-mem-atom ATOM-1 dir', 'memgrep recall-mem-atom', null],      // a READ alias the old -mem- test armed on
     ['memgrep recall-mem-topic x dir', 'memgrep recall-mem-topic', null],
     ['trddgrep', null, null], ['trddgrep show ABCD1234', null, null], ['trddgrep next', null, null],
@@ -126,7 +129,12 @@ suite('TRDD-IB3SE3R5 B1/B2: classification of the chore, check, read-only and bu
       assert.strictEqual(commandWriteReason('memgrep ' + verb + ' --page p', CWD), 'memgrep ' + verb, verb)
     }
     assert.strictEqual(commandWriteReason('memgrep edit --help', CWD), null)
-    for (const verb of ['recall', 'find', 'overview', 'atom', 'fact', 'links', 'validate', 'lint', 'index', 'reindex']) assert.strictEqual(commandWriteReason('memgrep ' + verb + ' x', CWD), null, verb)
+    for (const verb of ['recall', 'find', 'overview', 'atom', 'fact', 'links', 'validate', 'index', 'reindex']) assert.strictEqual(commandWriteReason('memgrep ' + verb + ' x', CWD), null, verb)
+    // lint is a CHORE in every form (owner correction 2026-11-29: formatting fixes / maintenance chores): never work, class chore; the other write verbs above stay work
+    for (const cmd of ['memgrep lint x', 'memgrep lint x --apply-fixes', 'memgrep lint x --no-fix', 'memgrep lint x --diff', 'memgrep lint x --no-fix --min-severity warn']) {
+      assert.strictEqual(commandWriteReason(cmd, CWD), null, cmd)
+      assert.deepStrictEqual(commandActions(cmd, CWD).map((a) => a.class), ['chore'], cmd)
+    }
   })
 
   test('the chore exemptions are scanner-only: the delegate and review-loop gates still treat a global install and a build as a write', () => {
@@ -146,7 +154,7 @@ suite('TRDD-IB3SE3R5 B1/B2: classification of the chore, check, read-only and bu
 
 suite('TRDD-IB3SE3R5 B3: the decision class (inverted: every tool_use is a decision unless read-only)', () => {
   test('the read-only list is not a decision; Bash and the file editors are left to the work classifier', () => {
-    for (const name of ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'ToolSearch', 'LSP', 'ListAgents', 'CronList', 'Skill', 'Bash', 'Edit', 'Write', 'NotebookEdit']) {
+    for (const name of ['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'ToolSearch', 'LSP', 'ListAgents', 'CronList', 'Skill', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'Bash', 'Edit', 'Write', 'NotebookEdit']) {
       assert.strictEqual(decisionReason({ name, input: {} }), null, name)
     }
     assert.strictEqual(decisionReason({ name: 'Agent', input: { subagent_type: 'Explore' } }), null)
@@ -154,7 +162,7 @@ suite('TRDD-IB3SE3R5 B3: the decision class (inverted: every tool_use is a decis
   })
 
   test('everything else is a decision, including a tool nobody listed', () => {
-    for (const name of ['SendMessage', 'CronCreate', 'CronDelete', 'RemoteTrigger', 'ScheduleWakeup', 'Artifact', 'AskUserQuestion', 'TodoWrite', 'MultiEdit', 'SomeFutureTool']) {
+    for (const name of ['SendMessage', 'CronCreate', 'CronDelete', 'RemoteTrigger', 'ScheduleWakeup', 'Artifact', 'AskUserQuestion', 'ExitPlanMode', 'Monitor', 'MultiEdit', 'SomeFutureTool']) {
       assert.strictEqual(decisionReason({ name, input: {} }), name, name)
     }
     assert.strictEqual(decisionReason({ name: 'Agent', input: { subagent_type: 'general-purpose' } }), 'Agent general-purpose')
@@ -241,6 +249,34 @@ suite('TRDD-IB3SE3R5 C / B4: the review matrix over whole turns (owner examples 
       assert.strictEqual(demand, 'review')
       if (kind === 'work') assert.notStrictEqual(scan.work, null)
       else { assert.strictEqual(scan.work, null); assert.notStrictEqual(scan.decision, null) }
+    })
+  }
+
+  test('TaskCreate / TaskUpdate: status-only is bookkeeping, an owner or assignee is a delegation (decision)', () => {
+    assert.strictEqual(decisionReason({ name: 'TaskUpdate', input: { taskId: '1', status: 'completed' } }), null)
+    assert.strictEqual(decisionReason({ name: 'TaskCreate', input: { subject: 'x' } }), null)
+    assert.strictEqual(decisionReason({ name: 'TaskUpdate', input: { taskId: '1', owner: 'worker-1' } }), 'TaskUpdate owner=worker-1')
+    assert.strictEqual(decisionReason({ name: 'TaskCreate', input: { subject: 'x', assignee: 'worker-2' } }), 'TaskCreate owner=worker-2')
+    assert.strictEqual(decisionReason({ name: 'TaskUpdate', input: { taskId: '1', owner: '  ' } }), null)
+    const done = verdict(turn('go', tool('TaskUpdate', { taskId: '1', status: 'completed' })))
+    assert.strictEqual(done.demand, null)
+    const delegated = verdict(turn('go', tool('TaskUpdate', { taskId: '1', owner: 'worker-1' })))
+    assert.strictEqual(delegated.demand, 'review')
+    assert.deepStrictEqual(delegated.scan.decision?.reasons, ['TaskUpdate owner=worker-1'])
+  })
+
+  for (const name of ['TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList']) {
+    test('NO review: a turn whose only tool is ' + name + ' (session bookkeeping)', () => {
+      const { scan, demand } = verdict(turn('plan it', tool(name, { todos: [] }), text('listed')))
+      assert.strictEqual(scan.decision, null)
+      assert.strictEqual(demand, null)
+    })
+  }
+  for (const name of ['ExitPlanMode', 'Monitor']) {
+    test('REVIEW: ' + name + ' stays a decision', () => {
+      const { scan, demand } = verdict(turn('go', tool(name, {})))
+      assert.deepStrictEqual(scan.decision?.reasons, [name])
+      assert.strictEqual(demand, 'review')
     })
   }
 

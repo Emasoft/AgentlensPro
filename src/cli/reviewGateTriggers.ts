@@ -563,7 +563,8 @@ function segmentWriteReason(base: string, args: string[], via: string | null, cw
     return /^(install|i)$/.test(sub) && flagless.length > 1 ? `${base} install <pkg>` : null
   }
   if (base === 'agentlenspro' && !args.includes('--dry-run') && args.some((a) => a === 'setup' || /^--(un)?install-/.test(a))) return 'agentlenspro config write'
-  // TRDD-IB3SE3R5: every `*-mem-*` verb writes a page EXCEPT the read aliases `recall-mem-topic` / `recall-mem-atom` (`memgrep --help` lists them under READ), which the old `-mem-` test armed on; the pre-rename names (new-page, add-atom, edit, migrate) still write. `lint` also mutates (autofix) but is the mechanical upkeep run after a memory edit, so it is left a chore.
+  // TRDD-IB3SE3R5: every `*-mem-*` verb writes a page EXCEPT the read aliases `recall-mem-topic` / `recall-mem-atom` (`memgrep --help` lists them under READ), which the old `-mem-` test armed on; the pre-rename names (new-page, add-atom, edit, migrate) still write.
+  // `memgrep lint` in EVERY form (even --apply-fixes) is a CHORE, not work (owner, 2026-11-29: 'maintainance chores and formatting fixes'): the memory rules require it after every memory edit and its autofixes are formatting. It falls through to null here and is a chore in commandActions (isChoreSegment). The other memgrep write verbs stay work.
   if (base === 'memgrep' && ((/-mem-/.test(args[0] ?? '') && !/^recall-mem-/.test(args[0])) || MEMGREP_LEGACY_WRITE.has(args[0] ?? ''))) return hasStandaloneHelp(args) ? null : `memgrep ${args[0]}`
   // `find -exec <cmd>` runs <cmd> once per hit and `-delete` unlinks the hits: both are writes
   // the command word `find` hides (review 2026-09-08 — `find . -exec rm {} \;` released).
@@ -1082,7 +1083,8 @@ export function recordWrite(cmd: string, cwd: string): { kind: 'append'; id: str
 // `Skill` is read-only on purpose (B4): it only loads instructions, and whatever the skill then does arrives as its own
 // tool_use blocks, judged one by one; counting the load itself would make every predefined-procedure turn a decision.
 // AskUserQuestion is NOT listed: its answer steers what follows, so it counts as a decision.
-const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'ToolSearch', 'LSP', 'ListAgents', 'CronList', 'Skill'])
+// TodoWrite, TaskCreate, TaskUpdate and TaskList are session bookkeeping (owner follow-up, card deliverable 3): they change no file and decide nothing. ExitPlanMode and Monitor stay decisions.
+const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'ToolSearch', 'LSP', 'ListAgents', 'CronList', 'Skill', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList'])
 const FILE_OR_COMMAND_TOOLS = new Set(['Bash', 'Edit', 'Write', 'NotebookEdit'])
 const READ_ONLY_AGENT_TYPES = new Set(['explore', 'plan'])
 const READ_NAME_TOKENS = new Set(['search', 'get', 'list', 'read', 'find', 'browse'])
@@ -1094,6 +1096,12 @@ const saysReadOnly = (s: string): boolean => { const t = nameTokens(s); return t
 /** Why a tool_use is a DECISION (a short label for the verdict's `decisionReasons`), or null when it is not one. */
 export function decisionReason(b: { name?: unknown; input?: object }): string | null {
   const name = typeof b.name === 'string' ? b.name : ''
+  // TaskCreate / TaskUpdate are bookkeeping UNLESS the call sets an owner or assignee: that hands work to another agent, a delegation, so a decision.
+  if (name === 'TaskCreate' || name === 'TaskUpdate') {
+    const input = (b.input ?? {}) as Record<string, unknown>
+    const who = [input.owner, input.assignee, input.assigned_to].find((v) => typeof v === 'string' && v.trim() !== '')
+    return who === undefined ? null : `${name} owner=${String(who).trim()}`
+  }
   if (name === '' || FILE_OR_COMMAND_TOOLS.has(name) || READ_ONLY_TOOLS.has(name)) return null
   const input = (b.input ?? {}) as Record<string, unknown>
   if (name === 'Agent' || name === 'Task') {
@@ -1197,6 +1205,8 @@ function isChoreSegment(words: string[], base: string, args: string[]): boolean 
   if (words.some((w) => JANITOR_CHORE_SCRIPTS.has(path.basename(w)))) return true
   const verb = firstVerb(args)
   if (base === 'claude') return args[0] === 'plugin' || args[0] === 'plugins'
+  // TRDD-IB3SE3R5: memgrep lint (any form) is a chore; owner 2026-11-29 lists formatting fixes as chores.
+  if (base === 'memgrep') return args[0] === 'lint'
   if (base === 'brew') return /^(install|upgrade|update|reinstall)$/.test(verb)
   if (base === 'pipx') return verb === 'install'
   if (base === 'uv') return verb === 'tool' && args.includes('install')
