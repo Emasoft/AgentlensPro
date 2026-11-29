@@ -323,20 +323,32 @@ export const PKG_WRITE_VERBS = ['add', 'remove', 'uninstall', 'rm', 'un', 'link'
 const GIT_WRITE = new Set(GIT_WRITE_SUBCOMMANDS)
 const GH_MUTATING = new Set(GH_MUTATING_VERBS)
 const PKG_WRITE = new Set(PKG_WRITE_VERBS)
-// gh api classifies on the METHOD, not on the flags: `-X GET` / `--method=GET` is a READ, while
-// `-f`/`-F`/`--field` alone are query params for a default GET (also a read) — gh#23 released a
-// mutating `-X DELETE` when the old regex keyed on the mere presence of `-X` or a field flag.
+// gh api picks its METHOD from the flags when none is given. `gh api --help` (read 2026-11-29):
+// "The default HTTP request method is GET normally and POST if any parameters were added". So an
+// explicit method decides (`-X GET` / `--method=GET` is a read, any other method a write), and with
+// no method a parameter flag (-f, -F, --field, --raw-field, attached or spaced) or a body from
+// --input makes the call a POST, i.e. a write. The rule this replaces classed every call without a
+// method as a read, which let `gh api repos/o/r/issues -f title=x` (an issue create) pass as a read
+// (TRDD-1ZVRZGF1). gh#23 itself had asked for that half ("no method with only -f/-F" as a read),
+// which contradicts the documented gh default. GraphQL is a POST for every query, so for the
+// `graphql` endpoint only a `mutation` in the arguments, or a body the gate cannot read (--input,
+// or a field read from a file with `=@`), counts as a write.
 function ghApiIsMutating(args: string[]): boolean {
+  let hasParams = false
+  let hasInput = false
   for (let i = 0; i < args.length; i++) {
     const a = args[i]
     let method: string | undefined
-    if (a === "-X" || a === "--method") method = args[i + 1]
-    else if (a.startsWith("-X")) method = a.slice(2)
-    else if (a.startsWith("--method=")) method = a.slice("--method=".length)
-    if (method === undefined) continue
-    return !/^get$/i.test(method)
+    if (a === '-X' || a === '--method') method = args[i + 1]
+    else if (a.startsWith('-X')) method = a.slice(2)
+    else if (a.startsWith('--method=')) method = a.slice('--method='.length)
+    if (method !== undefined) return !/^get$/i.test(method)
+    if (a === '--input' || a.startsWith('--input=')) hasInput = true
+    else if (/^(-f|-F|--field|--raw-field)$/.test(a) || /^-[fF]./.test(a) || /^--(field|raw-field)=/.test(a)) hasParams = true
   }
-  return false
+  if (!hasParams && !hasInput) return false
+  if (args.includes('graphql')) return hasInput || args.some((a) => /\bmutation\b/.test(a) || /=@/.test(a))
+  return true
 }
 // Prefix words that are not the command: wrappers, and the shell keywords that head a compound
 // body or condition (`for …; do git commit; done` put `do` in command position and released the

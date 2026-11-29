@@ -120,6 +120,16 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['gh api -X POST repos/a/b/issues -f title=x', 'gh api (mutating)'],  // method drives the verdict, not the flags
     ['gh api --method DELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'],  // spaced pflag spelling
     ['gh api -X DELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'],
+    ['gh api repos/a/b/issues -f title=x', 'gh api (mutating)'],          // no method + a field: gh defaults to POST (gh#23)
+    ['gh api repos/a/b/issues -F n=1', 'gh api (mutating)'],
+    ['gh api repos/a/b/issues --field title=x', 'gh api (mutating)'],
+    ['gh api repos/a/b/issues --raw-field title=x', 'gh api (mutating)'],
+    ['gh api repos/a/b/issues --field=title=x', 'gh api (mutating)'],     // attached long spelling
+    ['gh api repos/a/b/issues -ftitle=x', 'gh api (mutating)'],           // attached short spelling
+    ['gh api repos/a/b/rulesets --input r.json', 'gh api (mutating)'],    // a body from a file makes it a POST
+    ['gh api graphql -f query=\'mutation{x}\'', 'gh api (mutating)'],     // a graphql mutation
+    ['gh api graphql --input q.json', 'gh api (mutating)'],               // a graphql body the gate cannot read
+    ['gh api graphql -F query=@q.graphql', 'gh api (mutating)'],          // a graphql query read from a file
     ['gh workflow run publish.yml', 'gh workflow run'],
     ['agentlenspro --install-hooks', 'agentlenspro config write'],
     ['agentlenspro setup', 'agentlenspro config write'],
@@ -150,7 +160,8 @@ suite('review-gate triggers: write-shaped commands', () => {
     'gh issue view 1', 'gh api repos/a/b', 'gh run view 1', 'agentlenspro setup --dry-run',
     'gh api -X GET repos/a/b', 'gh api -X get repos/a/b', 'gh api -XGET repos/a/b',   // explicit GET is a READ
     'gh api --method GET repos/a/b', 'gh api --method=GET repos/a/b',                 // spaced + attached spellings
-    'gh api repos/a/b/issues -f title=x',                                             // -f alone = query params for a default GET
+    'gh api -X GET repos/a/b/issues -f state=open',                                  // an explicit GET with fields stays a READ
+    'gh api graphql -f query=\'query{viewer{login}}\'',                              // a graphql POST that only reads
     'agentlenspro statusline-history project 2>&1 | distill "A -> B"', 'memgrep recall "x" dir',
     'sed -n \'1,45p\' f', 'perl -ne \'print\' f', 'node -e \'console.log(1)\'', 'python3 -c "print(1)"',
     'perl -Mstrict -e \'print 1\'',                                  // a leading long-option flag must not be misread as `-i`
