@@ -6,7 +6,7 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
-## [2.35.0] - 2026-11-28
+## [2.35.0] - 2026-11-29
 
 ### Added
 
@@ -21,6 +21,14 @@ All notable changes to AgentlensPro are documented here.
 ### Fixed
 
 - **`check-dist-contents` fails on any file under `bin-native/` that is not a release binary (TRDD-19GRY114).** A backup copy left next to a binary would otherwise ship in the tarball.
+- **Review gate: one rule for removals (gh#22).** `rm`, `unlink` and `rmdir` are released only when the target is a literal path strictly inside an exempt directory (`$$` is the one expansion allowed); every other removal arms, with a reason that points at the janitor safe-delete. For other write verbs, a dynamic file name under a literal scratch directory (a timestamp, a `$$`, a literal loop value) and the macOS `TMPDIR` under `/var/folders` are exempt.
+- **Review gate: a worker's writes are listed in full (gh#23).** The gate no longer shows the first three and "(+N more)".
+- **Review gate: a tool call refused before it ran is not a write (gh#28).** A result that starts with a PreToolUse hook refusal, the built-in safety-check refusal or the user refusal is skipped; a command that ran and failed is still counted. The directive states the exact shape of the `REVIEW-GATE: NO REVIEW POSSIBLE` line.
+- **Review gate: `gh api` calls are classed by their method and endpoint (TRDD-1ZVRZGF1), and a bare agent type is looked up by the agent's name field, in project agents and subfolders too (TRDD-EYBPFPJK).**
+- **Review supervisor: it stays silent in a turn the review mod ran in, and only for the turn the hook fires in (gh#34).** A hook with no prompt id, or a Stop whose prompt id is not the judged turn, keeps it running.
+- **Review mod 0.7.15: the reviewer sees the end of each tool result, knows what was cut, and keeps the session's tool rules (gh#21, gh#32, gh#33).** Long results keep their head and tail, the reviewer is told how much it did not see, and SETTLE WITH commands follow the commands the reviewed agent may run.
+- **Status line: the inner command runs through the shell without an `exec` prefix, a cancel ends it, and a signal death is reported as 128+n (gh#26).**
+- **Advisories name the `agentlenspro` command, not the retired `agentlenspro-cli`, and the bundled MCP tool list is regenerated from the current source (gh#25).**
 
 ## [2.34.1] - 2026-11-20
 
