@@ -7,7 +7,7 @@
 // `$.state` (atom, read, update) is answered by the kit itself. The kit does not empty `$.state` when a test fires
 // classic.SessionStart, whatever its source; a real /clear, /resume or /branch does.
 import { expect, mock } from 'claude-code/testing'
-import type { Engine, MockClock } from 'claude-code/testing'
+import type { Engine, MockClock, TestOptions } from 'claude-code/testing'
 import type { On, SessionMessage } from 'claude-code'
 
 export const CWD = '/nonexistent/agentlenspro-review-mod-test'
@@ -102,6 +102,11 @@ export type Rig = {
   measureFailures: number
 }
 
+// TRDD-IB3SE3R5 R3: DECISION_PHRASE_CHECK in hooks/register.js ships false until card item R4 is measured; the plugin option
+// decision_phrase_check turns the check on. A test of R3 passes these test options (the kit hands them to register() as the
+// stored userConfig values). Of the two other channels tried, neither a global nor an exported setter set in a test file reached the copy of the mod the kit
+// runs (measured with a throwaway mod: both read false).
+export const PHRASE_CHECK_ON: TestOptions = { options: { decision_phrase_check: true } }
 export function rig(on: On, reviewText: string | null): Rig {
   const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], completePrompts: [], agentRows: [], mainRows: [], writes: [], stopDecision: false, stopActions: null, scanFailures: 0, reviewAnswers: [], files: {}, gitStatus: null, measureFailures: 0 }
   // Events the mod passes on with next(e).

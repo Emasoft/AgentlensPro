@@ -6,8 +6,8 @@
 //
 // HOW. At every main-thread Stop the mod asks the shared scanner (`agentlenspro review-gate
 // --json-verdict`) what the turn did. The REVIEW runs for a main turn that did work, made a decision, carries a
-// proposal, states a decision in its final reply or names in it a design_dev draft it wrote (0.8.0, TRDD-IB3SE3R5
-// significance rule and item D; up to 0.7.15 every
+// proposal, states a decision in its final reply (R3, shipped off until card item R4) or names in it a design_dev draft
+// it wrote (0.8.0, TRDD-IB3SE3R5 significance rule and item D; up to 0.7.15 every
 // turn with a reply was reviewed), unless it only repeats actions a PASSed review already covered (R2). A
 // janitor-originated turn is NEVER reviewed (owner 2026-11-14: "janitor heartbeat or chores are absolutely excluded
 // from the adversarial review"). The MEASUREMENT runs immediately before every main review (0.8.0, TRDD-IB3SE3R5 item
@@ -191,10 +191,21 @@ function shouldReview({ work, proposal, decision, phrase = null, draft = false }
 
 // ── R3: a decision stated in the final reply (TRDD-IB3SE3R5) ──────────────────────────────────────────
 // A new decision may live only in the words of the reply ("from now on I ..."): a phrase list over the PROSE of the final
-// message. DECISION_PHRASE_CHECK switches the check off: the main agent measures the list on a hand-labelled sample of
+// message. DECISION_PHRASE_CHECK switches the check: the main agent measures the list on a hand-labelled sample of
 // past replies (card item R4) before release and may drop it. The list is the card text, unchanged: a variant added here
 // would ship unmeasured.
-const DECISION_PHRASE_CHECK = true
+// OFF until card item R4 is measured (TRDD-IB3SE3R5, main agent 2026-11-29): a live probe reviewed an answer-only reply
+// only because it said "`fastedit create` instead of Write" (scanner: no work, no proposal), which the significance rule
+// forbids. With the check off a phrase never makes a turn reviewable.
+const DECISION_PHRASE_CHECK = false
+// The plugin option decision_phrase_check (plugin.json userConfig, default false) turns the check on, read in register().
+// It is how the tests of R3 run the check (test options), and lets the owner switch it on for the R4 measurement without a
+// code change. Of the two other channels tried, neither a global nor an exported setter set in a test file reached the copy of this module the test kit
+// runs (measured 2026-11-29 with a throwaway mod: both read false), so the tests use test options.
+let phraseCheckOption = false
+function phraseCheckOn() {
+  return DECISION_PHRASE_CHECK || phraseCheckOption
+}
 const DECISION_PHRASES = [/\bfrom now on\b/i, /\binstead of\b/i, /\bnew procedure\b/i, /\bI decided\b/i, /\bI will change\b/i, /\bchange of plan\b/i]
 // A Plan or Decision heading: a markdown heading, or a line opening with a bold label, whose text starts with that word.
 const DECISION_HEADING = /^[ \t]{0,3}(?:#{1,6}[ \t]+|\*\*[ \t]*)(?:plan|decision)s?\b/im
@@ -1409,7 +1420,7 @@ async function reviewAtStop($, e, sink, ctl) {
       })
     }
     // R3: a decision stated in the prose of the final reply makes the turn reviewable too (DECISION_PHRASE_CHECK).
-    const phrase = DECISION_PHRASE_CHECK ? decisionPhrase(lastMessage, turnPrompt) : null
+    const phrase = phraseCheckOn() ? decisionPhrase(lastMessage, turnPrompt) : null
     // R2: a turn whose every consequential action repeats one a PASSed review covered, with no proposal and no decision
     // phrase, makes no new decision and is not reviewed. It goes the way of a turn with nothing to review.
     // Item D (TRDD-IB3SE3R5): a turn whose final reply names a design_dev draft it wrote is reviewed, with its drafts.
@@ -1892,6 +1903,8 @@ export const register = (on, options) => {
   engineRegistered = false
   // The user's plugin option (plugin.json userConfig show_reviewed_turn, default true): off leaves the "turn under review" rows out of the box.
   showReviewedTurn = options?.show_reviewed_turn !== false
+  // TRDD-IB3SE3R5 R3: the phrase check runs only when this option is on (default false) or DECISION_PHRASE_CHECK is true.
+  phraseCheckOption = options?.decision_phrase_check === true
   // One record per model request, in-process: the transcript file lags (Stop fires before the final reply is written) and repeats a message's usage on every
   // content-block row, whereas turn.step fires once per request. A request is keyed by turnId:index, so a repeated event could only overwrite, never add.
   // The step result carries the four token counts and the model, but no 5m/1h split of the cache writes: those bill by the kind of agent (callCostUsd).

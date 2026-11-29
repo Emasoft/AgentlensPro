@@ -2,7 +2,8 @@
 
 A Claude Code mod that makes the adversarial review part of the harness cycle. The model is never asked to
 spawn a reviewer: the mod runs the measurement and then the review itself at the end of every turn that did work,
-made a decision or a proposal, states a decision in its reply or names in it a design_dev draft it wrote, and
+made a decision or a proposal, or names in its reply a design_dev draft it wrote (a decision stated only in words
+counts too once the phrase check is on: off by default, option `decision_phrase_check`), and
 blocks the stop when the review finds blockers. A turn is reviewed at its own stop, on the warm prompt cache, or
 marked NOT REVIEWED: since 0.8.0 nothing is deferred to a later stop (TRDD-IB3SE3R5).
 
@@ -25,7 +26,8 @@ At every main-thread **Stop**:
    writes no row: the review runs alone. A proposal the turn was already told to carry out is not measured as a
    proposal again. A janitor turn is neither measured nor reviewed.
 3. If the turn did **work**, made a **decision** or a **proposal**, its final reply states a decision in words
-   (a phrase such as `from now on` or a Plan/Decision heading, outside code, quotes and quoted user text), or its
+   (a phrase such as `from now on` or a Plan/Decision heading, outside code, quotes and quoted user text; this check
+   ships off until card item R4, see Limits), or its
    final reply names, by path or file name, a `design_dev/` draft the turn wrote (an unmarked "here are two button
    styles, pick one" reply is a choice for the user; item D, outside fenced blocks, quoted lines and quoted user
    text, inline code counted), runs the **REVIEW**: a `$.model.fork` over the whole conversation (served from the
@@ -163,9 +165,10 @@ and (d) alone bounds it to 2 reviews.
   or a decision phrase in the prose of the final reply. The phrase list is `from now on`, `instead of`, `new procedure`,
   `I decided`, `I will change`, `change of plan`, and Plan or Decision headings; fenced code, inline code, lines
   starting with `>` and lines quoting the prompt of the turn (a double-quoted span of 8 or more characters) are not
-  read. The list is
-  switched off with `DECISION_PHRASE_CHECK` in `hooks/register.js`, and is exported as `decisionPhrase` for measuring
-  it on a sample. A turn whose every consequential action repeats a memgrep write that a PASSed review covered, with
+  read. The check ships OFF (`DECISION_PHRASE_CHECK` false in `hooks/register.js`) until card item R4 has measured the
+  list on a sample; the plugin option `decision_phrase_check` (default false) turns it on, and the matcher is
+  exported as `decisionPhrase` for that measurement. A turn whose every consequential
+  action repeats a memgrep write that a PASSed review covered, with
   no proposal and no phrase, is not reviewed either; every other action is never a repeat (file edits, free-text
   tools, outward, destructive and design-folder actions, git add and git commit). The cache of reviewed actions lives
   in the module (a reload empties it) and `/clear`, `/resume` and `/branch` empty it. An agentlenspro that reports no
@@ -261,10 +264,15 @@ not actual decisions or proposals or changes to the codebase, it should not trig
   for the next prompt with a line that says why, and the user sees it.
 - **Only significant turns are reviewed**: work, a decision (new verdict field `decision`), a proposal, a named
   `design_dev/` draft (below), or a decision phrase in the prose of the final reply (switch `DECISION_PHRASE_CHECK`,
-  exported matcher `decisionPhrase`). An answer-only turn is no longer reviewed or measured. A turn that only repeats
+  exported matcher `decisionPhrase`, plugin option `decision_phrase_check`; the check ships OFF in 0.8.0 until card item R4 is measured, after a live probe
+  reviewed an answer-only reply only because it said "instead of"). An answer-only turn is no longer reviewed or measured. A turn that only repeats
   memgrep writes a PASSed review covered (new verdict field `actions`) is not reviewed either; every other action is
   never a repeat. Janitor turns stay excluded from both review and measurement (owner, 2026-11-29: "no true new
   decision is made by the janitor, ever, by design").
+- **New setting `decision_phrase_check`** (plugin userConfig, boolean, default false): turns the R3 phrase
+  check on. In 0.8.0 the check is off by default (`DECISION_PHRASE_CHECK` false) until card item R4 is measured. The
+  option is also how the tests run the check: of the two other channels tried, a global and an exported setter set in a
+  test file, neither reached the copy of the mod the test kit runs (measured with a throwaway mod: both read false).
 - **The measurement runs before every main review** (item M, owner answer "Every reviewed turn"; up to 0.7.15 only on
   a new proposal). With no new proposal it checks the load-bearing claims of the final reply and the actions of the
   turn; when there is nothing checkable the plan is empty and no MEASURE row is written, so the review runs alone. The
@@ -283,11 +291,11 @@ not actual decisions or proposals or changes to the codebase, it should not trig
 - Run live on Claude Code 2.1.332 (card item 7, tmux sessions with the transcripts kept, 2026-11-29): the PASS of a
   proposal was handed back once, and the stop after the implementation was measured for its claims and reviewed; with
   every fork refused, the turn got one no-harness-review block, the next stop went through, and the gate of agentlenspro
-  2.35.0 then asked for one review fork (the veto); and Claude Code ran the Stop hook 9 times on a hook that always
+  2.35.0 then asked for one review fork (no control run separates the veto from the gate's ordinary write trigger); and Claude Code ran the Stop hook 9 times on a hook that always
   blocks, overriding the 9th block (8 continuations; `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` raises the cap), so the hook does
   run on the overridden stop and its block is lost; the mod holds back from the 7th stop. A fork asked to call Bash
   and Write got "A model fork cannot use tools" for both and left no entry in the session transcript. The phrase list
-  is not yet measured on a sample (card item R4) and may be switched off before release; one live false positive:
+  is not yet measured on a sample (card item R4), so the check ships off; the live false positive that decided it:
   "instead of" in a reply that only explained a tool choice.
 
 ### 0.7.15

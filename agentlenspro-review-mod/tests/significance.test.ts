@@ -12,7 +12,7 @@
 // The stubs and the helpers are in tests/rig.ts.
 import { expect, test } from "claude-code/testing"
 import type { Engine } from "claude-code/testing"
-import { BLOCK_REPORT, ENVELOPE, PASS_REPORT, interruptAndReview, rig } from "./rig"
+import { BLOCK_REPORT, ENVELOPE, PASS_REPORT, PHRASE_CHECK_ON, interruptAndReview, rig } from "./rig"
 import type { Rig } from "./rig"
 
 const blockOf = (r: unknown) => (r as { block?: string } | undefined)?.block
@@ -53,24 +53,35 @@ test("a turn whose verdict reports a decision is reviewed, and the review prompt
   expect(seen.forkPrompts[0] ?? "").toContain("just ended. Measure what it claims and what it did")
 })
 
-test("R3: a decision phrase only in the final reply makes the turn reviewed", async ($, on) => {
+// The phrase check ships off (DECISION_PHRASE_CHECK false until card item R4): the R3 tests run it through the plugin option
+// decision_phrase_check (PHRASE_CHECK_ON).
+test("R3: a decision phrase only in the final reply makes the turn reviewed", PHRASE_CHECK_ON, async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   await turn($, "From now on I run the linter before each commit.")
   expect(reviewForks(seen)).toBe(1)
 })
 
-test("R3: a Plan heading in the final reply makes the turn reviewed", async ($, on) => {
+test("R3: a Plan heading in the final reply makes the turn reviewed", PHRASE_CHECK_ON, async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   await turn($, "## Plan\n1. Move the cache into session state.")
   expect(reviewForks(seen)).toBe(1)
 })
 
-test("R3: the same phrase in a code block, in inline code, in a quoted line or quoting the user is not a decision", async ($, on) => {
+// With the check on, so that a pass shows the stripping and not only the shipped switch.
+test("R3: the same phrase in a code block, in inline code, in a quoted line or quoting the user is not a decision", PHRASE_CHECK_ON, async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   await turn($, "The docs say:\n```\nfrom now on the cache is warm\n```")
   await turn($, "The option is named `instead of` in the file.")
   await turn($, "> I decided to keep the flag\nThat line is from the old README.")
   await turn($, "You wrote \"from now on we squash every merge\", and the repo does that already.", "Is \"from now on we squash every merge\" what the repo does?")
+  expect(seen.forkPrompts.length).toBe(0)
+})
+
+test("R3 as shipped: with DECISION_PHRASE_CHECK off, a reply whose only trigger is a decision phrase is neither reviewed nor measured", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  await turn($, "From now on I run the linter before each commit.")
+  await turn($, "## Plan\n1. Move the cache into session state.")
+  await turn($, "The standing rule says to use `fastedit create` instead of Write.")
   expect(seen.forkPrompts.length).toBe(0)
 })
 
@@ -154,7 +165,8 @@ test("R2: /clear empties the cache, so the same memgrep write is reviewed again"
   expect(reviewForks(seen)).toBe(2)
 })
 
-test("R2: a repeated memgrep write with a decision phrase or a proposal is reviewed", async ($, on) => {
+// The phrase check ships off (DECISION_PHRASE_CHECK false until card item R4): this test runs it through the plugin option.
+test("R2: a repeated memgrep write with a decision phrase or a proposal is reviewed", PHRASE_CHECK_ON, async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   withActions(seen, [memgrepWrite])
   await turn($, "Recorded the lesson.")
