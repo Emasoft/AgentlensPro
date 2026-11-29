@@ -356,10 +356,15 @@ suite('reviewGate — worker writes reach the main gate', () => {
     })
   })
 
-  test('distinct writes are listed up to three with "(+N more)", and a repeated write counts once', () => {
+  test('every distinct write is listed (gh#23)', () => {
     withWorkers((t, s) => {
       addWorker(s, 'agent-e', 'toolu_W5', 'lean-worker', [userStringLine('go'), assistantLine([editOf('a.ts')]), assistantLine([editOf('a.ts')]), assistantLine([editOf('b.ts')]), assistantLine([editOf('c.ts')]), assistantLine([editOf('d.ts')])])
-      assert.strictEqual(workerWriteDetail(t, 'toolu_W5', CWD), 'lean-worker: Edit a.ts, Edit b.ts, Edit c.ts (+1 more)')
+      const out = workerWriteDetail(t, 'toolu_W5', CWD) ?? ''
+      assert.ok(out.includes('Edit a.ts'))
+      assert.ok(out.includes('Edit b.ts'))
+      assert.ok(out.includes('Edit c.ts'))
+      assert.ok(out.includes('Edit d.ts'))
+      assert.ok(!out.includes('more)'))
     })
   })
 

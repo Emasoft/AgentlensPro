@@ -650,8 +650,9 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
     }
     const distinct = Array.from(new Set(details))
     if (distinct.length === 0) return null
-    const more = distinct.length > 3 ? ` (+${distinct.length - 3} more)` : ''
-    return `${meta.agentType}: ${distinct.slice(0, 3).join(', ')}${more}`
+    // gh#23: every distinct item is listed. The first three plus "(+N more)" hid exactly the item that armed the gate, so a reader
+    // could not tell a real write from a misclassified read among the hidden ones.
+    return `${meta.agentType}: ${distinct.join(', ')}`
   } catch (err) {
     process.stderr.write(`[review-gate] worker transcript unreadable for ${toolUseId}: ${String(err)}\n`)
     return null
