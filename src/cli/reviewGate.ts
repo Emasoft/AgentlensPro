@@ -29,10 +29,10 @@ import { readStdin } from './hookHandlers'
 import { reviewModLive } from './reviewModLive'
 import { DELEGATE_DENY_REASON } from './delegateGate'
 import {
-  commandWriteReason, isNeverGatedTarget, textArms, PROPOSAL_MARKER, commandWriteReasons, recordWrite,
-  NO_REVIEW_SENTINEL, NO_REVIEW_SENTINEL_EXAMPLES, isNoReviewSentinel, shellWords, stripHeredocBodies,
+  reviewWriteReason, reviewWriteReasons, reviewNeverGatedTarget, textArms, PROPOSAL_MARKER, recordWrite,
+  NO_REVIEW_SENTINEL, NO_REVIEW_SENTINEL_EXAMPLES, isNoReviewSentinel, shellWords, stripHeredocBodies, decisionReason, toolUseActions,
 } from './reviewGateTriggers'
-import type { ArmCause } from './reviewGateTriggers'
+import type { ArmCause, GateAction } from './reviewGateTriggers'
 import { markerOpening, MEASURE_HEADING, REVIEW_HEADING } from './reviewLoop'
 // Re-exported so existing importers of these three names from THIS module keep working — the
 // definitions themselves live in reviewGateTriggers.ts.
@@ -584,10 +584,11 @@ export function toolUseWork(b: AssistantContentBlock, cwd: string): { cause: Arm
   if (typeof b.name === 'string' && EDITORS.has(b.name)) {
     const file = String(b.input?.file_path ?? b.input?.notebook_path ?? '')
     // WHY: plan files under ~/.claude/plans/ are documents, not code, so a Write there must not arm the gate.
-    return isNeverGatedTarget(file, cwd) ? null : { cause: 'edit', detail: `${b.name} ${path.basename(file)}` }
+    return reviewNeverGatedTarget(file, cwd) ? null : { cause: 'edit', detail: `${b.name} ${path.basename(file)}` }
   }
   if (b.name === 'Bash') {
-    const why = commandWriteReason(String(b.input?.command ?? ''), cwd)
+    // TRDD-IB3SE3R5: the scanner's own view (global installs, builds and test runs are chores here, and only here; see reviewWriteReason).
+    const why = reviewWriteReason(String(b.input?.command ?? ''), cwd)
     return why === null ? null : { cause: 'write-shaped command', detail: why }
   }
   return null
@@ -672,7 +673,8 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
         // while a path-qualified shell or a clustered -lc-style option still counts.
         const command = String(b.input?.command ?? '')
         const nested = runsNestedShell(command)
-        for (const reason of commandWriteReasons(command, cwd, { roleScratch })) {
+        // TRDD-IB3SE3R5: a worker's global install or build is a chore like the main agent's, so this path uses the scanner's view too.
+        for (const reason of reviewWriteReasons(command, cwd, { roleScratch })) {
           if (nested || !DEPLOY_OR_RECORD_RE.test(reason)) details.push(reason)
         }
       }
@@ -906,6 +908,11 @@ export interface GateScan {
   /** The role the transcript's OWN first prompt declares (a subagent's spawning brief), which
    *  exempts that agent from the SubagentStop gate. Meaningless for the main transcript. */
   ownRole: Role | null
+  /** TRDD-IB3SE3R5 B3: the last decision-class tool_use after the last floor (its index) and the distinct labels of all of them, or null when
+   *  there is none or the turn was opened by the janitor. Kept apart from `work`: a decision is not a write. */
+  decision: { index: number; reasons: string[] } | null
+  /** TRDD-IB3SE3R5 R1: every consequential action after the last floor, in order. */
+  actions: GateAction[]
 }
 
 /** ONE scan for both gates. Pure: it judges the lines it is handed by their relative position. WHICH
@@ -923,6 +930,10 @@ export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAge
   let lastReviewPrompt: string | null = null
   let recordUsed = { append: false, commit: false }
   const denied = deniedToolUseIds(lines)
+  let decisions: { index: number; reason: string }[] = []
+  let janitorTurn = false
+  // TRDD-IB3SE3R5 R1: every consequential action after the last floor, in order (toolUseActions)
+  let actions: GateAction[] = []
   for (let i = 0; i < lines.length; i++) {
     // WORKER WRITES (TRDD-9YWTNFU8). A background worker (lean/cheap/fast/smart-worker) has no Agent
     // tool, so its own SubagentStop gate releases it, and nothing looked at what it wrote: two Rust fix
@@ -956,9 +967,11 @@ export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAge
       // The transcript's OWN spawning prompt is its FIRST non-sidechain `user` entry — read ONCE,
       // so a later human-authored `user` turn is never mistaken for it.
       if (!sawFirstUser) { sawFirstUser = true; ownRole = declaredRoleOwnTranscript(userPromptText(content)) }
+      // TRDD-IB3SE3R5: once any prompt of this turn is the janitor's, the turn reports no decision (sticky: later mid-turn messages do not undo it).
+      if (isJanitorOpenedPrompt(userPromptText(content))) janitorTurn = true
       // ignoreInterruptFloor defaults false so the Stop/SubagentStop hooks are unchanged; the mod opts in because
       // an Esc'd turn is exactly one it must still review (the hooks never fire on an interrupt).
-      if (isFloorPrompt(content, ignoreInterruptFloor)) { work = null; lastProposal = -1 }
+      if (isFloorPrompt(content, ignoreInterruptFloor)) { work = null; lastProposal = -1; decisions = []; actions = [] }
       continue
     }
     if (e?.type !== 'assistant' || !Array.isArray(content)) continue
@@ -999,6 +1012,13 @@ export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAge
             roles.measure = Math.max(roles.measure, i)
           }
         }
+        // TRDD-IB3SE3R5 B3: any other Agent spawn is a decision (Explore/Plan excepted). A ROLE-declared spawn is the review machinery itself, credited or
+        // not, and a janitor agent is the janitor's own action: neither may arm the gate, or a MEASURE fork spawned after the REVIEW fork would re-arm it forever.
+        if (role === null && !isDeniedEdit(b, denied) && !JANITOR_AGENT_RE.test(String(b.input?.subagent_type ?? '').trim().toLowerCase())) {
+          const why = decisionReason(b)
+          if (why !== null) decisions.push({ index: i, reason: why })
+          actions.push(...toolUseActions(b, cwd))
+        }
         continue
       }
       // A delegate-gate-denied call never ran (TRDD-PNB9FNJ0) — not work.
@@ -1016,9 +1036,17 @@ export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAge
       }
       const w = toolUseWork(b, cwd)
       if (w !== null) work = { index: i, ...w }
+      // TRDD-IB3SE3R5 B3: Bash and the editors were judged just above; every OTHER tool_use is a decision unless it is on the read-only list.
+      if (b.name === 'Skill' && /janitor-/i.test(String((b.input as { skill?: unknown } | undefined)?.skill ?? ''))) janitorTurn = true
+      const why = decisionReason(b)
+      if (why !== null) decisions.push({ index: i, reason: why })
+      actions.push(...toolUseActions(b, cwd))
     }
   }
-  return { work, lastProposal, roles, ownRole }
+  // A janitor-opened turn (heartbeat tag, janitor slash command or skill) reports no decision: the owner excludes janitor turns from review
+  // whatever they did, and the janitor arms crons, spawns its own agents and resumes agents by SendMessage (TRDD-IB3SE3R5; work is unchanged).
+  const decision = janitorTurn || decisions.length === 0 ? null : { index: decisions[decisions.length - 1].index, reasons: [...new Set(decisions.map((d) => d.reason))] }
+  return { work, lastProposal, roles, ownRole, decision, actions }
 }
 
 export type Demand = 'review' | 'measure' | 'both'
@@ -1030,14 +1058,31 @@ export type Demand = 'review' | 'measure' | 'both'
  *  spawn or that turn could never end (this build writes one entry per content block, so the tie
  *  is degenerate here; kept because it is correct on both shapes). NO BREAKER STATE (owner order
  *  2026-09-03: never stopped or bypassed) — and none is needed: one compliant response releases. */
-export function decideGate(s: Pick<GateScan, 'work' | 'lastProposal' | 'roles'>): Demand | null {
-  if (s.work === null) return null
-  const needReview = s.roles.review < s.work.index
+export function decideGate(s: Pick<GateScan, 'work' | 'lastProposal' | 'roles'> & { decision?: GateScan['decision'] }): Demand | null {
+  // TRDD-IB3SE3R5: a decision-class action with no review fork after it counts like a write (the later of the two arms), so a turn whose
+  // only action is a SendMessage or an agent spawn is demanded a review exactly as a write-only turn is. `decision` is optional so a caller that
+  // builds the scan by hand (tests, reviewSupervisor) keeps working.
+  const armIndex = Math.max(s.work?.index ?? -1, s.decision?.index ?? -1)
+  if (armIndex === -1) return null
+  const needReview = s.roles.review < armIndex
   const needMeasure = s.lastProposal !== -1 && s.roles.measure < s.lastProposal
   if (needReview && needMeasure) return 'both'
   if (needReview) return 'review'
   if (needMeasure) return 'measure'
   return null
+}
+
+
+/** TRDD-IB3SE3R5: the later of the last work block and the last decision — what a block message must name. Null when the turn armed nothing. */
+export function armOf(s: Pick<GateScan, 'work'> & { decision?: GateScan['decision'] }): { index: number; cause: ArmCause; detail: string } | null {
+  const d = s.decision ?? null
+  if (d !== null && (s.work === null || d.index > s.work.index)) return { index: d.index, cause: 'decision', detail: d.reasons.join(', ') }
+  return s.work
+}
+
+/** A user prompt that opens a janitor turn: a bracket tag (`[janitor-heartbeat]`, `[janitor-resume]`, ...) or a janitor slash command (`<command-name>/ai-maestro-janitor:janitor-arm</command-name>`). */
+export function isJanitorOpenedPrompt(text: string): boolean {
+  return /^\s*\[janitor-[a-z0-9-]+\]/i.test(text) || /<command-name>\s*\/?(?:ai-maestro-janitor:)?janitor-/i.test(text)
 }
 
 // ── The block messages ───────────────────────────────────────────────────────────────────────────
@@ -1047,6 +1092,8 @@ export const ARM_CAUSE_TEXT: Record<ArmCause, string> = {
   'write-shaped command': 'ran a write-shaped command',
   'proposal text': `wrote a "${PROPOSAL_MARKER}" proposal`,
   'worker write': 'a worker you spawned wrote files',
+  // TRDD-IB3SE3R5: an agent spawn, a message to another agent, a schedule or any tool outside the read-only list is a choice, reviewed like a write.
+  'decision': 'took a decision-class action (an agent spawn, a message to another agent, a schedule, or a tool outside the read-only list)',
 }
 
 // NO isolation parameter: an isolated spawn earns no credit (isCreditedFork), so demanding one wastes the turn.
@@ -1104,16 +1151,17 @@ export async function runMainGate(input: ReviewGateInput): Promise<string | null
   // Only the main gate passes workerWrote: a worker's writes are reviewed at its return (see scanTranscriptLines).
   const scan = scanTranscriptLines(lines, hookCwd(input), undefined, (id) => workerWriteDetail(transcript, id, hookCwd(input)))
   const demand = decideGate(scan)
-  // A demand implies an arming block was found (`work !== null`); the second test only narrows
-  // the type, so the message can never name a cause the scan did not find.
-  if (demand === null || scan.work === null) return null
+  // A demand implies an arming block was found (work or a decision-class action); the second test only narrows
+  // the type, so the message can never name a cause the scan did not find (armOf is the later of the two).
+  const arm = armOf(scan)
+  if (demand === null || arm === null) return null
   // CAPABILITY CHECK, not a give-up: an agent that has no Agent tool cannot satisfy the demand, and
   // blocking it forever wedges the session with no exit.
   if (hookAgentCannotSpawn(input)) {
     process.stderr.write('[review-gate] the Agent tool is unavailable here, so the review cannot be demanded — allowing the stop UNREVIEWED.\n')
     return null
   }
-  return JSON.stringify({ decision: 'block', suppressOutput: true, reason: mainBlockReason(scan.work.cause, scan.work.detail, demand) })
+  return JSON.stringify({ decision: 'block', suppressOutput: true, reason: mainBlockReason(arm.cause, arm.detail, demand) })
 }
 
 // ── SUBAGENT GATE (SubagentStop) ─────────────────────────────────────────────────────────────────
@@ -1162,8 +1210,9 @@ async function subagentBlock(input: ReviewGateInput): Promise<string | null> {
   const scan = scanTranscriptLines(lines, hookCwd(input), ownAgentId)
   if (subagentExempt(type, scan.ownRole)) return null
   const demand = decideGate(scan)
-  if (demand === null || scan.work === null) return null
-  return JSON.stringify({ decision: 'block', suppressOutput: true, reason: subagentBlockReason(scan.work.cause, scan.work.detail, demand) })
+  const arm = armOf(scan)
+  if (demand === null || arm === null) return null
+  return JSON.stringify({ decision: 'block', suppressOutput: true, reason: subagentBlockReason(arm.cause, arm.detail, demand) })
 }
 
 /** SubagentStop: a block when the agent owes a review; otherwise the review display, so a finished review
@@ -1202,6 +1251,16 @@ export interface GateVerdict {
   proposal?: boolean
   /** Line index (within the turn) of the last proposal, -1 when none: lets the mod skip work it already reviewed. */
   proposalIndex?: number
+  /** TRDD-IB3SE3R5 (significance rule B3): true when the turn took a DECISION-class action (an agent spawn, a SendMessage, a schedule, an
+   *  MCP write, any tool outside the read-only list) after the last floor, whatever the credits. Reported beside `work`, never inside it:
+   *  the mod reviews when work, a proposal or a decision is reported. A janitor-opened turn reports false. */
+  decision?: boolean
+  /** The distinct labels of those decision-class actions, in order ([] when `decision` is false). */
+  decisionReasons?: string[]
+  /** TRDD-IB3SE3R5 R1: one entry per consequential action of the judged turn (`tool`, `argv` with real paths/refs/ids/values and only timestamps and
+   *  temp-file names normalized, `target` = card + field + new value for a trddgrep write or the path of an edit, `class` = work|decision|chore|outward|destructive).
+   *  Read-only calls are not listed. The mod fingerprints these to skip a turn that only repeats actions already reviewed and passed. */
+  actions?: GateAction[]
 }
 
 /** The verdict the Stop/SubagentStop gate would reach for this payload's turn, as data. Read-only. A
@@ -1214,7 +1273,7 @@ export function computeVerdict(input: ReviewGateInput, opts: { ignoreInterruptFl
   const kind: GateVerdict['scan']['kind'] = subagent ? 'subagent' : 'main'
   const transcript = subagent ? input?.agent_transcript_path : input?.transcript_path
   const noDemand = (transcriptOut: string | null, lines: number, readable: boolean): GateVerdict =>
-    ({ demands: false, reasons: [], scan: { transcript: transcriptOut, kind, lines, readable }, options: { ignoreInterruptFloor }, work: null, proposal: false, proposalIndex: -1 })
+    ({ demands: false, reasons: [], scan: { transcript: transcriptOut, kind, lines, readable }, options: { ignoreInterruptFloor }, work: null, proposal: false, proposalIndex: -1, decision: false, decisionReasons: [], actions: [] })
   if (typeof transcript !== 'string' || !fs.existsSync(transcript)) return noDemand(null, 0, false)
   // The subagent gate honours the harness loop-breaker and the exemption list BEFORE scanning; mirror that
   // so a subagent the hook would release never reads as a demand here.
@@ -1233,11 +1292,19 @@ export function computeVerdict(input: ReviewGateInput, opts: { ignoreInterruptFl
     : scanTranscriptLines(lines, hookCwd(input), undefined, (id) => workerWriteDetail(transcript, id, hookCwd(input)), ignoreInterruptFloor)
   if (subagent && subagentExempt(agentType, scan.ownRole)) return noDemand(transcript, lines.length, true)
   const demand = decideGate(scan)
-  const found = { work: scan.work === null ? null : { cause: scan.work.cause, detail: scan.work.detail, index: scan.work.index }, proposal: scan.lastProposal >= 0, proposalIndex: scan.lastProposal }
-  if (demand === null || scan.work === null) return { ...noDemand(transcript, lines.length, true), ...found }
+  // TRDD-IB3SE3R5: `decision` is reported beside `work`, never folded into it, so the mod can tell "work null, decision true" (a SendMessage-only turn) from a clean turn.
+  const found = {
+    work: scan.work === null ? null : { cause: scan.work.cause, detail: scan.work.detail, index: scan.work.index },
+    proposal: scan.lastProposal >= 0, proposalIndex: scan.lastProposal,
+    decision: scan.decision !== null, decisionReasons: scan.decision?.reasons ?? [],
+    actions: scan.actions,
+  }
+  // The block text names the LATER of the last work block and the last decision (armOf), so it never cites a cause the scan did not find.
+  const arm = armOf(scan)
+  if (demand === null || arm === null) return { ...noDemand(transcript, lines.length, true), ...found }
   const reason = subagent
-    ? subagentBlockReason(scan.work.cause, scan.work.detail, demand)
-    : mainBlockReason(scan.work.cause, scan.work.detail, demand)
+    ? subagentBlockReason(arm.cause, arm.detail, demand)
+    : mainBlockReason(arm.cause, arm.detail, demand)
   return { demands: true, reasons: [reason], scan: { transcript, kind, lines: lines.length, readable: true }, options: { ignoreInterruptFloor }, ...found }
 }
 
