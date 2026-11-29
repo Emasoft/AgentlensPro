@@ -4,7 +4,7 @@ title: Review mod never defers a review - a turn is reviewed at its own stop or 
 column: backburner
 status: tasked
 created: 2026-11-29T21:07:17+0100
-updated: 2026-11-29T21:07:17+0100
+updated: 2026-11-29T21:08:53+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -30,3 +30,7 @@ Traced case (llm-externalizer session 2193d068, times UTC): turn ended 15:18:12 
 ## Approval log
 
 - 2026-11-29T21:07:17+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## USER decisions
+
+2026-11-29 (AskUserQuestion, verbatim choices): cap case = 'Review again, no cap (Recommended)' - every stop gets its own immediate fork review, however many rounds, bounded only by Claude Code's own 9-block limit; after PASS = 'Continue at once (Recommended)' - the PASS report of a proposal turn is handed to the agent immediately on the warm cache with an instruction to carry the proposal out, once per proposal, and turn-protocol-and-review.md is updated to match.
