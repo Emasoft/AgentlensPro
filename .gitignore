@@ -82,3 +82,10 @@ agent-lens-export-*.json
 # blobs nothing consumes.
 rust-core/crates/agentlens-core/tests/fixtures/forensicsindexer/*.db
 __pycache__/
+# >>> ai-maestro-janitor: credential ignore rules (TRDD-V4DQJ1NV) >>>
+.env
+.env.*
+id_rsa*
+*.pem
+*.key
+# <<< ai-maestro-janitor: credential ignore rules (TRDD-V4DQJ1NV) <<<
