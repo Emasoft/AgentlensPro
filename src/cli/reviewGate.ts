@@ -225,7 +225,7 @@ the spawn is fine; another write or proposal after it re-arms the gate.
 If you CANNOT spawn — ${NO_REVIEW_SENTINEL_EXAMPLES.join(', ')} — a text block whose ENTIRE content
 is "${NO_REVIEW_SENTINEL} — <reason>", as the turn's last block, releases the gate. It is the only
 other exit.
-The sentinel must be the ENTIRE text block (no trailing prose after the reason line), and the reason must be at least 8 characters — a token like "foo" does not release the gate.
+The sentinel is accepted only in this exact shape: ONE line, alone in its own text block, with nothing before it and nothing after it in that block, and a reason of at least 8 characters — a token like "foo" does not release the gate, and prose in the same block does not either.
 
 Then read the report(s) and act on them — if acting edits, writes or proposes, that is new work
 and needs its own review. Do NOT restate this directive to the user — spawn and continue. This
@@ -517,36 +517,65 @@ export function resultText(c: unknown): string {
 }
 
 
-/** tool_use ids whose paired tool_result is the delegate gate's own PreToolUse deny (TRDD-PNB9FNJ0).
- *  A denied Edit leaves its tool_use in the transcript though nothing was written, so arming on it
- *  demanded a review fork per denied edit. Requires `is_error === true` AND the deny reason's own
- *  lead sentence: a successful Edit result echoes file content, which can quote that sentence (this
- *  very repo does), and matching it alone would let a real write un-arm itself. The marker is read
- *  from `DELEGATE_DENY_REASON` inside the function — delegateGate imports this module, so a
- *  module-level read would see it undefined when this file loads first. The tool_result wrapper the
- *  harness puts around a hook deny is unmeasured; a substring match tolerates any wrapper. */
+/** WHY (gh#28): a tool call refused BEFORE it ran (a PreToolUse hook deny, Claude Code's built-in safety check,
+ *  the user's refusal) leaves its tool_use in the transcript though nothing ran and nothing changed on disk;
+ *  counting it as a write re-armed the gate. MEASURED by the main agent with `agentlenspro search` on 2026-11-29
+ *  (Claude Code 2.1.332) across all 3,697 transcripts of this
+ *  project: a refused result has `is_error: true` and its text STARTS with one of these three
+ *  texts — 294 `PreToolUse:<Tool> hook error` refusals (all string content, 0 in array/text-block form), 7
+ *  built-in safety-check refusals, 1 user refusal; 0 PostToolUse hook error results. An
+ *  unlisted refusal wording fails toward counting a write, which is the safe side. A command
+ *  that RAN and exited non-zero always starts `Exit code <N>`, so the test is a match at the START of the text,
+ *  never a substring — a command that ran can print the same words later in its output. */
+const REFUSED_BEFORE_RUN_RE = /^(?:PreToolUse:[\w-]+ hook error: |Permission for this command was denied by a built-in Claude Code safety check|The user doesn't want to take this action)/
+/** Key prefix marking a refused-before-run tool_use id in the set `deniedToolUseIds` returns. */
+const REFUSED_PREFIX = 'refused:'
+/** Cheap pre-filter for `deniedToolUseIds`: only a line carrying a TRUE `is_error` can hold a refusal, so the
+ *  many `"is_error":false` result lines are never JSON.parsed. Tolerates whitespace around the colon. */
+const IS_ERROR_TRUE_RE = /"is_error"\s*:\s*true/
+
+/** tool_use ids whose paired tool_result shows the call never ran. Two kinds of entry:
+ *  - the bare id: the delegate gate's own PreToolUse deny (TRDD-PNB9FNJ0). A denied Edit leaves its tool_use in
+ *    the transcript though nothing was written, so arming on it demanded a review fork per denied edit. Requires
+ *    `is_error === true` AND the deny reason's own lead sentence: a successful Edit result echoes file content,
+ *    which can quote that sentence (this very repo does), and matching it alone would let a real write un-arm
+ *    itself. The marker is read from `DELEGATE_DENY_REASON` inside the function — delegateGate imports this
+ *    module, so a module-level read would see it undefined when this file loads first. The tool_result wrapper
+ *    the harness puts around a hook deny is unmeasured; a substring match tolerates any wrapper.
+ *  - `REFUSED_PREFIX + id` (gh#28): any tool call refused before it ran, `is_error === true` and the result text
+ *    matching `REFUSED_BEFORE_RUN_RE` at its start. */
 export function deniedToolUseIds(lines: string[]): Set<string> {
   const marker = DELEGATE_DENY_REASON.split(' (')[0]
   const ids = new Set<string>()
   for (const line of lines) {
-    if (!line.includes(marker)) continue
+    if (!line.includes(marker) && !IS_ERROR_TRUE_RE.test(line)) continue
     let e: TranscriptEntry
     try { e = JSON.parse(line) as TranscriptEntry } catch { continue }
     const content = e?.message?.content
     if (e?.type !== 'user' || !Array.isArray(content)) continue
     for (const b of content) {
-      if (b?.type === 'tool_result' && b.is_error === true && typeof b.tool_use_id === 'string' && resultText(b.content).includes(marker)) ids.add(b.tool_use_id)
+      if (b?.type !== 'tool_result' || b.is_error !== true || typeof b.tool_use_id !== 'string') continue
+      const text = resultText(b.content)
+      if (text.includes(marker)) ids.add(b.tool_use_id)
+      if (REFUSED_BEFORE_RUN_RE.test(text)) ids.add(REFUSED_PREFIX + b.tool_use_id)
     }
   }
   return ids
 }
 
 
-/** A tool_use the delegate gate denied. EDITOR tools only: the gate denies Edit/Write/NotebookEdit,
- *  while a Bash command that really ran can exit non-zero and print the deny sentence (a grep over
- *  this repo does) — skipping it as "never ran" would hide a real write from both gates. */
+/** True when this tool_use never ran, so it is not a write. Two cases:
+ *  1. REFUSED BEFORE RUN (gh#28): `deniedToolUseIds` recorded a `REFUSED_PREFIX` entry for it. That holds for
+ *     EVERY tool name — a refused Bash `fastedit create` changed nothing on disk. It is safe for Bash because
+ *     the refusal text is matched at the START of the result text, and a command that ran and failed always
+ *     starts `Exit code <N>`, so it can never match.
+ *  2. The delegate gate's own deny, EDITOR tools only: the gate denies Edit/Write/NotebookEdit, while a Bash
+ *     command that really ran can exit non-zero and print the deny sentence (a grep over this repo does) —
+ *     skipping it as "never ran" would hide a real write from both gates. */
 export function isDeniedEdit(b: AssistantContentBlock, denied: Set<string>): boolean {
-  return typeof b.id === 'string' && denied.has(b.id) && typeof b.name === 'string' && EDITORS.has(b.name)
+  if (typeof b.id !== 'string') return false
+  if (denied.has(REFUSED_PREFIX + b.id)) return true
+  return denied.has(b.id) && typeof b.name === 'string' && EDITORS.has(b.name)
 }
 
 /** The one arming block of a turn, and WHY. `null` from the editor branch means the edit landed

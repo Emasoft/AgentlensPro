@@ -255,8 +255,11 @@ suite('reviewSupervisor — a delegate-gate-denied edit is not work (TRDD-PNB9FN
   })
 
   test('a write-shaped Bash whose error result quotes the deny sentence still counts', () => {
+    // A command that RAN and failed starts its result with `Exit code <N>` (measured, gh#28); the deny sentence it printed later
+    // must not make it look refused.
     const bash = { type: 'tool_use', id: 't3', name: 'Bash', input: { command: 'sed -i s/a/b/ /proj/src/a.ts' } }
-    assert.deepStrictEqual(scanSupervision([assistant([bash]), result('t3', true)], CWD), { work: 1, forks: 0, unreviewed: 1 })
+    const ran = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't3', is_error: true, content: `Exit code 1\nPreToolUse:Edit hook error: ${DELEGATE_DENY_REASON}` }] } })
+    assert.deepStrictEqual(scanSupervision([assistant([bash]), ran], CWD), { work: 1, forks: 0, unreviewed: 1 })
   })
 
 

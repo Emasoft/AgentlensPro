@@ -10,7 +10,7 @@ import {
   REVIEW_GATE_DIRECTIVE, REVIEW_ROLE_RULE, MEASURE_ROLE_RULE, declaredRole, declaredRoleOwnTranscript,
   runMainGate, runReviewGate, agentCannotSpawn, hookAgentCannotSpawn, declaredToolsHaveAgent,
   NO_REVIEW_SENTINEL, NO_REVIEW_SENTINEL_EXAMPLES, workerReturnId, workerWriteDetail, workerDeclaredRole,
-  isTurnStart, readCurrentTurn, isCreditedFork, computeVerdict,
+  isTurnStart, readCurrentTurn, isCreditedFork, computeVerdict, deniedToolUseIds, isDeniedEdit,
 } from '../cli/reviewGate'
 import { PROPOSAL_MARKER, commandWriteReasons } from '../cli/reviewGateTriggers'
 import { runSubagentGate } from '../cli/reviewGate'
@@ -365,7 +365,40 @@ suite('reviewGate — worker writes reach the main gate', () => {
       assert.ok(out.includes('Edit c.ts'))
       assert.ok(out.includes('Edit d.ts'))
       assert.ok(!out.includes('more)'))
+      assert.strictEqual(out.split('Edit a.ts').length, 2, 'a repeated write is listed once')
     })
+  })
+
+  // gh#28: a call refused BEFORE it ran changed nothing on disk, so it is not a worker write.
+  const refusedBash = { type: 'tool_use', id: 'toolu_R1', name: 'Bash', input: { command: 'fastedit create /x/a.ts --content y' } }
+  const errResult = (id: string, text: string): string =>
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true, content: text }] } })
+
+  test('a worker Bash fastedit create refused by a PreToolUse hook is not a write (gh#28)', () => {
+    withWorkers((t, s) => {
+      addWorker(s, 'agent-r1', 'toolu_WR1', 'lean-worker', [userStringLine('go'), assistantLine([refusedBash]), errResult('toolu_R1', 'PreToolUse:Bash hook error: BLOCKED by guard')])
+      assert.strictEqual(workerWriteDetail(t, 'toolu_WR1', CWD), null)
+    })
+  })
+
+  test('control: the same command that RAN and failed (Exit code first) is still reported (gh#28)', () => {
+    withWorkers((t, s) => {
+      addWorker(s, 'agent-r2', 'toolu_WR2', 'lean-worker', [userStringLine('go'), assistantLine([refusedBash]), errResult('toolu_R1', 'Exit code 1\nPreToolUse:Bash hook error: BLOCKED by guard')])
+      assert.ok(workerWriteDetail(t, 'toolu_WR2', CWD) !== null)
+    })
+  })
+
+  test('deniedToolUseIds / isDeniedEdit recognise every refused-before-run text at its start, and only there (gh#28)', () => {
+    const refused = (text: string): boolean => isDeniedEdit(refusedBash, deniedToolUseIds([errResult('toolu_R1', text)]))
+    assert.ok(refused('PreToolUse:Bash hook error: x'))
+    assert.ok(refused('Permission for this command was denied by a built-in Claude Code safety check: x'))
+    assert.ok(refused("The user doesn't want to take this action right now"))
+    assert.ok(!refused('Exit code 1\nPermission for this command was denied by a built-in Claude Code safety check'))
+    assert.ok(!refused("Exit code 1\nThe user doesn't want to take this action"))
+    // a non-error result with the same words is not a refusal
+    const ok = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_R1', is_error: false, content: 'PreToolUse:Bash hook error: x' }] } })
+    assert.ok(!isDeniedEdit(refusedBash, deniedToolUseIds([ok])))
+    assert.ok(isDeniedEdit({ ...refusedBash, name: 'mcp__my-plugin__tool_2' }, deniedToolUseIds([errResult('toolu_R1', 'PreToolUse:mcp__my-plugin__tool_2 hook error: blocked')])))
   })
 
   test('a worker transcript with one torn line still reports the Edit after it', () => {
@@ -1551,10 +1584,21 @@ suite('reviewGate — scanTranscriptLines: a delegate-gate-denied edit does not 
     assert.strictEqual(scan.work?.cause, 'edit')
   })
 
+  // gh#28 main-gate path: a refused non-editor call is not work; the same call that ran is.
+  test('a Bash fastedit create refused by a PreToolUse hook does not arm the main gate (gh#28)', () => {
+    const bash = { type: 'tool_use', id: 'toolu_g1', name: 'Bash', input: { command: 'fastedit create /repo/src/a.ts --content y' } }
+    const refused = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_g1', is_error: true, content: 'PreToolUse:Bash hook error: BLOCKED by guard' }] } })
+    assert.strictEqual(scanTranscriptLines([assistantLine([bash]), refused], CWD).work, null)
+    const ran = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_g1', is_error: true, content: 'Exit code 1\nPreToolUse:Bash hook error: BLOCKED by guard' }] } })
+    assert.ok(scanTranscriptLines([assistantLine([bash]), ran], CWD).work !== null)
+  })
+
   // The gate denies editor tools only; a Bash that RAN, wrote, failed and printed the sentence is work.
   test('a write-shaped Bash whose error result quotes the deny sentence still arms', () => {
     const bash = { type: 'tool_use', id: 'toolu_b1', name: 'Bash', input: { command: 'sed -i s/a/b/ /repo/src/a.ts' } }
-    const scan = scanTranscriptLines([assistantLine([bash]), deniedResult('toolu_b1', true)], CWD)
+    // gh#28: a command that RAN starts `Exit code <N>`; the sentence is quoted later in its output.
+    const ran = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_b1', is_error: true, content: `Exit code 1\nPreToolUse:Edit hook error: ${DELEGATE_DENY_REASON}` }] } })
+    const scan = scanTranscriptLines([assistantLine([bash]), ran], CWD)
     assert.strictEqual(scan.work?.cause, 'write-shaped command')
   })
 
