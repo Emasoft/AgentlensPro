@@ -51,12 +51,106 @@ suite('review-gate triggers: a $VAR/suffix write target resolves through the rec
     assert.strictEqual(commandWriteReason('SP=/tmp/x cat > $SP/f', CWD), 'redirect into $SP/f')
   })
 
-  test('a $SP/$OTHER suffix (an expansion, not a literal) still arms', () => {
-    assert.strictEqual(commandWriteReason('SP=/tmp/x; cat > $SP/$OTHER', CWD), 'redirect into $SP/$OTHER')
+  test('a $SP/$OTHER suffix (an expansion in the LAST component) under a recorded /tmp literal is scratch (gh#22)', () => {
+    assert.strictEqual(commandWriteReason('SP=/tmp/x; cat > $SP/$OTHER', CWD), null)
+  })
+
+  test('a $SP/$OTHER/f suffix (an expansion in a DIRECTORY component) still arms', () => {
+    assert.strictEqual(commandWriteReason('SP=/tmp/x; cat > $SP/$OTHER/f', CWD), 'redirect into $SP/$OTHER/f')
   })
 
   test('a $UNSET/f target with no recorded literal still arms', () => {
     assert.strictEqual(commandWriteReason('cat > $UNSET/f', CWD), 'redirect into $UNSET/f')
+  })
+})
+
+// gh#22: a write target whose DIRECTORY is a literal exempt one (/tmp, /private/tmp, the macOS TMPDIR, /dev/null,
+// the project's reports/ or a *_dev/ folder) is scratch even when its LAST path component holds `$var`, `${var}` or
+// `$(…)`: a read-only diagnostic loop that writes `> /tmp/x-$id.txt` demanded a full review fork before. A variable in a
+// DIRECTORY component still arms unless a same-command literal assignment is substituted first, and every other path
+// outside the repository (`~/.claude` config and rules, any non-temp path) still arms: those writes are reviewable work.
+suite('review-gate triggers: a dynamic LAST path component under a literal exempt directory (gh#22)', () => {
+  // Every PASS row armed on the code before gh#22: the `$` (or, for the macOS TMPDIR rows, the unlisted /var/folders)
+  // made isEphemeralTarget false and only a declared-role worker had the dynamic-name exemption.
+  const PASS = [
+    'for id in a b; do tldr search x > /tmp/claude-hd-$id.txt; done',                     // the loop of the issue comment
+    'for side in a b; do cmd > /tmp/claude-inuse-$side.txt; done',
+    'D=/tmp/x; for side in a b; do cmd > $D/inuse-strict-$side.txt; done',               // $D assigned a literal exempt dir
+    'D=/tmp/x; for i in 1 2; do cmd > ${D}/f-$i.txt; done',                              // braced directory variable
+    'D=reports_dev/x; cmd > $D/a-$i.txt',                                                // relative literal, a *_dev folder
+    'echo x > reports_dev/x/$(date +%s).md',                                              // unquoted: the tokenizer cuts it at `$(`
+    'echo x > "reports_dev/x/$(date +%s).md"',                                           // quoted: seen whole
+    'echo x > /tmp/f-${id}.txt',
+    'echo x > /private/tmp/f-$id.txt',
+    'echo x > /proj/reports_dev/x/$i.md',                                                 // absolute project *_dev folder
+    'echo x > reports/x/y-$i.md',
+    'cmd | tee /tmp/a-$i.txt', 'cp x reports/y-$i.txt', 'mv x /private/tmp/m-${i}.txt', 'touch /tmp/t-$i',
+    'fastedit create reports_dev/sonnet-worker/$(date +%s)-t.md --content x',
+    'fastedit create /tmp/f-$i.md --content x',
+    'echo x > /var/folders/ab/cd1234/T/x.txt',                                             // macOS TMPDIR, literal
+    'echo x > /private/var/folders/ab/cd1234/T/x-$i.txt',                                 // macOS TMPDIR, dynamic name
+    'echo x > /dev/null',
+  ]
+  // The ARM rows hold the new exemption to the decided scope. They also armed before gh#22: each is a control that the
+  // exemption did not reach beyond its rule, not a regression pin.
+  const ARM: [string, string][] = [
+    ['echo x > /tmp/$d/x.txt', 'redirect into /tmp/$d/x.txt'],                 // a variable in a DIRECTORY component
+    ['echo x > /tmp/x-$id/../../src/a.ts', 'redirect into /tmp/x-$id/../../src/a.ts'], // the dynamic part climbs out
+    ['echo x > $D/x-$i.txt', 'redirect into $D/x-$i.txt'],                    // $D never assigned in the command
+    ['for D in /tmp/*; do echo x > $D/f; done', 'redirect into $D/f'],          // a glob loop records no literal values
+    ['D=/tmp/x; D=$X; echo x > $D/a-$i.txt', 'redirect into $D/a-$i.txt'],   // a reassignment deletes the literal
+    ['D=/proj/src; echo x > $D/x-$i.txt', 'redirect into $D/x-$i.txt'],       // assigned, but to a non-exempt directory
+    ['echo x > ' + '~' + '/.claude/settings.json', 'redirect into ' + '~' + '/.claude/settings.json'], // config outside the repo
+    ['echo x > ' + '~' + '/.claude/rules/x-$i.md', 'redirect into ' + '~' + '/.claude/rules/x-$i.md'],
+    ['echo x > /opt/out/x-$i.txt', 'redirect into /opt/out/x-$i.txt'],          // outside the repo, not a temp path
+    ['echo x > /tmp/../etc/x-$i', 'redirect into /tmp/../etc/x-$i'],            // `..` in the directory is normalised first
+    ['echo x > src/x-$i.ts', 'redirect into src/x-$i.ts'],                      // inside the repo
+    ['echo x > /tmp/x/$(printf ../src)/a.ts', 'redirect into /tmp/x/$'],        // a cut `$(…)` holding a `/`
+    ['cp x reports/$(printf ..)', 'cp reports/$'],                              // a cut `$(…)` that spells `..`
+    ['fastedit create src/x-$i.ts --content x', 'fastedit create'],
+    ['echo x > /var/folders/ab/cd1234/C/x.txt', 'redirect into /var/folders/ab/cd1234/C/x.txt'], // the cache dir, not TMPDIR
+    ['echo x > /var/folders/ab/T/x.txt', 'redirect into /var/folders/ab/T/x.txt'],               // a level missing
+  ]
+
+  test('every PASS row is scratch: nothing demands a review', () => {
+    for (const cmd of PASS) {
+      assert.strictEqual(commandWriteReason(cmd, CWD), null, cmd)
+      assert.deepStrictEqual(commandWriteReasons(cmd, CWD), [], cmd)
+    }
+  })
+
+  test('every ARM row still arms with the reason the message prints', () => {
+    for (const [cmd, why] of ARM) assert.strictEqual(commandWriteReason(cmd, CWD), why, cmd)
+  })
+
+  // gh#22, review addition 2: a loop whose values are all literal in the same command is judged value by value (each
+  // value substituted, `..` and `/` resolved by isEphemeralTarget) instead of exempting the file-name variable on faith.
+  test('a for loop over literal values: exempt only when EVERY substituted target stays exempt', () => {
+    assert.strictEqual(commandWriteReason('for v in a b c; do echo > /tmp/x-$v.txt; done', CWD), null, 'all values stay under /tmp')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/$v; done', CWD), null, 'the loop variable as the whole last component')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/$v/f; done', CWD), null, 'a literal value in a DIRECTORY component is resolved too')
+    assert.strictEqual(commandWriteReason('for v in a ../../etc; do echo > /tmp/x/$v; done', CWD), 'redirect into /tmp/x/$v', 'one value escapes /tmp')
+    assert.strictEqual(commandWriteReason('for v in a ../b; do echo > /tmp/x/$v; done', CWD), null, '`../b` is /tmp/b: still under /tmp')
+    assert.strictEqual(commandWriteReason('for v in a /proj/src/f; do echo > /tmp/x-$v; done', CWD), null, 'a value holding `/` is joined, not absolute')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > $v; done', CWD), 'redirect into $v', 'the whole target is the variable: values `a` `b` are in the repo')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/${v}.txt; done', CWD), null, 'braced')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/$v; done; v=../../etc; echo > /tmp/x/$v', CWD), null, 'a plain assignment after the loop drops its values: back to the file-name rule (accepted residual)')
+  })
+
+  test('a for loop over a glob or a substitution records no values: the file-name rule applies', () => {
+    assert.strictEqual(commandWriteReason('for v in /tmp/*; do echo > /tmp/x-$v; done', CWD), null)
+    assert.strictEqual(commandWriteReason('for v in $(ls); do echo > /tmp/x-$v; done', CWD), null)
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > src/$v; done', CWD), 'redirect into src/$v', 'a literal loop does not make a repo path scratch')
+  })
+
+  test('a for loop variable replaces an earlier NAME=literal, so the stale literal is not used', () => {
+    assert.strictEqual(commandWriteReason('D=/tmp/x; for D in src; do echo > $D/f; done', CWD), 'redirect into $D/f')
+    assert.strictEqual(commandWriteReason('D=/proj/src; for D in /tmp/a; do echo > $D/f; done', CWD), null)
+  })
+
+  test('a scratch write chained to a real write reports only the real one', () => {
+    assert.deepStrictEqual(commandWriteReasons('for i in 1 2; do cmd > /tmp/x-$i.txt; done; git commit -m x', CWD), ['git commit'])
+    assert.deepStrictEqual(commandWriteReasons('cmd > /tmp/x-$i.txt; echo y > src/a.ts', CWD), ['redirect into src/a.ts'])
   })
 })
 
@@ -139,7 +233,6 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['S=$(mktemp); echo x > "$S"', 'redirect into $S'],                       // undecidable assignment ⇒ arm
     ['S=/tmp/a; S=$X; echo x > "$S"', 'redirect into $S'],                    // reassignment deletes the resolved value
     ['S=/tmp/a; echo x > "$S/../../etc/x"', 'redirect into $S/../../etc/x'],  // $S/../.. resolves to /etc/x ⇒ arm
-    ['echo x > /tmp/$X', 'redirect into /tmp/$X'],                           // still has a $ after stripping ⇒ arm
     ['echo x > /tmp/../etc/$$', 'redirect into /tmp/../etc/$$'],             // literal `..` escapes /tmp ⇒ arm
     ['echo x >| src/a.ts', 'redirect into src/a.ts'],
     ['S=/tmp/a; cp "$S" src/x', 'cp src/x'],                                  // $S is the FIRST arg, not the target
