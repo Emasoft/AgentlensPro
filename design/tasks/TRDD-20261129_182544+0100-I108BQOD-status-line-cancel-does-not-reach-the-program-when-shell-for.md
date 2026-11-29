@@ -4,7 +4,7 @@ title: Status line cancel does not reach the program when SHELL forks a lone com
 column: backburner
 status: tasked
 created: 2026-11-29T18:25:44+0100
-updated: 2026-11-29T18:25:44+0100
+updated: 2026-11-29T19:06:55+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,3 +26,7 @@ On GitHub Actions ubuntu, /bin/sh -c '<one command>' forks instead of replacing 
 ## Approval log
 
 - 2026-11-29T18:25:44+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Measurements
+
+2026-11-29 CI on ubuntu (PR 41 run 46290337979, Node 22): /bin/sh forks; /bin/bash in place; /bin/dash forks; /usr/bin/dash forks. macOS: sh, zsh, bash, dash all in place. zsh on Linux not measured (absent on the runner).
