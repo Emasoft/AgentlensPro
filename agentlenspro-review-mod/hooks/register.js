@@ -176,6 +176,9 @@ const JANITOR_PROMPT = /^\s*(?:\[janitor-[a-z-]+\]|\/janitor-|\/ai-maestro-janit
 function isJanitorPrompt(prompt) {
   return typeof prompt === "string" && JANITOR_PROMPT.test(prompt)
 }
+function isJanitorTurn(scan, legacyPrompt) {
+  return scan.origin === "janitor" || (scan.origin === undefined && isJanitorPrompt(legacyPrompt))
+}
 // TRDD-IB3SE3R5 significance rule (owner 2026-11-29: "if the turn only contains answers to user questions, and not actual
 // decisions or proposals or changes to the codebase, it should not trigger the review"; "any new decision, either planned,
 // proposed, or actually implemented, must trigger the fork"): token-free. A turn is reviewed when the scanner reports work
@@ -769,9 +772,9 @@ async function rememberSession($, e) {
   await update($, sessionAtom, () => seen)
 }
 
-// The scanner's verdict for the turn. Returns { ok, work, proposal, proposalIndex, decision, actions, reasons } or { ok: false, why }.
+// The scanner returns a verdict (including opener origin when supported), or { ok: false, why }.
 async function scanTurn($, session, ignoreInterruptFloor) {
-  const argv = ["agentlenspro", "review-gate", "--json-verdict", "--transcript", session.transcriptPath]
+  const argv = ["agentlenspro", "review-gate", "--json-verdict", "--transcript", session.transcriptPath, "--turn-opener-origin"]
   if (session.cwd) argv.push("--cwd", session.cwd)
   if (ignoreInterruptFloor) argv.push("--ignore-interrupt-floor")
   let r
@@ -790,7 +793,11 @@ async function scanTurn($, session, ignoreInterruptFloor) {
   // proposals are still reviewed (only decision-only turns go unreviewed until the CLI is updated).
   // actions (TRDD-IB3SE3R5 R2): the consequential actions of the turn, for the repeated-turn check; null from an agentlenspro
   // that does not report them, and then no turn is ever skipped as repeated.
-  return { ok: true, work: v.work, proposal: v.proposal === true, proposalIndex: v.proposalIndex, decision: v.decision === true, actions: Array.isArray(v.actions) ? v.actions : null, reasons: Array.isArray(v.reasons) ? v.reasons : [] }
+  // Only a missing property is the legacy CLI contract; malformed metadata must not trigger the prompt fallback.
+  const rawOrigin = v.scan.origin
+  const origin = !Object.prototype.hasOwnProperty.call(v.scan, "origin") ? undefined
+    : rawOrigin === "janitor" || rawOrigin === "ordinary" ? rawOrigin : "unknown"
+  return { ok: true, origin, work: v.work, proposal: v.proposal === true, proposalIndex: v.proposalIndex, decision: v.decision === true, actions: Array.isArray(v.actions) ? v.actions : null, reasons: Array.isArray(v.reasons) ? v.reasons : [] }
 }
 
 // The working tree as git sees it, read by the harness so the review sees worker writes too.
@@ -1191,7 +1198,6 @@ async function storeForModel($, text, block) {
 // The interrupted turn's review, from a timer: outside the aborted event, so the fork is not cut by it. `mark` is what
 // this turn's last Stop review covered (captured at turn.complete); work it already covered is not reviewed twice.
 async function reviewInterrupted($, prompt, mark, reviewedUsage) {
-  if (isJanitorPrompt(prompt)) return // owner: janitor turns are never reviewed (the scheduler checks too)
   const calls = []
   let heldReport = null // the plain-text report, set once the review ran; held with the usage box until the next Stop
   let verdict = null // "PASS" or "BLOCK" once the review finished AND its report is stored for the model; null = it did not finish
@@ -1201,6 +1207,7 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
     if (!session) { await notReviewedInterrupted($, "no transcript path seen yet"); return }
     const scan = await scanTurn($, session, true)
     if (!scan.ok) { await notReviewedInterrupted($, scan.why); return }
+    if (isJanitorTurn(scan, prompt)) return
     // The significance rule of TRDD-IB3SE3R5 (shouldReview) holds for an interrupted turn too: work, a proposal or a decision.
     if (!shouldReview(scan)) return
     // A turn cut after a Stop review (a BLOCK continuation interrupted before any new work or proposal): that review's
@@ -1401,6 +1408,8 @@ async function reviewAtStop($, e, sink, ctl) {
       scan = await scanTurn($, session, false)
       if (!scan.ok) return await failed(scan.why, `retried once on this stop and failed again (first: ${first})`)
     }
+    // Janitor turns are never measured or reviewed: leave a pending BLOCK for the next non-janitor Stop.
+    if (isJanitorTurn(scan, ctl.legacyPrompt)) return null
     // The engine fires Stop BEFORE the final assistant message of the turn reaches the JSONL, so a text-only proposal turn
     // scans as nothing (measured 2026-11-14: work None, proposal false on a turn whose only message was the proposal, and
     // no measurement ran). The event carries that message: check it here.
@@ -1992,7 +2001,7 @@ export const register = (on, options) => {
     // reported no usage, so it is then a lower bound. The usage of a finished turn or agent is dropped here; Stop and SubagentStop have already read it.
     const reviewedUsage = e && !e.agentId ? reviewedTurn("main", "main") : null
     stepUsage.delete(e && e.agentId ? e.agentId : "main")
-    if (e && e.isAborted && !e.agentId && !isJanitorPrompt(turnPrompt)) { const prompt = turnPrompt; $.clock.after(1500, () => reviewInterrupted($, prompt, mark, reviewedUsage)) }
+    if (e && e.isAborted && !e.agentId) { const prompt = turnPrompt; $.clock.after(1500, () => reviewInterrupted($, prompt, mark, reviewedUsage)) }
     // A subagent's turn is over: its per-agent state goes, unless a block of ours is still waiting for its continuation
     // (whether turn.complete fires between a SubagentStop block and the continuation is not measured, so this cannot reset
     // the round cap mid-loop either way).
@@ -2008,8 +2017,6 @@ export const register = (on, options) => {
   on("classic.Stop", async ($, e, next) => {
     if (!e || e.agent_id) return next(e) // janitor subagents (memory/repair/security chores) are subagents: excluded here
     const sink = displaySink()
-    // Owner: janitor-originated turns (heartbeat, chores) are NEVER reviewed or measured, whatever they wrote or
-    // proposed; no clearPending there, so a pending BLOCK stays for the next non-janitor stop.
     // TRDD-IB3SE3R5 spec (4): EVERY main stop counts toward the continuation limit, janitor turns too (Claude Code counts every
     // stop hook continuation): the count read here is the stops of this turn before this one with no tool call since. A Stop
     // with another prompt id than the last one is a new turn even when no turn.complete came between.
@@ -2018,7 +2025,8 @@ export const register = (on, options) => {
     const quiet = quietStops
     quietStops++
     // next.budget and next.signal decide whether a failed review may be retried on this stop (spec 1, RETRY_MIN_MS).
-    const mine = isJanitorPrompt(turnPrompt) ? null : await reviewAtStop($, e, sink, { budget: next.budget, signal: next.signal, quiet, turnKey })
+    const legacyPrompt = turnPrompt
+    const mine = await reviewAtStop($, e, sink, { budget: next.budget, signal: next.signal, quiet, turnKey, legacyPrompt })
     // Interrupted turns reviewed since the last main-thread Stop (heldAtom; owner complaint 2026-11-15: their boxes printed as
     // many $.ui.log rows with the host prefix, no colour). Put here, oldest first and ahead of this turn's own rows, on the next
     // Stop of ANY kind (a janitor turn writes the display too), and taken from the session state in ONE update, so each box is

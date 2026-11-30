@@ -20,6 +20,13 @@ const reviewForks = (seen: Rig) => seen.forkPrompts.filter((p) => p.includes("RO
 type Action = { tool: string; argv: string[] | null; target: string | null; class: string }
 let turnNo = 0
 
+function expectOriginScan(seen: Rig, interrupted = false): void {
+  expect(seen.scanArgv.length).toBe(1)
+  const argv = seen.scanArgv[0] ?? []
+  expect(argv).toContain("--turn-opener-origin")
+  expect(argv.includes("--ignore-interrupt-floor")).toBe(interrupted)
+}
+
 // One whole main turn: its prompt, its Stop with this final message, its turn.complete. Resolves to the Stop block, or null.
 async function turn($: Engine, msg: string, prompt = "do it"): Promise<string | null> {
   turnNo++
@@ -314,6 +321,77 @@ test("item D with R2: a repeated memgrep write whose reply names a draft it wrot
   await turn($, "Recorded the lesson.")
   await turn($, `Recorded the lesson. ${PICK}`)
   expect(reviewForks(seen)).toBe(2)
+})
+
+const JANITOR_PROMPT = "[janitor-heartbeat]\nrun the stub"
+const FINAL_PROPOSAL = "PROPOSAL FOR ACTION - PLEASE REVIEW\nUpdate src/b.ts."
+
+test("a janitor opener stays exempt after an ordinary handback, work, and a final proposal", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  seen.stopOrigin = "janitor"
+  seen.stopHasWork = true
+  await $.classic.UserPromptSubmit({ ...ENVELOPE, prompt: JANITOR_PROMPT })
+  expect(await turn($, FINAL_PROPOSAL, "worker handback: edited src/b.ts")).toBe(null)
+  expectOriginScan(seen)
+  expect(seen.forkPrompts.length).toBe(0)
+})
+
+test("a janitor opener stays exempt with no captured prompt", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  seen.stopOrigin = "janitor"
+  seen.stopHasWork = true
+  const r = await $.classic.Stop({ ...ENVELOPE, stop_hook_active: false, last_assistant_message: FINAL_PROPOSAL })
+  expect(blockOf(r) ?? null).toBe(null)
+  expectOriginScan(seen)
+  expect(seen.forkPrompts.length).toBe(0)
+})
+
+for (const origin of ["ordinary", "unknown", ""]) {
+  test(`Stop origin ${JSON.stringify(origin)} does not take the latest janitor prompt as a veto`, async ($, on) => {
+    const seen = rig(on, PASS_REPORT)
+    seen.stopOrigin = origin
+    seen.stopHasWork = true
+    await $.classic.UserPromptSubmit({ ...ENVELOPE, prompt: "edit src/b.ts" })
+    expect(await turn($, "Edited src/b.ts.", JANITOR_PROMPT)).toBe(null)
+    expectOriginScan(seen)
+    expect(measureForks(seen)).toBe(1)
+    expect(reviewForks(seen)).toBe(1)
+  })
+}
+
+for (const origin of ["janitor", "ordinary"] as const) {
+  test(`interrupt uses the ${origin} scanner origin despite an opposite captured prompt`, async ($, on) => {
+    const seen = rig(on, PASS_REPORT)
+    seen.interruptOrigin = origin
+    await interruptAndReview($, seen, "turn-1", origin === "janitor" ? "ordinary worker handback" : JANITOR_PROMPT)
+    expectOriginScan(seen, true)
+    const expected = origin === "janitor" ? 0 : 1
+    expect(measureForks(seen)).toBe(expected)
+    expect(reviewForks(seen)).toBe(expected)
+  })
+}
+
+test("an interrupted BLOCK survives an exempt janitor Stop and is rechecked on an ordinary Stop", async ($, on) => {
+  const seen = rig(on, BLOCK_REPORT)
+  seen.interruptOrigin = "ordinary"
+  await interruptAndReview($, seen)
+  expectOriginScan(seen, true)
+  expect(reviewForks(seen)).toBe(1)
+
+  seen.stopOrigin = "janitor"
+  expect(await turn($, FINAL_PROPOSAL, "ordinary worker handback")).toBe(null)
+  expect(seen.displays[0] ?? "").toContain("the edit was not checked")
+  expect(reviewForks(seen)).toBe(1)
+  expect(measureForks(seen)).toBe(1)
+
+  seen.stopOrigin = "ordinary"
+  const block = await turn($, "Acknowledged.")
+  expect(block ?? "").toContain("INTERRUPTED earlier turn found BLOCKERS")
+  expect(block ?? "").toContain("the edit was not checked")
+  expect(reviewForks(seen)).toBe(1)
+  expect(measureForks(seen)).toBe(1)
+  expect(seen.scanArgv.length).toBe(3)
+  for (const argv of seen.scanArgv) expect(argv).toContain("--turn-opener-origin")
 })
 
 // Item J (owner 2026-11-29: "no true new decision is made by the janitor, ever, by design"): janitor turns stay out.

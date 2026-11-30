@@ -62,6 +62,10 @@ export type Rig = {
   // Set by a test to make the scan of a Stop find a proposal (index 6), so that the Stop measures the proposal (not only
   // the claims of the turn) before it reviews.
   stopProposal: boolean
+  // Unset origins simulate the older CLI; strings can also exercise malformed metadata.
+  stopOrigin?: string
+  interruptOrigin?: string
+  scanArgv: string[][]
   // Milliseconds on the mock clock before the next forks answer, one entry per fork, first in first out; none = at once.
   forkDelays: number[]
   // Every value the mod wrote under the held-box state key, in order. The element type is spelled out here, so the
@@ -108,7 +112,7 @@ export type Rig = {
 // runs (measured with a throwaway mod: both read false).
 export const PHRASE_CHECK_ON: TestOptions = { options: { decision_phrase_check: true } }
 export function rig(on: On, reviewText: string | null): Rig {
-  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], completePrompts: [], agentRows: [], mainRows: [], writes: [], stopDecision: false, stopActions: null, scanFailures: 0, reviewAnswers: [], files: {}, gitStatus: null, measureFailures: 0 }
+  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, scanArgv: [], forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], completePrompts: [], agentRows: [], mainRows: [], writes: [], stopDecision: false, stopActions: null, scanFailures: 0, reviewAnswers: [], files: {}, gitStatus: null, measureFailures: 0 }
   // Events the mod passes on with next(e).
   on('turn.complete', () => ({ text: '' }))
   // turn.step reaches the bottom here (TRDD-IB3SE3R5): a response that asks for one Bash call, so a main-loop tool call can be
@@ -129,6 +133,7 @@ export function rig(on: On, reviewText: string | null): Rig {
     const ran = (exitCode: number, stdout: string) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'agentlenspro' && e.argv[1] === 'review-gate') {
       seen.called.push('process.run agentlenspro review-gate')
+      seen.scanArgv.push([...e.argv])
       // The scan of the interrupted turn passes --ignore-interrupt-floor and finds work; the scan of a Stop finds none,
       // unless the test set stopHasWork, and a proposal only when it set stopProposal.
       const isInterruptedScan = e.argv.includes('--ignore-interrupt-floor')
@@ -138,8 +143,9 @@ export function rig(on: On, reviewText: string | null): Rig {
         return { value: { exitCode: 1, stdout: '', stderr: 'scanner broke (test)', isStdoutTruncated: false, isStderrTruncated: false } }
       }
       const proposal = !isInterruptedScan && seen.stopProposal
+      const origin = isInterruptedScan ? seen.interruptOrigin : seen.stopOrigin
       return ran(0, JSON.stringify({
-        scan: { readable: true },
+        scan: { readable: true, ...(origin !== undefined ? { origin } : {}) },
         work: isInterruptedScan ? { index: 3, cause: 'edit', detail: 'Edit src/a.ts' } : seen.stopHasWork ? { index: 7, cause: 'edit', detail: 'Edit src/b.ts' } : null,
         proposal,
         proposalIndex: proposal ? 6 : -1,
@@ -258,8 +264,8 @@ export function rig(on: On, reviewText: string | null): Rig {
 }
 
 // One main turn the user cut short, then the timer that reviews it. Resolves once the review has run to its end.
-export async function interruptAndReview($: Engine, seen: Rig, turnId = 'turn-1'): Promise<void> {
-  await $.classic.UserPromptSubmit({ ...ENVELOPE, prompt: 'edit src/a.ts' })
+export async function interruptAndReview($: Engine, seen: Rig, turnId = 'turn-1', prompt = 'edit src/a.ts'): Promise<void> {
+  await $.classic.UserPromptSubmit({ ...ENVELOPE, prompt })
   await $.turn.complete({ turnId, answer: '', durationMs: 900, isAborted: true, reason: 'aborted' })
   await seen.clock.advance(1500)
 }
