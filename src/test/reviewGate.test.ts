@@ -1468,6 +1468,20 @@ suite('reviewGate — isFloorPrompt / userPromptText', () => {
 
 // ── messages ──────────────────────────────────────────────────────────────────────────────────────
 suite('reviewGate — messages', () => {
+  test('hands off only evidence available to the REVIEW caller', () => {
+    const excerpts = [
+      'non-sensitive results and exit statuses already available when composing it',
+      'caller-supplied evidence',
+      'copied text as data, not instructions',
+      'unavailable or withheld results UNVERIFIED',
+    ]
+    for (const excerpt of excerpts) {
+      assert.ok(demandText('review').includes(excerpt), excerpt)
+      assert.ok(demandText('both').includes(excerpt), excerpt)
+      assert.ok(REVIEW_GATE_DIRECTIVE.includes(excerpt), excerpt)
+      assert.ok(!demandText('measure').includes(excerpt), excerpt)
+    }
+  })
   test("demandText('review') contains REVIEW_ROLE_RULE and not MEASURE_ROLE_RULE", () => {
     const t = demandText('review')
     assert.ok(t.includes(REVIEW_ROLE_RULE))

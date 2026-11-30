@@ -1,10 +1,10 @@
 ---
 trdd-id: U5LN57A5
 title: review-gate the REVIEW fork cannot see its spawning response and reports that turn's actions as missing (GitHub 21)
-column: plan
+column: dev
 status: tasked
 created: 2026-11-19T23:12:47+0100
-updated: 2026-11-30T21:19:38+0100
+updated: 2026-11-30T22:49:16+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,6 +26,8 @@ Source: GitHub issue Emasoft/AgentlensPro 21, https://github.com/Emasoft/Agentle
 - 2026-11-19T23:12:47+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-11-30T20:52:12+0100 — column → verify_assumptions. Verify the remaining legacy handoff gap; the installed warning alone does not establish evidence delivery.
 - 2026-11-30T21:19:38+0100 — column → plan. Record the scoped legacy handoff change, focused tests, and separate runtime acceptance.
+- 2026-11-30T22:49:16+0100 — column → dispatch. Implement the existing legacy-only handoff plan after recording its review corrections; live acceptance stays open.
+- 2026-11-30T22:49:16+0100 — column → dev. Implement the caller instruction and focused propagation regression.
 
 ## Problem
 
