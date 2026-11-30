@@ -1,10 +1,10 @@
 ---
 trdd-id: U5LN57A5
 title: review-gate the REVIEW fork cannot see its spawning response and reports that turn's actions as missing (GitHub 21)
-column: todo
+column: verify_assumptions
 status: tasked
 created: 2026-11-19T23:12:47+0100
-updated: 2026-11-19T23:45:08+0100
+updated: 2026-11-30T20:52:12+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -24,6 +24,7 @@ Source: GitHub issue Emasoft/AgentlensPro 21, https://github.com/Emasoft/Agentle
 ## Approval log
 
 - 2026-11-19T23:12:47+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-11-30T20:52:12+0100 — column → verify_assumptions. Verify the remaining legacy handoff gap; the installed warning alone does not establish evidence delivery.
 
 ## Problem
 
@@ -49,3 +50,7 @@ The links above come from board titles only; read each linked card before using 
 ## Triage
 
 2026-11-19T23:45+0100 mods-expert-developer triage (reports_dev/review-gate-issues/20261119-triage.md, code reading only, no probes): verdict in that report under this id. Repo mod source is 0.7.13, the installed mod 0.7.10; the cited behaviours were re-checked by grep in 0.7.10 (report header), the 320-line register.js diff was not read in full.
+
+## Verification scope
+
+On 2026-11-30 the installed 2.35.0 review-gate --directive warned that the spawning response is invisible and its absence cannot verify a claim. f70e1df7 and 56b7e261 are ancestors of v2.35.0. GitHub 21 remains open after the partial-fix follow-up (comment 7261162463). The warning does not supply unseen results. Verify the non-mod caller handoff separately from the review mod bounded subagent copy. A prompt assertion is not a live check that a reviewer stopped making false absence findings.
