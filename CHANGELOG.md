@@ -6,6 +6,27 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
+## [2.36.0] - 2026-11-29
+
+### Added
+
+- **review-gate:** Chore, decision, design and draft classes in the scanner (TRDD-IB3SE3R5) (125c8350)
+- **review-gate:** Task owner is a decision, bookkeeping tools read-only, memgrep lint a chore (TRDD-IB3SE3R5) (939ef9be)
+- **review-mod:** 0.8.0 - no deferred reviews, continue a passing proposal, significance gate (TRDD-IB3SE3R5) (906c1ad7)
+
+### Fixed
+
+- **review-mod:** Phrase check off until measured, opt-in plugin option (TRDD-IB3SE3R5) (be9a7885)
+
+### Tests
+
+- **review-gate:** Placeholder home paths in the scanner tests (TRDD-IB3SE3R5) (dcaa2e5a)
+
+### Maintenance
+
+- **gitignore:** Ignore credential files (.env, .env.*, id_rsa*, *.pem, *.key) (445de17e)
+- **changelog:** Add cliff.toml, the CHANGELOG is generated with git-cliff (4f4fab46)
+
 ## [2.35.0] - 2026-11-29
 
 ### Added
