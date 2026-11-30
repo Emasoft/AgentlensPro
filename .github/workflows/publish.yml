@@ -412,33 +412,33 @@ jobs:
         run: |
           set -euo pipefail
           VER=$(node -p "require('./package.json').version")
+          SPEC="agentlenspro@$VER"
+          REGISTRY=https://registry.npmjs.org
+          expected_url="$REGISTRY/agentlenspro/-/agentlenspro-$VER.tgz"
+          view_args=(--registry="$REGISTRY/" --prefer-online --fetch-retries=0 --fetch-timeout=5000)
           # RETRY THE TARBALL FETCH, NOT JUST THE METADATA LOOKUP (TRDD-IXMB2JVD).
           #
           # The metadata and the tarball propagate on DIFFERENT schedules, and the metadata wins.
-          # This loop used to retry only `npm view … dist.tarball`, which succeeds within seconds,
-          # and then curl'd the tarball ONCE — so a tarball that had not reached the CDN edge yet
-          # failed the step outright. Measured on the v2.32.0 publish: `npm view` returned 2.32.0
-          # with OIDC provenance and attestations (the publish was completely successful) while
-          # both `curl` and `npm pack` still 404'd on the tarball for minutes afterwards.
+          # The old flow retried only `npm view … dist.tarball`, which succeeds within seconds,
+          # then fetched the tarball ONCE — so a tarball not yet at the CDN edge failed the step.
+          # Measured on the v2.32.0 publish: `npm view` returned 2.32.0 with OIDC provenance and
+          # attestations (the publish was completely successful) while `curl` and `npm pack` still
+          # returned 404 for minutes afterwards.
           #
           # Under `set -euo pipefail` that made a SUCCESSFUL release report as a failed workflow
           # run — the dangerous direction, because the obvious reaction is to re-run the publish,
           # which then dies on E403 cannot-republish and looks like a second, different failure.
-          for i in 1 2 3 4 5; do
-            npm view "agentlenspro@$VER" dist.tarball > /tmp/url.txt 2>/dev/null && break
-            echo "metadata not ready yet (attempt $i) — CDN propagation"; sleep 15
-          done
           # INTEGRITY GATE: PROVE THE PUBLISHED BYTES FROM REGISTRY METADATA (TRDD-JX7DI01O).
           #
           # The tarball fetch below can exhaust its budget on a ~149 MB package and then only
           # warns, which left the registry bytes unproven. The metadata does not depend on the CDN:
           # measured for 2.34.0, `npm view agentlenspro@2.34.0 dist.integrity` returned exactly
           # "sha512-" + base64(sha512 of the local artifact tarball) and dist.shasum equalled its
-          # sha1, live within seconds, while the tarball 404'd on the CDN edge for more than 10
-          # minutes (publish run 44657500944). The local tarball in this job is the verified file
-          # that `npm publish` uploaded unchanged, so equality of the two proves the registry holds
-          # exactly those bytes even when the CDN has not caught up. Retries and `|| true` because
-          # a not-yet-live metadata read must not abort the step under `set -e`.
+          # sha1, live within seconds, while the tarball returned 404 on the CDN edge for more
+          # than 10 minutes (publish run 44657500944). The local tarball in this job is the
+          # verified file that `npm publish` uploaded unchanged, so equality of the two proves the
+          # registry holds exactly those bytes even when the CDN has not caught up.
+          # Bounded lookups and explicit status handling retry not-yet-live metadata under `set -e`.
           shopt -s nullglob
           tgz=(agentlenspro-*.tgz)
           if [ "${#tgz[@]}" -ne 1 ]; then
@@ -448,55 +448,84 @@ jobs:
           want="sha512-$(openssl dgst -sha512 -binary "${tgz[0]}" | openssl base64 -A)"
           got=""
           for i in 1 2 3 4 5; do
-            got=$(npm view "agentlenspro@$VER" dist.integrity 2>/dev/null || true)
-            [ -n "$got" ] && break
-            echo "dist.integrity not readable yet (attempt $i) — registry propagation"; sleep 15
+            if got=$(timeout -k 1s 10s npm view "$SPEC" dist.integrity "${view_args[@]}" 2>/dev/null) && [[ -n "$got" ]]; then
+              break
+            fi
+            got=""
+            echo "dist.integrity not readable yet (attempt $i/5) — registry propagation"
+            if [[ "$i" -lt 5 ]]; then sleep 15; fi
           done
           if [ -z "$got" ]; then
             # Empty means the metadata has not propagated, not that the bytes are wrong: warn here; the
             # step goes red only if the CDN download below also fails, i.e. when nothing at all is
             # proven (a re-run dies on cannot-republish). A downloaded-file sha512 below still proves
             # the bytes if the CDN serves them.
-            echo "::warning::agentlenspro@$VER dist.integrity was not readable after 5 attempts — registry integrity NOT verified from metadata; the downloaded tarball is still hash-checked below if the CDN serves it"
+            echo "::warning::$SPEC dist.integrity was not readable after 5 attempts — registry integrity NOT verified from metadata; the downloaded tarball is still hash-checked below if the CDN serves it"
           elif [ "$got" != "$want" ]; then
-            echo "::error::registry integrity mismatch for agentlenspro@$VER: registry=$got local=$want"
+            echo "::error::registry integrity mismatch for $SPEC: registry integrity did not match the verified local tarball"
             exit 1
           else
-            echo "registry integrity OK: agentlenspro@$VER dist.integrity matches the verified local tarball"
+            echo "registry integrity OK: $SPEC dist.integrity matches the verified local tarball"
           fi
-          # 30 × 20 s = 10 minutes. v2.33.1 (2026-09-01) measured the old 10 × 20 s budget as too
-          # short: the tarball 404'd on the edge for the whole 200 s, the job went red, and the
-          # package was fetchable (HTTP 200, 16/16 executable binaries) minutes later. Propagation
-          # is not a publish failure — so exhausting even this budget is a WARNING when dist.integrity
-          # already proved the bytes, and an error only when nothing was proven. A red run on a landed
-          # publish invites the one reaction that IS destructive (a re-run that dies on cannot-republish).
-          for i in $(seq 1 30); do
-            if curl -fsSL "$(cat /tmp/url.txt)" -o /tmp/published.tgz; then break; fi
-            # a failed curl can leave a partial file, even on the last attempt; it must not reach
-            # the sha512 compare
-            rm -f /tmp/published.tgz
-            echo "tarball not on the CDN edge yet (attempt $i/30) — retrying"; sleep 20
+          # Allow 600 seconds to start and complete retries, plus up to 1s for npm's kill grace.
+          # v2.33.1 (2026-09-01) measured the old 10 × 20 s budget as too short: the tarball returned
+          # 404 on the edge for the whole 200 s, the job went red, and the package was fetchable
+          # (HTTP 200, 16/16 executable binaries) minutes later. Propagation is not a publish failure
+          # — so exhausting this budget is a WARNING when dist.integrity already proved the bytes,
+          # and an error only when nothing was proven. A red run on a landed publish invites the one
+          # reaction that IS destructive (a re-run that dies on cannot-republish).
+          tmpdir=$(mktemp -d)
+          published="$tmpdir/published.tgz"
+          trap 'rm -f -- "$published"; rmdir -- "$tmpdir"' EXIT
+          url=""
+          deadline=$((SECONDS + 600))
+          for ((i = 1; i <= 30; i++)); do
+            left=$((deadline - SECONDS))
+            if [[ "$left" -le 0 ]]; then break; fi
+            if [[ -z "$url" ]]; then
+              lookup=$((left < 10 ? left : 10))
+              if ! url=$(timeout -k 1s "${lookup}s" npm view "$SPEC" dist.tarball "${view_args[@]}" 2>/dev/null) || [[ "$url" != "$expected_url" ]]; then
+                url=""
+              fi
+            fi
+            # A successful command may still produce no URL; only the canonical URL for this exact package/version may reach curl.
+            left=$((deadline - SECONDS))
+            if [[ "$left" -le 0 ]]; then break; fi
+            if [[ -z "$url" ]]; then
+              echo "missing or invalid dist.tarball (attempt $i/30) — registry propagation"
+            else
+              if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time "$left" --output "$published" --url "$url" && [[ -s "$published" ]]; then
+                break
+              fi
+              # A failed curl can leave a partial file; it must not reach the sha512 compare.
+              rm -f -- "$published"
+              echo "tarball unavailable from CDN (attempt $i/30)"
+            fi
+            left=$((deadline - SECONDS))
+            if [[ "$i" -lt 30 && "$left" -gt 0 ]]; then
+              sleep "$((left < 20 ? left : 20))"
+            fi
           done
-          if [ ! -s /tmp/published.tgz ]; then
+          if [ ! -s "$published" ]; then
             if [ -z "$got" ]; then
               # Nothing is proven here: dist.integrity was unreadable AND no tarball was fetched. A green
               # run would claim a check that never happened (TRDD-JX7DI01O), so this one case goes red.
               # The message names the reaction to avoid: re-running the publish dies on cannot-republish (E403).
-              echo "::error::agentlenspro@$VER: registry bytes NOT verified: dist.integrity was unreadable and the tarball was not fetchable within 10 min. Do NOT re-run the publish: if npm view shows $VER it is already published and a re-run fails with E403. Verify by hand: compare npm view agentlenspro@$VER dist.integrity with the sha512 of the npm-tarball artifact."
+              echo "::error::$SPEC registry bytes NOT verified: dist.integrity was unreadable and the tarball URL or download unavailable within the retry budget. Do NOT re-run the publish: if npm view shows $VER it is already published and a re-run fails with E403. Verify by hand: compare npm view $SPEC dist.integrity with the sha512 of the npm-tarball artifact."
               exit 1
             fi
-            echo "::warning::agentlenspro@$VER registry integrity WAS verified (dist.integrity matches the verified local tarball); only CDN availability is unconfirmed: the tarball was not fetchable within 10 min. Verify later with: curl -fsSLo /dev/null \$(npm view agentlenspro@$VER dist.tarball)"
+            echo "::warning::$SPEC registry integrity WAS verified (dist.integrity matches the verified local tarball); only CDN availability is unconfirmed: the tarball URL or download unavailable within the retry budget. Verify later with: curl -fsSLo /dev/null \$(npm view $SPEC dist.tarball)"
             exit 0
           fi
           # The CDN served the file: prove those bytes too, not just the metadata (TRDD-JX7DI01O).
-          fetched="sha512-$(openssl dgst -sha512 -binary /tmp/published.tgz | openssl base64 -A)"
+          fetched="sha512-$(openssl dgst -sha512 -binary "$published" | openssl base64 -A)"
           if [ "$fetched" != "$want" ]; then
-            echo "::error::downloaded agentlenspro@$VER tarball sha512 mismatch: downloaded=$fetched expected=$want"
+            echo "::error::downloaded $SPEC tarball sha512 mismatch: downloaded=$fetched expected=$want"
             exit 1
           fi
-          n=$(tar -tzf /tmp/published.tgz | grep -c 'package/bin-native/.*/' || true)
+          n=$(tar -tzf "$published" | grep -c "package/bin-native/.*/" || true)
           if [ "$n" -ne 16 ]; then
-            echo "::error::published agentlenspro@$VER carries $n bin-native files, expected 16"
+            echo "::error::published $SPEC carries $n bin-native files, expected 16"
             exit 1
           fi
-          echo "registry OK: agentlenspro@$VER carries 16 binaries"
+          echo "registry OK: $SPEC carries 16 binaries"
