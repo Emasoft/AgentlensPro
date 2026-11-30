@@ -4,7 +4,7 @@ title: review-gate a subagent with no Agent tool loses its whole report to the N
 column: todo
 status: tasked
 created: 2026-11-19T23:14:05+0100
-updated: 2026-11-30T18:38:37+0100
+updated: 2026-11-30T19:38:36+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -47,3 +47,7 @@ The links above come from board titles only; read each linked card before using 
 2026-11-19T23:45+0100 mods-expert-developer triage (reports_dev/review-gate-issues/20261119-triage.md, code reading only, no probes): verdict in that report under this id. Repo mod source is 0.7.13, the installed mod 0.7.10; the cited behaviours were re-checked by grep in 0.7.10 (report header), the 320-line register.js diff was not read in full.
 
 2026-11-30 — Verified on the installed npm CLI 2.35.0 with a synthetic Edit transcript: the scanner found the write, the legacy SubagentStop hook released fast-worker with exit 0 and empty stdout, and the general-purpose control returned a block naming the same Edit. src/cli/reviewGate.ts:1305–1335 checks capability before demanding a fork; e26d6a5f, 0ef011dd and 51615ecf are reachable from v2.35.0. This exercises the CLI, not the original reporter session or its parent notification. Separately, in a session with the inline mod 0.7.15 loaded, a restricted fast-worker that wrote a tracked TRDD returned its substantive result after review feedback without the legacy sentinel. No new implementation was needed for the checked paths.
+
+## Acceptance
+
+- [x] Current-mod handback check (2026-11-30): a fast-worker without Agent created project TRDD-P63VA5SH outside scratch. The inline mod reported a NIT-only review and no hold. The first completion notification contained the substantive result, with no legacy sentinel and no resume. The separate installed 2.35.0 CLI check and general-purpose control are in Triage. This does not reconstruct the historical session or identify which legacy hook ran on the live handback.
