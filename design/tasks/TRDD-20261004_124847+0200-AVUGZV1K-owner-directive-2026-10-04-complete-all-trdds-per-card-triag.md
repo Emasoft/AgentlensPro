@@ -4,7 +4,7 @@ title: Owner directive 2026-10-04 complete all TRDDs - per-card triage then work
 column: dev
 status: tasked
 created: 2026-10-04T12:48:47+0200
-updated: 2026-11-29T06:03:07+0100
+updated: 2026-11-30T13:10:07+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: audit
@@ -165,3 +165,4 @@ Environment: the collector was RUNNING but not answering on port 3000 after a 'r
 - Cost and safety rules: a fresh worker per batch (a resumed worker grew from 131k to 301k tokens on 2026-11-28); a unit cap and a deadline before any fan-out; no worktree isolation (about 838 worktrees exist and the worktree detector times out); no cargo or test run while the 1-minute load is above 20; the range secret scan (janitor scripts/lib/staged_secret_scan.py --range) before any push.
 - Still open from the STATE of 2026-10-14 (history below): the setup skill step agent preflight, the Dockerfile lines that copy and run the retired standalone/server.js, and the coverage of scripts/check-dist-contents.js; none re-checked on 2026-11-29.
 - NEXT ACTION: wave 1, a read-only triage of GitHub issues #21 to #28 (report under reports_dev/sonnet-worker/).
+Owner order 2026-11-30, verbatim: “Goal set: complete all TRDDs and fix all issues. Then publish and install the new version.” This supersedes the pending release-authority question above for this campaign: finish the TRDDs and issue fixes first, publish through GitHub trusted publishing, then install the verified new version. No earlier release or unrelated live data or settings changes are authorized by this order.
