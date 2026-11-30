@@ -2243,6 +2243,91 @@ suite('reviewGate — ignoreInterruptFloor and the --json-verdict command line',
     })
   const editInReports = assistantLine([{ type: 'tool_use', name: 'Edit', input: { file_path: '/repo/reports/x.md' } }])
 
+  const classify = (lines: string[], ignoreInterruptFloor = false) =>
+    withTranscript(lines, (file) => computeVerdict({ transcript_path: file, cwd: CWD }, { turnOpenerOrigin: true, ignoreInterruptFloor }))
+  const heartbeatPrompt = '[janitor-heartbeat]\nsynthetic dispatcher'
+  const sendMessage = assistantLine([{ type: 'tool_use', name: 'SendMessage', input: { to: 'worker', message: 'continue' } }])
+
+  test('opener mode: a queue prefix and a later handback do not change a heartbeat opener', async () => {
+    const queue = JSON.stringify({ type: 'queue-operation', operation: 'enqueue', content: '<task-notification>\n<task-id>abc123</task-id>\n<status>completed</status>\n</task-notification>' })
+    const v = await classify([queue, turnStartAt(1, heartbeatPrompt), assistantLine([editBlock]), sendMessage, userTextLine('worker handback')])
+    assert.strictEqual(v.scan.lines, 5, 'the selected turn still includes the queue prefix')
+    assert.deepStrictEqual([v.scan.origin, v.demands, v.work, v.decision], ['janitor', false, null, false])
+  })
+
+  test('opener mode: an ordinary turn keeps its edit and decisions after a mid-turn heartbeat and skill', async () => {
+    const skill = assistantLine([{ type: 'tool_use', name: 'Skill', input: { skill: 'ai-maestro-janitor:janitor-arm' } }])
+    const v = await classify([turnStart, assistantLine([editBlock]), sendMessage, userTextLine(heartbeatPrompt), skill])
+    assert.deepStrictEqual([v.scan.origin, v.demands, v.work?.cause, v.decision], ['ordinary', true, 'edit', true])
+    assert.strictEqual(v.decisionReasons?.some((reason) => reason.includes('SendMessage')), true)
+  })
+
+  test('opener mode: a quoted envelope in the opener and a heartbeat attachment are not janitor origin', async () => {
+    const attachment = JSON.stringify({ type: 'attachment', attachment: { type: 'queued_command', prompt: heartbeatPrompt } })
+    const opener = turnStartAt(1, 'Explain the marker "<command-name>/janitor-arm</command-name>"')
+    const v = await classify([attachment, opener, sendMessage])
+    assert.deepStrictEqual([v.scan.origin, v.demands, v.decision], ['ordinary', true, true])
+  })
+
+  test('opener mode: absent or blank boundary text is unknown and does not suppress work', async () => {
+    for (const opener of [userTextLine(heartbeatPrompt), turnStartAt(1, '  ')]) {
+      const v = await classify([opener, assistantLine([editBlock]), sendMessage, userTextLine(heartbeatPrompt)])
+      assert.deepStrictEqual([v.scan.origin, v.demands, v.work?.cause, v.decision], ['unknown', true, 'edit', true])
+    }
+    const v = computeVerdict({}, { turnOpenerOrigin: true })
+    assert.deepStrictEqual([v.scan.origin, v.scan.readable, v.demands], ['unknown', false, false])
+  })
+
+  test('opener mode: ignoreInterruptFloor uses the older opener when the new prompt is unanswered', async () => {
+    const lines = [turnStart, assistantLine([editBlock]), interrupt, turnStartAt(2, heartbeatPrompt)]
+    const old = await classify(lines, true)
+    assert.deepStrictEqual([old.scan.origin, old.demands, old.work?.cause], ['ordinary', true, 'edit'])
+    const latest = await classify(lines)
+    assert.deepStrictEqual([latest.scan.origin, latest.demands], ['janitor', false])
+    const cleared = await classify([turnStart, assistantLine([editBlock]), interrupt])
+    assert.deepStrictEqual([cleared.scan.origin, cleared.demands, cleared.work], ['ordinary', false, null])
+  })
+
+  test('opener mode: leading janitor slash commands and matching command envelopes qualify', async () => {
+    for (const prompt of [
+      '/janitor-arm',
+      '/ai-maestro-janitor:janitor-memory-write an argument',
+      '<command-name>/ai-maestro-janitor:janitor-arm</command-name>\n<command-message>janitor-arm</command-message>',
+      '<command-message>janitor-arm</command-message>',
+    ]) {
+      const v = await classify([turnStartAt(1, prompt), assistantLine([editBlock])])
+      assert.deepStrictEqual([v.scan.origin, v.demands], ['janitor', false], prompt)
+    }
+    for (const prompt of ['/janitor-arm.example', '<command-name>/janitor-arm</command-message>']) {
+      const v = await classify([turnStartAt(1, prompt), assistantLine([editBlock])])
+      assert.deepStrictEqual([v.scan.origin, v.demands], ['ordinary', true], prompt)
+    }
+  })
+
+  test('the CLI: --turn-opener-origin serializes origin; no flag retains the legacy heartbeat floor', async () => {
+    const lines = [turnStart, assistantLine([editBlock]), userTextLine(heartbeatPrompt)]
+    for (const enabled of [true, false]) {
+      const r = await cli(lines, (file) => ['--json-verdict', '--transcript', file, '--cwd', CWD, ...(enabled ? ['--turn-opener-origin'] : [])])
+      assert.strictEqual(r.code, 0, r.stderr)
+      const v = JSON.parse(r.stdout) as ReturnType<typeof computeVerdict>
+      assert.strictEqual(v.demands, enabled)
+      assert.strictEqual('origin' in v.scan, enabled)
+      if (enabled) assert.strictEqual(v.scan.origin, 'ordinary')
+    }
+  })
+
+  test('the CLI: --turn-opener-origin rejects hook mode, missing transcript and SubagentStop', async () => {
+    for (const args of [
+      (file: string) => ['--transcript', file, '--turn-opener-origin'],
+      () => ['--json-verdict', '--turn-opener-origin'],
+      (file: string) => ['--json-verdict', '--transcript', file, '--turn-opener-origin', '--event', 'SubagentStop'],
+    ]) {
+      const r = await cli([turnStart], args)
+      assert.deepStrictEqual([r.code, r.stdout], [2, ''])
+      assert.match(r.stderr, /^\[review-gate\] --turn-opener-origin[^\n]*\n$/)
+    }
+  })
+
   test('default options: a write then an interrupt entry gives demands false (the interrupt is a floor)', async () => {
     assert.strictEqual(await demands([turnStart, assistantLine([editBlock]), interrupt], false), false)
   })
