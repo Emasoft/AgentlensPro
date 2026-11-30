@@ -503,6 +503,8 @@ export interface AssistantContentBlock {
 }
 interface TranscriptEntry {
   type?: unknown
+  operation?: unknown
+  content?: unknown
   isSidechain?: unknown
   agentId?: unknown
   message?: { content?: AssistantContentBlock[] | string }
@@ -544,7 +546,7 @@ const IS_ERROR_TRUE_RE = /"is_error"\s*:\s*true/
  *    the harness puts around a hook deny is unmeasured; a substring match tolerates any wrapper.
  *  - `REFUSED_PREFIX + id` (gh#28): any tool call refused before it ran, `is_error === true` and the result text
  *    matching `REFUSED_BEFORE_RUN_RE` at its start. */
-export function deniedToolUseIds(lines: string[]): Set<string> {
+export function deniedToolUseIds(lines: string[], onMalformedResult?: () => void): Set<string> {
   const marker = DELEGATE_DENY_REASON.split(' (')[0]
   const ids = new Set<string>()
   for (const line of lines) {
@@ -555,7 +557,11 @@ export function deniedToolUseIds(lines: string[]): Set<string> {
     if (e?.type !== 'user' || !Array.isArray(content)) continue
     for (const b of content) {
       if (b?.type !== 'tool_result' || b.is_error !== true || typeof b.tool_use_id !== 'string') continue
-      const text = resultText(b.content)
+      let text: string
+      try { text = resultText(b.content) } catch {
+        onMalformedResult?.()
+        continue
+      }
       if (text.includes(marker)) ids.add(b.tool_use_id)
       if (REFUSED_BEFORE_RUN_RE.test(text)) ids.add(REFUSED_PREFIX + b.tool_use_id)
     }
@@ -625,69 +631,144 @@ function runsNestedShell(command: string): boolean {
   })
 }
 
-/** What ONE background worker wrote, as the detail of a `worker write` block, or null. The worker's
- *  transcript sits beside the main one at `<base>/subagents/agent-<x>.jsonl`, and its `.meta.json`
- *  holds the tool_use id the return names. Skipped: a janitor agent (its writes are the janitor's, as
- *  everywhere in this file). A ROLED agent (workerDeclaredRole) is scanned like any worker, except that a
- *  target in its same-command `$(mktemp -d)` directory is its scratch, not work (TRDD-QQ2XIIZ6, gh#22). Never
- *  throws: a read or parse error is named on stderr and allowed, because a throw here would wedge the
- *  main session's Stop. */
-export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd: string): string | null {
-  try {
-    const dir = path.join(path.dirname(transcriptPath), path.basename(transcriptPath, '.jsonl'), 'subagents')
-    let meta: { file: string; agentType: string } | null = null
-    for (const file of fs.readdirSync(dir)) {
-      if (!file.endsWith('.meta.json')) continue
-      const m = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8')) as { toolUseId?: unknown; agentType?: unknown }
-      if (m.toolUseId === toolUseId) { meta = { file, agentType: String(m.agentType ?? '') }; break }
+function isSafeWorkerId(id: unknown): id is string {
+  return typeof id === 'string' && id.length >= 1 && id.length <= 128 && !/[^A-Za-z0-9_-]/.test(id)
+}
+
+type WorkerMeta = { toolUseId?: unknown; agentType?: unknown }
+
+/** Review writes in the linked background transcript, or in each plausible candidate if ambiguous. */
+export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd: string, taskId?: string): string | null {
+  if ((toolUseId !== '' && !isSafeWorkerId(toolUseId)) || (taskId !== undefined && !isSafeWorkerId(taskId))) return null
+  if (toolUseId === '' && taskId === undefined) return null
+  const dir = path.join(path.dirname(transcriptPath), path.basename(transcriptPath, '.jsonl'), 'subagents')
+  const diagnosed = new Set<string>()
+  const diagnose = (kind: string, id: string, problem = 'unreadable'): void => {
+    const key = `${id}:${kind}`
+    if (diagnosed.has(key)) return
+    diagnosed.add(key)
+    process.stderr.write(`[review-gate] ${kind} ${problem} for ${id}\n`)
+  }
+  const readErrorCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException)?.code
+  const cache = new Map<string, WorkerMeta | null>()
+  const readMeta = (id: string, known = false): WorkerMeta | null => {
+    const cached = cache.get(id)
+    if (cached !== undefined) {
+      // An ENOENT is silent until the directory listing proves this sidecar exists.
+      if (cached === null && known) diagnose('worker metadata', id)
+      return cached
     }
-    if (meta === null) return null
-    if (JANITOR_AGENT_RE.test(meta.agentType.trim().toLowerCase())) return null
-    const rawLines = fs.readFileSync(path.join(dir, meta.file.replace(/\.meta\.json$/, '.jsonl')), 'utf8').split('\n').filter(Boolean)
-    // A torn last line (the worker is still appending) is skipped: a throw here released the worker's code.
+    let meta: WorkerMeta | null = null
+    try {
+      const value: unknown = JSON.parse(fs.readFileSync(path.join(dir, `agent-${id}.meta.json`), 'utf8'))
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid metadata')
+      meta = value as WorkerMeta
+    } catch (err) {
+      if (known || readErrorCode(err) !== 'ENOENT') diagnose('worker metadata', id)
+    }
+    cache.set(id, meta)
+    return meta
+  }
+  const agentType = (meta: WorkerMeta | null): string =>
+    typeof meta?.agentType === 'string' && meta.agentType.trim() !== '' ? meta.agentType.trim() : 'unknown'
+
+  const selected = new Map<string, WorkerMeta>()
+  const exact = taskId === undefined ? null : readMeta(taskId)
+  // An exact task ID corroborated by the spawn (if present) wins, even if its transcript is clean.
+  const confirmed = exact !== null && (toolUseId === '' || exact.toolUseId === toolUseId)
+  if (taskId !== undefined && exact !== null) selected.set(taskId, exact)
+  if (!confirmed && toolUseId !== '') {
+    let files: string[] = []
+    try { files = fs.readdirSync(dir) } catch (err) {
+      if (readErrorCode(err) !== 'ENOENT') diagnose('worker sidecar directory', toolUseId)
+    }
+    for (const file of files) {
+      const match = /^agent-(.+)\.meta\.json$/.exec(file)
+      if (match === null || !isSafeWorkerId(match[1])) continue
+      const id = match[1]
+      const meta = readMeta(id, true)
+      if (meta !== null && meta.toolUseId === toolUseId) selected.set(id, meta)
+    }
+  }
+  const candidate = !confirmed && (taskId !== undefined || selected.size > 1)
+  const writers = new Map<string, Map<string, Set<string>>>()
+  const sources = new Map<string, string>()
+  for (const [id, meta] of selected) {
+    const type = agentType(meta)
+    if (JANITOR_AGENT_RE.test(type.toLowerCase())) continue
+    let rawLines: string[]
+    try {
+      rawLines = fs.readFileSync(path.join(dir, `agent-${id}.jsonl`), 'utf8').split('\n').filter(Boolean)
+    } catch {
+      diagnose('worker transcript', id)
+      continue
+    }
+    sources.set(id, `${candidate ? 'candidate transcript' : 'transcript'} ${type} (${id})`)
+    // A torn last line (the worker is still appending) is skipped.
     const entries: TranscriptEntry[] = []
     for (const l of rawLines) { try { entries.push(JSON.parse(l) as TranscriptEntry) } catch { /* torn line */ } }
     const firstUser = entries.find((e) => e?.type === 'user')
-    // A declared role no longer skips the worker (TRDD-QQ2XIIZ6, amendment A). Since gh#22 a dynamic last name
-    // under a literal ephemeral directory (a `$(date +%s)` stamp, a loop variable) is exempt for EVERY writer, so
-    // the role relaxes only a target in a same-command `$(mktemp -d)` directory (isMktempTarget); a role fork's
-    // resolvable write outside the ephemeral directories still arms. workerDeclaredRole, not userPromptText: see its WHY.
-    const roleScratch = firstUser !== undefined && workerDeclaredRole(firstUser.message?.content) !== null
-    const denied = deniedToolUseIds(rawLines)
-    const details: string[] = []
+    // A role only relaxes same-command mktemp scratch (TRDD-QQ2XIIZ6, gh#22); malformed prompts cannot claim it.
+    let roleScratch = false
+    try { roleScratch = firstUser !== undefined && workerDeclaredRole(firstUser.message?.content) !== null } catch {
+      diagnose('worker first prompt', id, 'malformed')
+    }
+    const denied = deniedToolUseIds(rawLines, () => diagnose('worker tool result', id, 'malformed'))
     for (const e of entries) {
       const content = e?.message?.content
       if (e?.type !== 'assistant' || !Array.isArray(content)) continue
+      // The prefix cannot occur in a safe ID; missing IDs never identify the same writer across transcripts.
+      const writerKey = isSafeWorkerId(e.agentId) ? e.agentId : `?${id}`
+      const details = writers.get(writerKey) ?? new Map<string, Set<string>>()
+      const record = (reason: string): void => {
+        const from = details.get(reason) ?? new Set<string>()
+        from.add(id)
+        details.set(reason, from)
+        writers.set(writerKey, details)
+      }
       for (const b of content) {
-        if (b?.type !== 'tool_use' || isDeniedEdit(b, denied)) continue
-        if (b.name !== 'Bash') {
-          const w = toolUseWork(b, cwd)
-          if (w !== null) details.push(w.detail)
-          continue
-        }
-        // Each reason of a Bash command is judged on its own, so a card record chained before a real write
-        // does not hide that write. A nested shell string or eval reports ONE reason for all its text
-        // (see the commandWriteReasons shortcut), and that reason may be the record while the write sits
-        // behind it, so nothing is dropped there.
-        // Token-based (runsNestedShell): a quoted mention of bash -c in a card line is not a nested shell,
-        // while a path-qualified shell or a clustered -lc-style option still counts.
-        const command = String(b.input?.command ?? '')
-        const nested = runsNestedShell(command)
-        // TRDD-IB3SE3R5: a worker's global install or build is a chore like the main agent's, so this path uses the scanner's view too.
-        for (const reason of reviewWriteReasons(command, cwd, { roleScratch })) {
-          if (nested || !DEPLOY_OR_RECORD_RE.test(reason)) details.push(reason)
+        if (b?.type !== 'tool_use') continue
+        try {
+          if (isDeniedEdit(b, denied)) continue
+          if (b.name !== 'Bash') {
+            const w = toolUseWork(b, cwd)
+            if (w !== null) record(w.detail)
+            continue
+          }
+          const command = b.input?.command
+          if (typeof command !== 'string') {
+            diagnose('worker tool use', id, 'malformed')
+            continue
+          }
+          // Judge Bash reasons separately so a chore or card record cannot hide a later write.
+          // A nested shell or eval reports only one reason, so that reason cannot safely be dropped.
+          const nested = runsNestedShell(command)
+          for (const reason of reviewWriteReasons(command, cwd, { roleScratch })) {
+            if (nested || !DEPLOY_OR_RECORD_RE.test(reason)) record(reason)
+          }
+        } catch {
+          diagnose('worker tool use', id, 'malformed')
         }
       }
     }
-    const distinct = Array.from(new Set(details))
-    if (distinct.length === 0) return null
-    // gh#23: every distinct item is listed. The first three plus "(+N more)" hid exactly the item that armed the gate, so a reader
-    // could not tell a real write from a misclassified read among the hidden ones.
-    return `${meta.agentType}: ${distinct.join(', ')}`
-  } catch (err) {
-    process.stderr.write(`[review-gate] worker transcript unreadable for ${toolUseId}: ${String(err)}\n`)
-    return null
   }
+  const reports: string[] = []
+  for (const [writerKey, details] of writers) {
+    const writer = writerKey.startsWith('?') ? 'writer unknown' : `writer ${agentType(readMeta(writerKey))} (${writerKey})`
+    const bySources = new Map<string, string[]>()
+    for (const [reason, from] of details) {
+      // Each reason retains exactly the transcripts it came from, not every transcript naming this writer.
+      const key = [...from].join(',')
+      const reasons = bySources.get(key) ?? []
+      reasons.push(reason)
+      bySources.set(key, reasons)
+    }
+    for (const [key, reasons] of bySources) {
+      const provenance = key.split(',').map((id) => sources.get(id)).join(' + ')
+      reports.push(`${provenance}, ${writer}: ${reasons.join(', ')}`)
+    }
+  }
+  return reports.length === 0 ? null : reports.join('; ')
 }
 
 /** Read only the tail of a (possibly huge) transcript; the answer is always near the end. Used by delegateGate only:
@@ -835,19 +916,32 @@ export function readCurrentTurn(transcriptPath: string, opts: CurrentTurnOptions
   }
 }
 
-/** A background worker's RETURN, as the main transcript records it: a `queue-operation` enqueue
- *  whose content is a `<task-notification>` with the spawning Agent's tool_use id and a `<status>`.
- *  Returns that id, or null. The same text is also copied into `user` and `attachment` entries, and
- *  those copies must not count (they would double-count, and other entries can quote the text), so
- *  only the queue-operation shape is accepted. The pre-check keeps JSON.parse off almost every line. */
-export function workerReturnId(line: string): string | null {
-  if (!line.includes('<tool-use-id>')) return null
-  let e: { type?: unknown; operation?: unknown; content?: unknown }
-  try { e = JSON.parse(line) as typeof e } catch { return null }
+/** Only an enqueue owns these IDs. Stop at the status line: result text can quote any tag. */
+function parseWorkerReturn(e: TranscriptEntry): { toolUseId?: string; taskId?: string } | null {
   if (e?.type !== 'queue-operation' || e.operation !== 'enqueue' || typeof e.content !== 'string') return null
-  if (!e.content.trimStart().startsWith('<task-notification>') || !e.content.includes('<status>')) return null
-  const m = /<tool-use-id>([^<\s]+)<\/tool-use-id>/.exec(e.content)
-  return m === null ? null : m[1]
+  const lines = e.content.split(/\r?\n/)
+  if (lines[0] !== '<task-notification>') return null
+  const ids: { toolUseId?: string; taskId?: string } = {}
+  const seen = new Set<string>()
+  for (let i = 1; i < lines.length; i++) {
+    if (/^<status>(completed|failed|stopped)<\/status>$/.test(lines[i])) {
+      return ids.taskId !== undefined || ids.toolUseId !== undefined ? ids : null
+    }
+    const field = /^<(task-id|tool-use-id|output-file)>([^<>]+)<\/\1>$/.exec(lines[i])
+    if (field === null || seen.has(field[1])) return null
+    const [, key, value] = field
+    seen.add(key)
+    if (key === 'output-file') continue // The notification path is not trusted or needed.
+    if (!isSafeWorkerId(value)) return null
+    if (key === 'task-id') ids.taskId = value
+    else ids.toolUseId = value
+  }
+  return null
+}
+
+/** Compatibility view for callers that only use the spawning Agent tool_use ID. */
+export function workerReturnId(line: string): string | null {
+  try { return parseWorkerReturn(JSON.parse(line) as TranscriptEntry)?.toolUseId ?? null } catch { return null }
 }
 
 // ── The shared scan and decision (Stop AND SubagentStop) ─────────────────────────────────────────
@@ -920,7 +1014,7 @@ export interface GateScan {
  *  turn's start, so a review or record write from an earlier turn cannot release this turn's work. WHAT
  *  counts as work is decided in the triggers module; `cwd` is the hook's, for resolving relative write
  *  targets. */
-export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAgentId?: string, workerWrote?: (toolUseId: string) => string | null, ignoreInterruptFloor = false): GateScan {
+export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAgentId?: string, workerWrote?: (toolUseId: string, taskId?: string) => string | null, ignoreInterruptFloor = false): GateScan {
   let work: GateScan['work'] = null
   let lastProposal = -1
   const roles: GateScan['roles'] = { measure: -1, review: -1 }
@@ -945,16 +1039,16 @@ export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAge
     // by workers are not scanned; a heartbeat turn is blocked when a worker returns inside it (intended:
     // that is the 2026-10-09 15:15 case). Without `workerWrote` this branch never runs.
     // a worker that ran in another cwd (a worktree) has its relative targets judged against the main session's cwd.
+    let e: TranscriptEntry
+    try { e = JSON.parse(lines[i]) as TranscriptEntry } catch { continue }
     if (workerWrote !== undefined) {
-      const returned = workerReturnId(lines[i])
+      const returned = parseWorkerReturn(e)
       if (returned !== null) {
-        const detail = workerWrote(returned)
+        const detail = workerWrote(returned.toolUseId ?? '', returned.taskId)
         if (detail !== null) work = { index: i, cause: 'worker write', detail }
         continue
       }
     }
-    let e: TranscriptEntry
-    try { e = JSON.parse(lines[i]) as TranscriptEntry } catch { continue }
     // Sidechain entries are a child agent's turns — their prose must never be scored as the
     // parent's work. EXCEPT a subagent's OWN transcript: every one of its entries is
     // `isSidechain: true` and carries its own `agentId`, so skipping them all made the SubagentStop
@@ -1149,7 +1243,7 @@ export async function runMainGate(input: ReviewGateInput): Promise<string | null
     return null
   }
   // Only the main gate passes workerWrote: a worker's writes are reviewed at its return (see scanTranscriptLines).
-  const scan = scanTranscriptLines(lines, hookCwd(input), undefined, (id) => workerWriteDetail(transcript, id, hookCwd(input)))
+  const scan = scanTranscriptLines(lines, hookCwd(input), undefined, (id, taskId) => workerWriteDetail(transcript, id, hookCwd(input), taskId))
   const demand = decideGate(scan)
   // A demand implies an arming block was found (work or a decision-class action); the second test only narrows
   // the type, so the message can never name a cause the scan did not find (armOf is the later of the two).
@@ -1289,7 +1383,7 @@ export function computeVerdict(input: ReviewGateInput, opts: { ignoreInterruptFl
   const ownAgentId = subagent && typeof input?.agent_id === 'string' ? input.agent_id : undefined
   const scan = subagent
     ? scanTranscriptLines(lines, hookCwd(input), ownAgentId, undefined, ignoreInterruptFloor)
-    : scanTranscriptLines(lines, hookCwd(input), undefined, (id) => workerWriteDetail(transcript, id, hookCwd(input)), ignoreInterruptFloor)
+    : scanTranscriptLines(lines, hookCwd(input), undefined, (id, taskId) => workerWriteDetail(transcript, id, hookCwd(input), taskId), ignoreInterruptFloor)
   if (subagent && subagentExempt(agentType, scan.ownRole)) return noDemand(transcript, lines.length, true)
   const demand = decideGate(scan)
   // TRDD-IB3SE3R5: `decision` is reported beside `work`, never folded into it, so the mod can tell "work null, decision true" (a SendMessage-only turn) from a clean turn.
