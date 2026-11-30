@@ -653,18 +653,15 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
   const cache = new Map<string, WorkerMeta | null>()
   const readMeta = (id: string, known = false): WorkerMeta | null => {
     const cached = cache.get(id)
-    if (cached !== undefined) {
-      // An ENOENT is silent until the directory listing proves this sidecar exists.
-      if (cached === null && known) diagnose('worker metadata', id)
-      return cached
-    }
+    if (cached !== undefined) return cached
     let meta: WorkerMeta | null = null
     try {
       const value: unknown = JSON.parse(fs.readFileSync(path.join(dir, `agent-${id}.meta.json`), 'utf8'))
       if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid metadata')
       meta = value as WorkerMeta
     } catch (err) {
-      if (known || readErrorCode(err) !== 'ENOENT') diagnose('worker metadata', id)
+      if (!known && readErrorCode(err) === 'ENOENT') return null
+      diagnose('worker metadata', id)
     }
     cache.set(id, meta)
     return meta
@@ -672,16 +669,22 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
   const agentType = (meta: WorkerMeta | null): string =>
     typeof meta?.agentType === 'string' && meta.agentType.trim() !== '' ? meta.agentType.trim() : 'unknown'
 
-  const selected = new Map<string, WorkerMeta>()
-  const exact = taskId === undefined ? null : readMeta(taskId)
-  // An exact task ID corroborated by the spawn (if present) wins, even if its transcript is clean.
-  const confirmed = exact !== null && (toolUseId === '' || exact.toolUseId === toolUseId)
-  if (taskId !== undefined && exact !== null) selected.set(taskId, exact)
-  if (!confirmed && toolUseId !== '') {
-    let files: string[] = []
+  let exact = taskId === undefined ? null : readMeta(taskId)
+  let files: string[] = []
+  if (toolUseId !== '' && exact?.toolUseId !== toolUseId) {
     try { files = fs.readdirSync(dir) } catch (err) {
       if (readErrorCode(err) !== 'ENOENT') diagnose('worker sidecar directory', toolUseId)
     }
+    // A sidecar can appear between exact lookup and fallback enumeration; apply exact priority again.
+    if (exact === null && taskId !== undefined && files.includes(`agent-${taskId}.meta.json`)) {
+      exact = readMeta(taskId, true)
+    }
+  }
+  const selected = new Map<string, WorkerMeta>()
+  // An exact task ID corroborated by the spawn (if present) wins, even if its transcript is clean.
+  const confirmed = exact !== null && (toolUseId === '' || exact.toolUseId === toolUseId)
+  if (taskId !== undefined && exact !== null) selected.set(taskId, exact)
+  if (!confirmed) {
     for (const file of files) {
       const match = /^agent-(.+)\.meta\.json$/.exec(file)
       if (match === null || !isSafeWorkerId(match[1])) continue

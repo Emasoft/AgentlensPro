@@ -261,6 +261,26 @@ suite('reviewGate — worker writes reach the main gate', () => {
       assert.deepStrictEqual(diagnostics, ['[review-gate] worker metadata unreadable for a\n'])
     })
   })
+  test('an exact clean sidecar appearing during enumeration still wins', () => {
+    withWorkers((t, s) => {
+      addWorker(s, 'agent-b', 'toolu_same', 'fast-worker', [assistantLine([editBlock])])
+      const nativeFs = require('fs') as typeof fs
+      const readdir = nativeFs.readdirSync
+      let installed = false
+      nativeFs.readdirSync = ((...args: unknown[]) => {
+        if (args[0] === s && !installed) {
+          installed = true
+          addWorker(s, 'agent-a', 'toolu_same', 'lean-worker', [])
+        }
+        return Reflect.apply(readdir, nativeFs, args)
+      }) as typeof readdir
+      try {
+        const line = enqueue(['<task-id>a</task-id>', '<tool-use-id>toolu_same</tool-use-id>', status])
+        assert.strictEqual(decideGate(workerScan(t, line)), null)
+        assert.strictEqual(installed, true)
+      } finally { nativeFs.readdirSync = readdir }
+    })
+  })
   test('identical explicit writer reasons merge across candidates with exact provenance', () => {
     withWorkers((t, s) => {
       const entry = (blocks: unknown[]): string => JSON.stringify({ type: 'assistant', agentId: 'writer', message: { content: blocks } })
