@@ -1,10 +1,10 @@
 ---
 trdd-id: 01V3FOT7
 title: review-gate a subagent with no Agent tool loses its whole report to the NO REVIEW POSSIBLE exit line (GitHub 24)
-column: plan
+column: dispatch
 status: tasked
 created: 2026-11-19T23:14:05+0100
-updated: 2026-11-30T19:56:37+0100
+updated: 2026-11-30T20:02:20+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,6 +26,7 @@ Source: GitHub issue Emasoft/AgentlensPro 24, https://github.com/Emasoft/Agentle
 - 2026-11-19T23:14:05+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-11-30T19:49:51+0100 — column → verify_assumptions. Verify the already shipped fix and current handback evidence without reconstructing the historical session.
 - 2026-11-30T19:56:37+0100 — column → plan. Verification scope and already-shipped evidence defined; no new implementation planned.
+- 2026-11-30T20:02:20+0100 — column → dispatch. Installed CLI controls confirmed; dispatching verification-only acceptance for the already shipped fix.
 
 ## Problem
 
