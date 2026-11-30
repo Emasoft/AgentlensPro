@@ -1,10 +1,10 @@
 ---
 trdd-id: 01V3FOT7
 title: review-gate a subagent with no Agent tool loses its whole report to the NO REVIEW POSSIBLE exit line (GitHub 24)
-column: verify_assumptions
+column: plan
 status: tasked
 created: 2026-11-19T23:14:05+0100
-updated: 2026-11-30T19:49:51+0100
+updated: 2026-11-30T19:56:37+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -25,6 +25,7 @@ Source: GitHub issue Emasoft/AgentlensPro 24, https://github.com/Emasoft/Agentle
 
 - 2026-11-19T23:14:05+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-11-30T19:49:51+0100 — column → verify_assumptions. Verify the already shipped fix and current handback evidence without reconstructing the historical session.
+- 2026-11-30T19:56:37+0100 — column → plan. Verification scope and already-shipped evidence defined; no new implementation planned.
 
 ## Problem
 
@@ -52,3 +53,7 @@ The links above come from board titles only; read each linked card before using 
 ## Acceptance
 
 - [x] Current-mod handback check (2026-11-30): a fast-worker without Agent created project TRDD-P63VA5SH outside scratch. The inline mod reported a NIT-only review and no hold. The first completion notification contained the substantive result, with no legacy sentinel and no resume. The separate installed 2.35.0 CLI check and general-purpose control are in Triage. This does not reconstruct the historical session or identify which legacy hook ran on the live handback.
+
+## Closure verification plan
+
+Verification-only plan for the already shipped fix. (1) Check the three cited fixes are ancestors of v2.35.0 and the integration branch, and confirm the installed CLI version. (2) Feed the same synthetic Edit transcript to the installed scanner and legacy SubagentStop hook. Require scanner demand for the write, fast-worker exit 0 with empty stdout, and a general-purpose control that blocks on the same Edit. (3) Check the separately recorded current-mod first handback for substantive content without the sentinel or a resume. Treat the historic counts as reporter observations, not a replay, and do not infer which legacy hook ran during the live handback. (4) Present the evidence for review and complete through supported stages. Close GitHub 24 only with the two results stated separately. No new runtime change is planned.
