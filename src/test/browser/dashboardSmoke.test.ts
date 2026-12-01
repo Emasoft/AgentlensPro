@@ -327,7 +327,11 @@ const TAB_CONTENT: Array<{ id: string; contentSel: string }> = [
           if (child && child.exitCode === null && child.signalCode === null) {
             const closed = new Promise<void>((res) => child?.on('close', () => res()))
             child.kill('SIGTERM')
-            const graceful = await Promise.race([closed.then(() => true), sleep(5_000).then(() => false)])
+            // Cancel the losing deadline so a prompt child exit does not keep Mocha alive.
+            let graceTimer: ReturnType<typeof setTimeout> | undefined
+            const deadline = new Promise<boolean>((resolve) => { graceTimer = setTimeout(() => resolve(false), 5_000) })
+            const graceful = await Promise.race([closed.then(() => true), deadline])
+              .finally(() => clearTimeout(graceTimer))
             if (!graceful) { child.kill('SIGKILL'); await closed }
           }
           if (child) {
