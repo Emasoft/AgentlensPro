@@ -4,7 +4,7 @@ title: Drop the unused MCP SDK runtime dependency and clear the open Dependabot 
 column: dev
 status: tasked
 created: 2026-11-20T02:12:15+0100
-updated: 2026-12-01T02:45:30+0100
+updated: 2026-12-01T13:53:29+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: security
@@ -17,7 +17,7 @@ mandated-by: none
 approved: true
 approval-judge: main-agent@agentlenspro
 approval-datetime: 2026-11-20T02:12:15+0100
-implementation-commits: [7d5fde63, 773883b2, 30061034]
+implementation-commits: [7d5fde63, 773883b2, 30061034, 435fda87, 79c223ec]
 ---
 
 # Drop the unused MCP SDK runtime dependency and clear the open Dependabot alerts
@@ -27,7 +27,9 @@ implementation-commits: [7d5fde63, 773883b2, 30061034]
 PR #31 merged the SDK move. Local commit 30061034 updates DuckDB and libduckdb-sys to 1.10506.1 and zip to 9.9.0. All four locked release-target graphs show zip on the libduckdb-sys build edge. The locked offline cargo check of agentlens-store and agentlens-digest on macOS ARM64 exited 0; it was not a native release build.
 
 Controlled SDK file selection: offline npm 11.20.0 pack dry-runs returned identical 57-path lists for b0430825 and 45cd3fdb, using the same 20 generated inputs including 16 native entries. Each saved export matched all 2384 tracked Git blob hashes. Sorted path-list SHA-256: 01ad6e11dee3d36f429c7cb10fe31c2356b04e623db8aaf899fd91b4f4406213. This verifies file selection, not historical binary contents or runtime dependency installation.
-NEXT ACTION: Verify locked native release builds. After the DuckDB lockfile fix merges into main, check GitHub alerts 75, 77, 78 and 96; all four remained open at the 2026-12-01 read.
+Local commits 435fda87 and 79c223ec remove the affected npm development paths for alerts 53, 58, 88, 91 and 94. Production resolutions and registry policy are unchanged. The minimatch change scopes overrides to Mocha 11.7.6 and updates the independent TypeScript ESLint path within its declared range. One scripts-disabled frozen install passed. Focused lint, discovery with ignores and one included-file watch rerun passed on each of Node 20.20.2 and 22.23.5. The promoted lockfile matched the tested lockfile byte for byte; the workspace differed only by a comment. UBS exited 0 but reported one scanned file for the two-path invocation. The frozen install checked the YAML pair.
+
+NEXT ACTION: Run the full Node regression suite after a frozen install of the final candidate at the pre-push gate. Verify locked native release builds. After the fixes merge into main, recheck npm alerts 53, 58, 88, 91 and 94 and zip alerts 75, 77, 78 and 96. All nine were open on the December 1 refresh.
 
 SUPERSEDED: The November 20 split normal-only and build-only graph observations are retained. Their empty output does not establish that zip was lockfile-only; neither walk traces paths mixing both edge types.
 
