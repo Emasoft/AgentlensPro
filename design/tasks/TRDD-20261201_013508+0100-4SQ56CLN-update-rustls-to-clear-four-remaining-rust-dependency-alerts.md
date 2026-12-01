@@ -1,10 +1,10 @@
 ---
 trdd-id: 4SQ56CLN
 title: Update Rustls to clear four remaining Rust dependency alerts
-column: backburner
+column: design_ai_review
 status: tasked
 created: 2026-12-01T01:35:08+0100
-updated: 2026-12-01T01:35:08+0100
+updated: 2026-12-01T01:53:26+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: security
@@ -20,6 +20,16 @@ approval-datetime: 2026-12-01T01:35:08+0100
 ---
 
 # Update Rustls to clear four remaining Rust dependency alerts
+
+## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-01
+
+The first scratch batch remains failed. An independent comparison verified Cargo-generated blob 1cf48bbf2e89c72e22cf47284520b4ce83943ca2: only the Rustls version and crates.io checksum change. Four locked release-target graphs independently verified 0.23.46 through ureq on the agentlens-core normal and libduckdb-sys build paths. A locked offline cargo check of agentlens-core on macOS ARM64 exited 0. No native release builds or alert closure are claimed.
+
+NEXT ACTION: Review this design before advancing the card and adopting the exact verified candidate. The tracked lock is still unchanged.
+
+## Adoption plan
+
+Check that the tracked lock remains the DuckDB update from 30061034 and that the candidate matches the verified blob above. Replace only the Rustls version and checksum with the exact generated lines. Stop if the resulting hash differs, any other tracked file changes, or the whitespace check fails. Commit the lockfile separately. Native release builds must use the reviewed lock. Recheck alerts 71, 72, 73 and 95 after this Rustls update merges into main; do not dismiss them.
 
 ## Scope
 
@@ -37,3 +47,5 @@ The first scratch batch was rejected: the byte check passed, but the graph valid
 ## Approval log
 
 - 2026-12-01T01:35:08+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-01T01:53:25+0100 — column → design. Recorded exact adoption scope and verified assumptions
+- 2026-12-01T01:53:26+0100 — column → design_ai_review. Design and stop conditions ready for review
