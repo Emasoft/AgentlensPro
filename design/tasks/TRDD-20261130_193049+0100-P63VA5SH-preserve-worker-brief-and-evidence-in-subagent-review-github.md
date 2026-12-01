@@ -1,10 +1,10 @@
 ---
 trdd-id: P63VA5SH
 title: Preserve worker brief and evidence in subagent review (GitHub 37)
-column: backburner
+column: design_ai_review
 status: tasked
 created: 2026-11-30T19:30:49+0100
-updated: 2026-11-30T19:30:50+0100
+updated: 2026-12-01T05:01:44+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -38,3 +38,9 @@ agentlenspro-review-mod/hooks/register.js:1540–1549 and :1694–1742 separatel
 ## Approval log
 
 - 2026-11-30T19:30:49+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-01T05:01:44+0100 — column → design. Start the narrowly scoped row-copy correction on this already mandated standalone card.
+- 2026-12-01T05:01:44+0100 — column → design_ai_review. The main harness measured six assumptions and passed the proposal with exact-anchor, joined verification, and boundary controls required.
+
+## First increment design
+
+Change only boundedRows in the review mod and its focused review-view fixture. Keep the first formatted row and a contiguous newest suffix within 120,000 UTF-16 code units, including every join separator and omission marker. Charge the marker again after each eviction. If no newest row fits whole, retain its head and tail within the remaining allowance, reserving room before any aggregate first-row cut; disclose row and part cuts without promising every part marker remains visible. Render a single row once. Tests assert both result markers inside the bounded conversation, exact fit, a 9-to-10 omission count transition, and truthful truncation. Hold and routing logic do not change. This does not establish full model input capacity, invisible parent corrections, or packaged-host behavior; all acceptance boxes remain open.
