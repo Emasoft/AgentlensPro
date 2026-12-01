@@ -4,7 +4,7 @@ title: Update Rustls to clear four remaining Rust dependency alerts
 column: dev
 status: tasked
 created: 2026-12-01T01:35:08+0100
-updated: 2026-12-01T02:13:32+0100
+updated: 2026-12-01T02:55:49+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: security
@@ -17,6 +17,7 @@ mandated-by: none
 approved: true
 approval-judge: main-agent@agentlenspro
 approval-datetime: 2026-12-01T01:35:08+0100
+implementation-commits: [307cf24a7b6203eed5abda73e91efee8adfc5ede]
 ---
 
 # Update Rustls to clear four remaining Rust dependency alerts
@@ -25,7 +26,7 @@ approval-datetime: 2026-12-01T01:35:08+0100
 
 The first scratch batch remains failed. An independent comparison verified Cargo-generated blob 1cf48bbf2e89c72e22cf47284520b4ce83943ca2: only the Rustls version and crates.io checksum change. Four locked release-target graphs independently verified 0.23.46 through ureq on the agentlens-core normal and libduckdb-sys build paths. A locked offline cargo check of agentlens-core on macOS ARM64 exited 0. No native release builds or alert closure are claimed.
 
-NEXT ACTION: Adopt and commit the exact verified Rustls lockfile candidate using the plan below. The tracked lock is still unchanged. Native release builds and remote alert verification remain pending.
+NEXT ACTION: Rustls 0.23.46 is committed locally in 307cf24a. Verify locked native release builds before tagging. Recheck alerts 71, 72, 73 and 95 after the Rustls fix merges into main; do not dismiss them.
 
 ## Adoption plan
 
@@ -39,9 +40,9 @@ The first scratch batch was rejected: the byte check passed, but the graph valid
 
 ## Acceptance
 
-- [ ] Independently verify the exact candidate bytes and registry checksum; only Rustls version and checksum may change without further review. Preserve the DuckDB, libduckdb-sys and zip resolutions.
-- [ ] Verify 0.23.46 on both the normal and build paths in the locked graphs for all four release targets. Compare distinct versions and actual edges rather than counting repeated graph roots. Stop on the first verification failure.
-- [ ] Run a locked macOS ARM64 cargo check of agentlens-core from the same candidate and matching root package.json, with fresh load and disk guards and the data cap. This does not certify native release builds.
+- [x] Independently verify the exact candidate bytes and registry checksum; only Rustls version and checksum may change without further review. Preserve the DuckDB, libduckdb-sys and zip resolutions.
+- [x] Verify 0.23.46 on both the normal and build paths in the locked graphs for all four release targets. Compare distinct versions and actual edges rather than counting repeated graph roots. Stop on the first verification failure.
+- [x] Run a locked macOS ARM64 cargo check of agentlens-core from the same candidate and matching root package.json, with fresh load and disk guards and the data cap. This does not certify native release builds.
 - [ ] Commit only the verified generated lockfile. Confirm alert status after the Rustls fix merges into main; do not dismiss alerts as a substitute.
 
 ## Approval log
