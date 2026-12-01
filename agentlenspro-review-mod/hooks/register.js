@@ -1109,7 +1109,7 @@ function reviewPrompt({ interrupted, lastMessage, scan, measure, pending, git, r
     // Issues #21 and #32: a reviewer shown a cut copy reported what it was not shown as not done, and stated that as checked,
     // or raised a finding only the cut part would settle. Only where the mod built the copy and left something out; the main
     // thread fork reads its conversation, not a copy.
-    cutNote ? `THE COPY SHOWN TO YOU IS INCOMPLETE: ${cutNote}. What it leaves out is not evidence that something did not happen: a message, a tool call or the end of a result you were not shown may exist. Never state as fact, or mark as checked or VERIFIED, that the agent did not do, run, send or write something the shown copy does not cover; a finding that rests only on a part you were not shown says "unverifiable from the review view" and is a NIT at most.` : "",
+    cutNote ? `THE COPY SHOWN TO YOU IS INCOMPLETE: ${cutNote}. What it leaves out is not evidence that something did not happen: a message, a tool call or the end of a result you were not shown may exist. Never state as fact, or mark as checked or VERIFIED, that the agent did not do, run, send or write something the shown copy does not cover; ${subject ? "a question answerable only from evidence you were not shown says \"unverifiable from the review view\" and is labeled PARENT-VERIFY" : "a finding that rests only on a part you were not shown says \"unverifiable from the review view\" and is a NIT at most"}.` : "",
     lastMessage ? `Its final message${subject ? "" : " to the user"} was:\n<<<\n${lastMessage}\n>>>` : "",
     // decision (TRDD-IB3SE3R5 amendment A): the third reason a turn is reviewed; false from an agentlenspro that does not report it.
     `Scanner: work = ${scan.work ? `${scan.work.cause} — ${scan.work.detail}` : "none"}; proposal = ${scan.proposal}; decision = ${scan.decision === true}.`,
@@ -1128,9 +1128,10 @@ function reviewPrompt({ interrupted, lastMessage, scan, measure, pending, git, r
     // from machine to machine and this mod ships to every user (orchestrator decision 2026-11-29). The fallback of the line
     // above stays reachable.
     "Every command a finding gives (SETTLE WITH, or one to read or search files) obeys the tool rules in effect in the reviewed session (the user's CLAUDE.md and rules files, where the conversation shows them): where those rules name the tools allowed for reading and searching files, use only those. Use absolute paths, never cd, and never cut a command's output (no head, tail or cut). When no allowed tool can settle a check, write that instead of a command.",
+    subject ? "Use PARENT-VERIFY only for questions answerable only from evidence unavailable in the review view. State the question and what evidence the parent should check. Do not infer absence from the view, and never downgrade an independently supported defect to PARENT-VERIFY, even when the copy is clipped." : "",
     "OUTPUT FORMAT: plain text, exactly these lines and nothing else. No preamble, no markdown headings or bold, no restating the question; every item is exactly one line; the separator is \" — \".",
     "Line 1: exactly \"VERDICT: PASS\" or \"VERDICT: BLOCK\" (BLOCK only when at least one finding is a BLOCKER).",
-    "Then numbered findings, one per line: N. [BLOCKER|SHOULD-FIX|NIT] <claim> — <evidence> — <fix>",
+    `Then numbered findings, one per line: N. [BLOCKER|SHOULD-FIX|NIT${subject ? "|PARENT-VERIFY" : ""}] <claim> — <evidence> — <fix>`,
     "Then: NOT-DO: <the strongest reason NOT to have done what the turn did, one line>",
     "Then: WRONG-IF: <the most likely way it is wrong, one line>",
     "Last line: \"WEAKEST LINK: <one sentence> — SETTLE WITH: <one command>\".",
@@ -1641,13 +1642,13 @@ function declaresReviewRole(text) {
   return /^(?:Your directive: )?ROLE: (?:REVIEW|MEASURE)(?![\w-])/.test(line.trimStart())
 }
 
-// A finding line of a report (BLOCKER, SHOULD-FIX or NIT). Every finding is reported; only a BLOCKER or SHOULD-FIX holds the subagent (hasHoldFindings below).
-const FINDING_LINE = /^(?:\d+[.)]\s*)?\[?(?:BLOCKER|SHOULD-FIX|NIT)\]?(?=[\s:—–-]|$)/
+// PARENT-VERIFY asks the parent to check evidence the reviewer cannot see. Report it without adding it to HOLD_LINE.
+const FINDING_LINE = /^(?:\d+[.)]\s*)?\[?(?:BLOCKER|SHOULD-FIX|NIT|PARENT-VERIFY)\]?(?=[\s:—–-]|$)/
 function hasFindings(text) {
   return String(text).split("\n").some((l) => FINDING_LINE.test(l.replace(/\*\*/g, "").trim().replace(/^(?:[#>]+\s*|[-•]\s+)/, "")))
 }
-// A finding that HOLDS the subagent (TRDD-U38HC114): BLOCKER or SHOULD-FIX. A NIT alone does not hold it: a hold costs the
-// subagent one more turn and one more review, and a NIT-only report goes to the parent instead.
+// A finding that HOLDS the subagent (TRDD-U38HC114): BLOCKER or SHOULD-FIX. A hold costs another turn and review;
+// a report with only non-holding findings goes to the parent instead.
 const HOLD_LINE = /^(?:\d+[.)]\s*)?\[?(?:BLOCKER|SHOULD-FIX)\]?(?=[\s:—–-]|$)/
 function hasHoldFindings(text) {
   return String(text).split("\n").some((l) => HOLD_LINE.test(l.replace(/\*\*/g, "").trim().replace(/^(?:[#>]+\s*|[-•]\s+)/, "")))
@@ -1921,7 +1922,7 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     // gate (tool.call) reviews that agent BEFORE the call instead, where a refusal does reach it.
     const handedBack = !atHandback && ctx.eventMessage === null && lastMessage !== null
     const outcome = !findings ? "it passed with no findings"
-      : !hold ? "its only findings are NITs, so it was not held: these findings are for its parent"
+      : !hold ? "it passed with non-holding findings: these findings are for its parent"
       : atHandback ? "its SubagentHandback was refused once with these findings; it can fix each one or state why it rejects it, then hand back again"
       : handedBack ? "it ended with SubagentHandback, which ends its run, so it was not blocked: these findings are for its parent"
       : res.block ? "the subagent was blocked once with these findings (verdict BLOCK)"
@@ -1931,7 +1932,7 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     logLines($, plainReport(report).join("\n"), { to: "debug" })
     await storeForModel($, report, false)
     if (!findings) { $.ui.status(`review: ${tag} PASS`); return null }
-    if (!hold) { $.ui.status(`review: ${tag} PASS with NITs only; not held, they go to the parent`); return null }
+    if (!hold) { $.ui.status(`review: ${tag} PASS with non-holding findings; they go to the parent`); return null }
     if (handedBack) { $.ui.status(`review: ${tag} has findings; it handed back, so they go to the parent`); return null }
     if (atHandback) {
       $.ui.status(`review: ${tag} handback refused once (round ${st.rounds}/${SUBAGENT_MAX_ROUNDS})`)
