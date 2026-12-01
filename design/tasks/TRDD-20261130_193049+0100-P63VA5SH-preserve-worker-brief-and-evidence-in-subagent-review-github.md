@@ -4,7 +4,7 @@ title: Preserve worker brief and evidence in subagent review (GitHub 37)
 column: dev
 status: tasked
 created: 2026-11-30T19:30:49+0100
-updated: 2026-12-01T05:08:15+0100
+updated: 2026-12-01T06:19:12+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -18,6 +18,7 @@ approved: true
 approval-judge: main-agent@agentlenspro
 approval-datetime: 2026-11-30T19:30:49+0100
 relevant-rules: [1.1]
+implementation-commits: [c6426bcfe037fd99d924167cbe9c2f5af5957d7a]
 ---
 
 # Preserve worker brief and evidence in subagent review (GitHub 37)
@@ -49,3 +50,7 @@ agentlenspro-review-mod/hooks/register.js:1540–1549 and :1694–1742 separatel
 ## First increment design
 
 Change only boundedRows in the review mod and its focused review-view fixture. Keep the first formatted row and a contiguous newest suffix within 120,000 UTF-16 code units, including every join separator and omission marker. Charge the marker again after each eviction. If no newest row fits whole, retain its head and tail within the remaining allowance, reserving room before any aggregate first-row cut; disclose row and part cuts without promising every part marker remains visible. Render a single row once. Tests assert both result markers inside the bounded conversation, exact fit, a 9-to-10 omission count transition, and truthful truncation. Hold and routing logic do not change. This does not establish full model input capacity, invisible parent corrections, or packaged-host behavior; all acceptance boxes remain open.
+
+## First increment evidence
+
+Commit c6426bcfe037fd99d924167cbe9c2f5af5957d7a changes only the review copy and its focused fixtures. With the same review-view.test.ts, the old hook failed on the missing newest head and the 11-message omission marker; the candidate passed all 11 cases, including exact fit and Unicode edges. The baseline run did not report a Unicode case result. The scoped UBS scan found zero critical issues and zero warnings. This proves local copy behavior, not host delivery, whole-request token capacity, missing-evidence routing, or packaged-host acceptance. All acceptance boxes remain open; no installer or lifecycle script changed (PRRD G1.1).
