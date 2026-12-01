@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - 'release-preflight/**'
     tags:
       - 'v*'
   # Re-run the npm publish WITHOUT re-tagging (e.g. after configuring the
@@ -19,6 +21,8 @@ env:
 
 jobs:
   package:
+    # Preflight shares the native matrix without creating a release or attestation.
+    if: startsWith(github.ref, 'refs/heads/release-preflight/') == false && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     # Waits for every native runner's binaries — the tarball packed below CONTAINS them, so a
     # missing leg must block the release rather than ship a package that silently falls back to
     # the TS server on that platform.
@@ -244,7 +248,7 @@ jobs:
   # versus ~30 MB / ~96 MB if only the matching platform were fetched. `strip -S` was measured to
   # save 0 bytes — the statically linked DuckDB is the size and it does not compress away.
   build-binaries:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-preflight/'))
     strategy:
       fail-fast: false
       matrix:
@@ -278,7 +282,8 @@ jobs:
           toolchain: stable
 
       - name: Build alcore/alstore/alscan/allogscan (release)
-        run: cargo build --release --manifest-path rust-core/Cargo.toml
+        # Fail if the committed lockfile would change during a release build.
+        run: cargo build --locked --release --manifest-path rust-core/Cargo.toml
 
       # No Node/pnpm on this runner: it builds Rust and uploads bytes. Nothing here runs npm.
       #
@@ -311,8 +316,8 @@ jobs:
     timeout-minutes: 15
     # Tag pushes publish; workflow_dispatch re-runs a publish without re-tagging
     # (first-release bootstrap: the v1.0.0 tag fired before the npmjs trusted
-    # publisher existed).
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    # publisher existed). Preflight refs are build-only even on manual dispatch.
+    if: startsWith(github.ref, 'refs/heads/release-preflight/') == false && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     permissions:
       id-token: write  # Required for npm Trusted Publishing (OIDC — no stored secret)
       contents: read
