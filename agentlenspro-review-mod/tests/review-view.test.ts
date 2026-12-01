@@ -93,16 +93,76 @@ test('#21: a subagent turn longer than the copy says how many messages were left
   expect(prompt).not.toContain('[... cut at')
 })
 
-test('#21: a newest message that does not fit in the copy is named as left out, never as an earlier one', async ($, on) => {
+// Assert on the bounded conversation, not on the final message echoed separately in the prompt.
+function reviewCopy(prompt: string): string {
+  const copy = prompt.match(/conversation \(the harness's bounded copy of its messages, oldest first\):\n<<<\n([\s\S]*?)\n>>>/)
+  expect(Boolean(copy)).toBe(true)
+  return copy?.[1] ?? ''
+}
+
+const textRow = (text: string): SessionMessage => ({ role: 'assistant', text, toolUses: [] })
+
+test('#37: oversized newest message keeps both edges of its visible evidence inside the cap', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
-  // One assistant message with 16 results of about 7,900 chars: about 127,000 chars, more than ROWS_MAX 120000 on its own.
-  const uses = Array.from({ length: 16 }, (_, i) => ({ tool_use_id: `u${i + 1}`, tool: 'Bash', input: { command: `run u${i + 1}` }, text: `BIG-${i + 1} ${'z'.repeat(7900)}` }))
+  // One assistant message with 16 results of about 7,900 chars: more than ROWS_MAX 120000 on its own.
+  const uses = Array.from({ length: 16 }, (_, i) => ({
+    tool_use_id: `u${i + 1}`, tool: 'Bash', input: { command: `run u${i + 1}` },
+    // The per-result marker at row offset ~93K lands inside the aggregate cut.
+    text: `${i === 0 ? 'BIG-HEAD ' : ''}${'z'.repeat(i === 11 ? 8200 : 7900)}${i === 15 ? ' BIG-TAIL' : ''}`,
+  }))
   const prompt = await subagentPrompt($, seen, [FIRST, { role: 'assistant', text: '', toolUses: uses }])
-  const gap = 'the one message after the first prompt not shown, the newest included: the newest does not fit in this 120000-char copy'
-  expect(prompt).toContain(`\n[... ${gap}]`)
-  expect(prompt).toContain(`${INCOMPLETE}${gap}. What it leaves out`)
-  expect(prompt).not.toContain('earlier messages not shown')
-  expect(prompt).not.toContain('BIG-1 ')
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('BIG-HEAD ')
+  expect(copy).toContain(' BIG-TAIL')
+  expect(copy).toContain('[... cut at row level: newest row]')
+  expect(copy).not.toContain('[... cut at 6000 of 8200 chars')
+  expect(copy).not.toContain('earlier messages not shown')
+  expect(copy.length).toBe(120000)
+  expect(prompt).toContain(`${INCOMPLETE}newest row cut at row level`)
+  expect(prompt).toContain('row-level cuts may hide some part-cut markers')
+  expect(prompt).toContain(NOT_FACT)
+})
+
+test('#37: exact fit counts every row separator without cutting a row', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  // 20-unit first row + 59 * (14 + 2000) + (14 + 1140) = 120000.
+  const full = Array.from({ length: 59 }, () => textRow('x'.repeat(2000)))
+  const prompt = await subagentPrompt($, seen, [FIRST, ...full, textRow(`FIT-END ${'y'.repeat(1132)}`)])
+  const copy = reviewCopy(prompt)
+  expect(copy.length).toBe(120000)
+  expect(copy).toContain('FIT-END ')
+  expect(prompt).not.toContain(INCOMPLETE)
+})
+
+test('#37: an omission count growing from nine to ten charges the longer marker', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const old = Array.from({ length: 9 }, () => textRow('a'.repeat(2000)))
+  const evictAtTen = textRow(`EVICT-AT-TEN ${'b'.repeat(1987)}`)
+  const full = Array.from({ length: 58 }, () => textRow('c'.repeat(2000)))
+  // After evicting the short row, 119964 units remain: gap 9 costs 36, but gap 10 costs 37.
+  const newest = textRow(`GAP-END ${'d'.repeat(1096)}`)
+  const prompt = await subagentPrompt($, seen, [FIRST, ...old, textRow('SHORT-ROW'), evictAtTen, ...full, newest])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('[... 11 earlier messages not shown]')
+  expect(copy).not.toContain('SHORT-ROW')
+  expect(copy).not.toContain('EVICT-AT-TEN ')
+  expect(copy).toContain('GAP-END ')
+  expect(copy.length <= 120000).toBe(true)
+})
+
+test('#37: row-level cuts keep Unicode surrogate pairs intact at both edges', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  // Each original result is below the part cap; both aggregate cut points bisect a valid pair.
+  const pairs = '\u{1F9EA}'.repeat(3950)
+  const uses = Array.from({ length: 16 }, (_, i) => ({
+    tool_use_id: `u${i + 1}`, tool: 'Bash', input: { command: 'run' },
+    text: pairs + (i === 0 || i === 15 ? 'x' : ''),
+  }))
+  const prompt = await subagentPrompt($, seen, [FIRST, { role: 'assistant', text: '', toolUses: uses }])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('[... cut at row level: newest row]')
+  expect(copy.length).toBe(119998)
+  expect(/[\uD800-\uDFFF]/u.test(copy)).toBe(false)
 })
 
 test('#21: the interrupted-turn fallback says which messages its JSON leaves out', async ($, on) => {

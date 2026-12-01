@@ -1712,32 +1712,72 @@ function rowView(r, isFirst = false) {
 // says what the copy leaves out (messages not shown, parts cut), null when it leaves out nothing. Issue #21: the reviewer is
 // told (reviewPrompt), so it does not report a message or a result tail it was not shown as one that does not exist.
 function boundedRows(rows) {
+  const sep = "\n\n"
+  const gap = (n) => n > 0 ? `${n} earlier messages not shown` : null
+  const gapCost = (n) => n > 0 ? `[... ${gap(n)}]`.length + sep.length : 0
+  const rowCuts = []
+  const fitRow = (text, limit, label) => {
+    if (text.length <= limit) return text
+    const mark = `\n[... cut at row level: ${label}]\n`
+    const keep = limit - mark.length
+    const tail = Math.floor(keep / 4)
+    let headEnd = keep - tail
+    let tailStart = text.length - tail
+    // Move the cuts inward so they keep valid surrogate pairs intact without using extra room.
+    const splitsPair = (at) => {
+      const high = text.charCodeAt(at - 1)
+      const low = text.charCodeAt(at)
+      return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff
+    }
+    if (splitsPair(headEnd)) headEnd--
+    if (splitsPair(tailStart)) tailStart++
+    rowCuts.push(label)
+    return text.slice(0, headEnd) + mark + text.slice(tailStart)
+  }
   // The first prompt is the brief, where the tool rules the agent works under are often pasted: issue #33 binds the
   // reviewer to them, so it keeps up to FIRST_PROMPT_MAX chars, head and tail (rowView).
   const first = rowView(rows[0], true)
-  const tail = []
-  let size = first.text.length
+  const last = rows.length - 1
+  let firstText = first.text
   let cuts = first.cuts
-  for (let i = rows.length - 1; i >= 1; i--) {
-    const v = rowView(rows[i])
-    if (size + v.text.length > ROWS_MAX) break
-    tail.unshift(v.text)
-    size += v.text.length
-    cuts += v.cuts
+  const kept = [] // newest first until rendering
+  if (last === 0) {
+    firstText = fitRow(firstText, ROWS_MAX, "first/only row")
+  } else {
+    const newest = rowView(rows[last])
+    let size = firstText.length
+    // Keep a contiguous recent suffix; count every separator inside the cap.
+    for (let i = last; i >= 1; i--) {
+      const v = i === last ? newest : rowView(rows[i])
+      if (size + sep.length + v.text.length > ROWS_MAX) break
+      kept.push(v)
+      size += sep.length + v.text.length
+      cuts += v.cuts
+    }
+    while (kept.length && size + gapCost(last - kept.length) > ROWS_MAX) {
+      const v = kept.pop()
+      size -= sep.length + v.text.length
+      cuts -= v.cuts
+    }
+    if (!kept.length) {
+      // Preserve visible newest evidence even when its rendered row cannot fit whole.
+      const room = ROWS_MAX - sep.length - gapCost(last - 1)
+      firstText = fitRow(firstText, room - Math.min(newest.text.length, ROW_PART_MAX), "first row")
+      kept.push({ text: fitRow(newest.text, room - firstText.length, "newest row"), cuts: newest.cuts })
+      cuts += newest.cuts
+    }
   }
-  const skipped = rows.length - 1 - tail.length
-  // A newest row that does not fit beside the first prompt leaves the tail empty: the messages not shown are then the newest, the turn
-  // under review among them, and the line must not call them "earlier".
-  const gap = skipped === 0 ? null
-    : tail.length > 0 ? `${skipped} earlier messages not shown`
-    : `${skipped === 1 ? "the one message" : `the ${skipped} messages`} after the first prompt not shown, the newest included: the newest does not fit in this ${ROWS_MAX}-char copy`
+  const skipped = gap(last - kept.length)
   const left = [
-    ...(gap ? [gap] : []),
-    ...(cuts > 0 ? [`${cuts} long part${cuts === 1 ? "" : "s"} cut where marked "[... cut at" (a tool result and the first prompt keep their head and their last chars, any other message text or tool input its head only)`] : []),
+    ...(skipped ? [skipped] : []),
+    ...(rowCuts.length ? [`${rowCuts.join(" and ")} cut at row level; these rows keep their head and last chars`] : []),
+    ...(cuts > 0 ? [rowCuts.length
+      ? `${cuts} long part${cuts === 1 ? " was" : "s were"} cut before fitting rows; row-level cuts may hide some part-cut markers`
+      : `${cuts} long part${cuts === 1 ? "" : "s"} cut where marked "[... cut at" (a tool result and the first prompt keep their head and their last chars, any other message text or tool input its head only)`] : []),
   ]
   return {
-    text: [first.text, ...(gap ? [`[... ${gap}]`] : []), ...tail].join("\n\n"),
-    clipped: left.length > 0 ? left.join("; ") : null,
+    text: [firstText, ...(skipped ? [`[... ${skipped}]`] : []), ...kept.reverse().map((v) => v.text)].join(sep),
+    clipped: left.length ? left.join("; ") : null,
   }
 }
 
