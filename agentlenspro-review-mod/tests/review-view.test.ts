@@ -77,6 +77,7 @@ test('control: a short subagent turn reaches the reviewer whole, with no cut mar
   expect(prompt).not.toContain(INCOMPLETE)
   expect(prompt).toContain(SETTLE_RULE)
   expect(prompt).toContain(SETTLE_LIMITS)
+  expect(prompt).toContain('Then numbered findings, one per line: N. [BLOCKER|SHOULD-FIX|NIT|PARENT-VERIFY] <claim> — <evidence> — <fix>')
   for (const name of MACHINE_SPECIFIC) expect(prompt).not.toContain(name)
 })
 
