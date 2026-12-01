@@ -1,10 +1,10 @@
 ---
 trdd-id: 4SQ56CLN
 title: Update Rustls to clear four remaining Rust dependency alerts
-column: design_ai_review
+column: dev
 status: tasked
 created: 2026-12-01T01:35:08+0100
-updated: 2026-12-01T01:53:26+0100
+updated: 2026-12-01T02:13:32+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: security
@@ -25,7 +25,7 @@ approval-datetime: 2026-12-01T01:35:08+0100
 
 The first scratch batch remains failed. An independent comparison verified Cargo-generated blob 1cf48bbf2e89c72e22cf47284520b4ce83943ca2: only the Rustls version and crates.io checksum change. Four locked release-target graphs independently verified 0.23.46 through ureq on the agentlens-core normal and libduckdb-sys build paths. A locked offline cargo check of agentlens-core on macOS ARM64 exited 0. No native release builds or alert closure are claimed.
 
-NEXT ACTION: Review this design before advancing the card and adopting the exact verified candidate. The tracked lock is still unchanged.
+NEXT ACTION: Adopt and commit the exact verified Rustls lockfile candidate using the plan below. The tracked lock is still unchanged. Native release builds and remote alert verification remain pending.
 
 ## Adoption plan
 
@@ -49,3 +49,8 @@ The first scratch batch was rejected: the byte check passed, but the graph valid
 - 2026-12-01T01:35:08+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-12-01T01:53:25+0100 — column → design. Recorded exact adoption scope and verified assumptions
 - 2026-12-01T01:53:26+0100 — column → design_ai_review. Design and stop conditions ready for review
+- 2026-12-01T02:13:31+0100 — column → todo by main-agent@agentlenspro. Standalone design review accepted exact lock-only adoption
+- 2026-12-01T02:13:31+0100 — column → verify_assumptions by main-agent@agentlenspro. Verify pinned candidate evidence before implementation
+- 2026-12-01T02:13:32+0100 — column → plan by main-agent@agentlenspro. Independent exact-byte comparison, four target graphs and scoped host check recorded
+- 2026-12-01T02:13:32+0100 — column → dispatch by main-agent@agentlenspro. Exact lock-only plan and failure guards are recorded on this card
+- 2026-12-01T02:13:32+0100 — column → dev by main-agent@agentlenspro. Self-assigned exact generated lockfile adoption
