@@ -4,7 +4,7 @@ title: Preserve worker brief and evidence in subagent review (GitHub 37)
 column: dev
 status: tasked
 created: 2026-11-30T19:30:49+0100
-updated: 2026-12-01T06:19:12+0100
+updated: 2026-12-01T15:57:28+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -18,10 +18,16 @@ approved: true
 approval-judge: main-agent@agentlenspro
 approval-datetime: 2026-11-30T19:30:49+0100
 relevant-rules: [1.1]
-implementation-commits: [c6426bcfe037fd99d924167cbe9c2f5af5957d7a]
+implementation-commits: [c6426bcfe037fd99d924167cbe9c2f5af5957d7a, a30510e7a0a7d34b45c8abcbc80223cfee9c3d61, 7edd63a0e06f5ff5cce14fdd1855e957a76284bc]
 ---
 
 # Preserve worker brief and evidence in subagent review (GitHub 37)
+
+## ⏵ STATE — READ THIS FIRST ON RESUME (authoritative; supersedes the body) — 2026-12-01
+
+The bounded row copy is in c6426bcfe. Commit a30510e7 adds PARENT-VERIFY for questions that depend only on unseen evidence. It sends the entire report to the parent without a hold for that label alone. BLOCK and SHOULD-FIX still hold independently before handback, and an already-ended handback still routes to the parent. Commit 7edd63a0 pins the subagent prompt grammar and leaves the interrupted-main control unchanged. Strict UBS on both routing files and the subsequent test-only change exited 0.
+
+An isolated review-view.test.ts fixture at 7edd63a0 on Claude Code 2.1.333 ran 15 tests, all passing, with seven matched source and fixture hashes and runner and workflow exits 0. Load1 was 8.38 and free space was 137507564 KiB at preflight. The earlier above-limit worktree run did not qualify. This confirms fixture behavior, not live delivery, model capacity, or packaged-mod behavior. All acceptance boxes stay open. NEXT ACTION: independently verify host-supplied parent correction visibility and delivery; validate whole-request budget and the packaged mod. No installer or lifecycle script changed (PRRD G1.1).
 
 ## Problem
 Source: https://github.com/Emasoft/AgentlensPro/issues/37. The reviewer mistakes omitted task instructions for noncompliance. A follow-up reports a missing parent correction; whether the host or the mod omitted it remains unverified.
