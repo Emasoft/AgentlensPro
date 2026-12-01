@@ -1,10 +1,10 @@
 ---
 trdd-id: P63VA5SH
 title: Preserve worker brief and evidence in subagent review (GitHub 37)
-column: design_ai_review
+column: dev
 status: tasked
 created: 2026-11-30T19:30:49+0100
-updated: 2026-12-01T05:01:44+0100
+updated: 2026-12-01T05:08:15+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -40,6 +40,11 @@ agentlenspro-review-mod/hooks/register.js:1540–1549 and :1694–1742 separatel
 - 2026-11-30T19:30:49+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-12-01T05:01:44+0100 — column → design. Start the narrowly scoped row-copy correction on this already mandated standalone card.
 - 2026-12-01T05:01:44+0100 — column → design_ai_review. The main harness measured six assumptions and passed the proposal with exact-anchor, joined verification, and boundary controls required.
+- 2026-12-01T05:08:14+0100 — column → todo. The harness passed the measured first-increment design for standalone work; no acceptance was checked.
+- 2026-12-01T05:08:14+0100 — column → verify_assumptions. The selector, 120000-unit cap, warning, host selection, hold predicate and existing oversized fixture were read at exact anchors.
+- 2026-12-01T05:08:14+0100 — column → plan. Keep the change within boundedRows and its existing focused fixture; test baseline failure and joined success without claiming host coverage.
+- 2026-12-01T05:08:14+0100 — column → dispatch. Assign distinct source and test files to separate workers after the card checkpoint.
+- 2026-12-01T05:08:15+0100 — column → dev. The next batch implements only the reviewed first increment; the wider issue stays open.
 
 ## First increment design
 
