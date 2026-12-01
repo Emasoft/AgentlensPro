@@ -4,7 +4,7 @@ title: Local npm pack ships stale alcore backup binaries from bin-native
 column: backburner
 status: tasked
 created: 2026-11-20T06:53:31+0100
-updated: 2026-11-20T06:53:31+0100
+updated: 2026-12-01T08:31:03+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,3 +26,7 @@ Found 2026-11-20 during the 2.34.1 release prep (TRDD-VXVBTKQI, report reports_d
 ## Approval log
 
 - 2026-11-20T06:53:31+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Acceptance evidence
+
+2026-12-01: Guard commit 5778407a is in v2.35.0, with the same guard blob as b5493ff9. An offline npm pack dry-run of the checkout at b5493ff9 selected exactly the four named darwin-arm64 binaries. An isolated dry-run canary with the same guard accepted the four release paths (exit 0) and rejected the same inventory plus bin-native/darwin-arm64/alcore.bak (exit 1, naming the backup). These checks did not create an actual tarball or alter native backups in the checkout.
