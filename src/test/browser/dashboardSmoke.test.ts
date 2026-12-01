@@ -34,8 +34,8 @@ const ENABLED = process.env['AGENTLENSPRO_BROWSER_TESTS'] === '1'
 // out/test/test/browser/*.js → repo root is four levels up.
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..')
 const SERVER_JS = path.join(REPO_ROOT, 'standalone', 'server.js')
-// Screenshots land in the gitignored reports/ tree (never committed — see .gitignore /reports/).
-const SCREENSHOT_DIR = path.join(REPO_ROOT, 'reports', 'screenshots')
+// Screenshots land under the gitignored reports_dev/ tree as private run artifacts, not tracked reports.
+const SCREENSHOT_DIR = path.join(REPO_ROOT, 'reports_dev', 'browser-smoke', 'screenshots')
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 

@@ -1217,8 +1217,8 @@ export const ARM_CAUSE_TEXT: Record<ArmCause, string> = {
 }
 
 // NO isolation parameter: an isolated spawn earns no credit (isCreditedFork), so demanding one wastes the turn.
-const REVIEW_DEMAND = 'Spawn ONE adversarial REVIEW fork (Agent tool, subagent_type "fork", NO isolation parameter) and COPY THIS LINE '
-  + 'VERBATIM INTO ITS PROMPT: "' + REVIEW_ROLE_RULE + '"'
+// demandText adds the shared no-isolation rule; keep the REVIEW-specific block text short.
+const REVIEW_DEMAND = 'Agent, subagent_type "fork": spawn ONE adversarial REVIEW. Copy into its prompt verbatim: "' + REVIEW_ROLE_RULE + '"'
   + ' ' + REVIEW_HANDOFF_RULE
 // owner decision 2026-10-14: MEASURE is a fork too, because a fresh agent earns no credit. A fork reuses
 // the parent's prompt cache, and a measurer only runs read-only commands and reads files with tldr.
