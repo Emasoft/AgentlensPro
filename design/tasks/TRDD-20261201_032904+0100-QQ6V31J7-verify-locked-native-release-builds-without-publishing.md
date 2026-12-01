@@ -4,7 +4,7 @@ title: Verify locked native release builds without publishing
 column: dev
 status: tasked
 created: 2026-12-01T03:29:04+0100
-updated: 2026-12-01T03:39:15+0100
+updated: 2026-12-01T04:50:56+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: infra
@@ -18,6 +18,7 @@ approved: true
 approval-judge: main-agent@agentlenspro
 approval-datetime: 2026-12-01T03:29:04+0100
 relevant-rules: [1.1]
+implementation-commits: [45bd0c24ea359d5781c3d8d6be4a8fd17fa47f9a]
 ---
 
 # Verify locked native release builds without publishing
@@ -26,7 +27,7 @@ relevant-rules: [1.1]
 The Release workflow currently builds four native targets on v-tag pushes or manual dispatch. The package job depends on the native matrix without a job-level condition; it can create a GitHub Release. The npm job can publish. Neither workflow dispatch nor a release tag is a safe compile-only check.
 Use branch pushes under release-preflight/** to run the existing four native jobs. Add --locked to their existing release Cargo command so the build fails if it would change the committed dependency resolution. Independently exclude refs/heads/release-preflight/ in both the package and npm job conditions, even on manual dispatch. For other refs preserve v-tag push and manual retry behavior, including branch and tag retries. Keep publish.yml, the native runner matrix, artifact paths, the existing trusted-publisher and release steps, and the PRRD G1.1 install contract unchanged. Do not add a new dependency or a publishing route.
 ## Acceptance
-- [ ] Check the actual YAML and evaluate all three job conditions offline: v-tag push, normal branch dispatch, tag dispatch, preflight branch push and preflight branch dispatch. Unrelated branch pushes must not trigger the workflow. Both publishing jobs must reject preflight refs regardless of native result. Run actionlint and compare zizmor findings to the baseline before pushing.
+- [x] Check the actual YAML and evaluate all three job conditions offline: v-tag push, normal branch dispatch, tag dispatch, preflight branch push and preflight branch dispatch. Unrelated branch pushes must not trigger the workflow. Both publishing jobs must reject preflight refs regardless of native result. Run actionlint and compare zizmor findings to the baseline before pushing.
 - [ ] After branch review and pre-push checks, verify the exact local source SHA and its workflow and lockfile blobs before pushing that SHA to a qualified refs/heads/release-preflight/ branch. Never use workflow_dispatch or a test tag. Check the reviewed workflow and lock blobs at the pushed SHA. Verify the run event and head SHA, all four successful native builds and both publishing-capable jobs skipped. Do not use any artifact here as a published artifact.
 - [ ] Before release require the successful preflight head SHA to equal the proposed tag target. If merge, version, or changelog changes that SHA, repeat the preflight on the new target. Four green builds are only one prerequisite; all other issue, TRDD, CI, and release gates still apply.
 ## Rationale
