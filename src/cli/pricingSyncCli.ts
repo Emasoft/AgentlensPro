@@ -10,6 +10,7 @@
 
 import { PRICING_FEED_URL, loadPricingOverrides, pricingOverridesPath, syncAliasesFromProviderPage, syncPricingOverridesFromFeed, type PricingFeed } from '../pricingOverrides'
 import { safeConfigEdit } from '../safeConfigEdit'
+import { normalizeModelId, RATES } from '../shared/pricing'
 import { EXIT, UsageError } from './cliErrors'
 import { assertKnownFlags, flagValue, strArg } from './argHelpers'
 
@@ -102,9 +103,11 @@ export async function runPricingSyncCli(argv: string[]): Promise<number> {
   // so the alias table can never point at an id nothing knows.
   let aliases = existing?.aliases ?? {}
   const pageErrors: string[] = []
+  // A target may be a shipped id or a file/feed id; every key normalized the way lookupRates keys them.
+  const knownIds = new Set([...Object.keys(RATES), ...Object.keys(after)].map(normalizeModelId))
   for (const page of pages) {
     try {
-      aliases = syncAliasesFromProviderPage(await fetchText(page), { ...existing, aliases }, new Set(Object.keys(after)))
+      aliases = syncAliasesFromProviderPage(await fetchText(page), { ...existing, aliases }, knownIds)
     } catch (e) {
       // A page that cannot be read is reported and skipped: the feed half of the sync still lands.
       pageErrors.push(`${page}: ${(e as Error).message}`)

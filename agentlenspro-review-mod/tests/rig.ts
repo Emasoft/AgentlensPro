@@ -246,7 +246,8 @@ export function rig(on: On, reviewText: string | null): Rig {
     const text = seen.files[e.path]
     return text === undefined
       ? { value: { kind: 'other' as const, size: 0, mtimeMs: 0, isLink: false } }
-      : { value: { kind: 'file' as const, size: text.length, mtimeMs: 0, isLink: false, realPath: e.path } }
+      // mtimeMs follows the content (its length), so a cache keyed on (path, mtime) sees a different fixture as changed.
+      : { value: { kind: 'file' as const, size: text.length, mtimeMs: text.length, isLink: false, realPath: e.path } }
   })
   on('store.get', () => {
     seen.called.push('store.get')

@@ -74,6 +74,15 @@ suite('pricing: -latest alias resolution', () => {
     assert.deepStrictEqual(out, { 'subq-savant-latest': 'subq-savant-1.4', 'subq-x': 'subq-savant-1.4' })
   })
 
+  test('syncAliasesFromProviderPage reads the Model ID / Alias list form of the real provider page', () => {
+    // Shape copied from docs.subq.ai models.md (2026-12-03): the alias follows its model id in one section.
+    const page = ['## SubQ Snap 1.2', '- Model ID: `subq-snap-1.2`', '- Alias: `subq-snap-latest`', '',
+      '## SubQ Savant 1.4', '- Model ID: `subq-savant-1.4`', '- Alias: `subq-savant-latest`',
+      '## Unpriced', '- Model ID: `subq-other-1.0`', '- Alias: `subq-other-latest`',
+      '## Heading resets', '- Alias: `orphan-latest`'].join('\n')
+    const out = syncAliasesFromProviderPage(page, null, new Set(['subq-snap-1.2', 'subq-savant-1.4']))
+    assert.deepStrictEqual(out, { 'subq-snap-latest': 'subq-snap-1.2', 'subq-savant-latest': 'subq-savant-1.4' })
+  })
   test('syncAliasesFromProviderPage keeps a local alias entry', () => {
     const out = syncAliasesFromProviderPage('subq-savant-latest -> subq-savant-1.4', { aliases: { 'subq-savant-latest': 'subq-savant-1.2' } }, new Set(['subq-savant-1.4']))
     assert.strictEqual(out['subq-savant-latest'], 'subq-savant-1.2')

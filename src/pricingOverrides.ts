@@ -142,17 +142,33 @@ export function syncPricingOverridesFromFeed(feed: PricingFeed, existing: RateOv
  *  One hop only: an alias whose target is itself an alias is not chained here. */
 export function syncAliasesFromProviderPage(text: string, existing: RateOverrides | null, knownIds: ReadonlySet<string>): Record<string, string> {
   const aliases: Record<string, string> = { ...(existing?.aliases ?? {}) }
-  // A model id: lowercase letters, digits and separators, at least one letter (so '1.4' alone never matches).
+  // A model id: lowercase letters, digits and separators, at least one letter (so "1.4" alone never matches).
   const idShape = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/
-  for (const line of String(text ?? '').split(/\r?\n/)) {
+  const add = (rawAlias: string, rawTarget: string) => {
+    const alias = normalizeModelId(rawAlias)
+    const target = normalizeModelId(rawTarget)
+    if (!idShape.test(alias) || !idShape.test(target) || alias === target) return
+    if (!knownIds.has(target) || aliases[alias]) return
+    aliases[alias] = target
+  }
+  // The section-list form the provider docs actually use (verified on docs.subq.ai 2026-12-03):
+  //   - Model ID: `subq-savant-1.4`
+  //   - Alias: `subq-savant-latest`
+  // An Alias line maps onto the LAST Model ID seen in the same section; a heading resets it, so an
+  // alias can never be paired with the id of the model above it.
+  let modelId: string | null = null
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    if (/^\s*#/.test(line)) { modelId = null; continue }
+    const idLine = line.match(/^\s*[-*]\s*Model ID:\s*`?([A-Za-z0-9][\w.\-]*)`?/i)
+    if (idLine) { modelId = idLine[1]; continue }
+    const aliasLine = line.match(/^\s*[-*]\s*Alias(?:es)?:\s*(.+)$/i)
+    if (aliasLine) {
+      if (modelId) for (const a of aliasLine[1].matchAll(/`([A-Za-z0-9][\w.\-]*)`/g)) add(a[1], modelId)
+      continue
+    }
+    // An explicit pair, for a page that writes the mapping inline.
     const m = line.match(/([A-Za-z0-9][\w.\-]*)\s*(?:->|→|=>)\s*([A-Za-z0-9][\w.\-]*)/)
-    if (!m) continue
-    const alias = m[1].toLowerCase()
-    const target = m[2].toLowerCase()
-    if (!idShape.test(alias) || !idShape.test(target) || alias === target) continue
-    if (!knownIds.has(normalizeModelId(target))) continue
-    if (aliases[normalizeModelId(alias)]) continue
-    aliases[normalizeModelId(alias)] = normalizeModelId(target)
+    if (m) add(m[1], m[2])
   }
   return aliases
 }
