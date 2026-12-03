@@ -98,6 +98,10 @@ export type Rig = {
   // Files the mod may stat and read, by absolute path (the design_dev drafts of TRDD-IB3SE3R5): $.fs.stat answers a regular
   // file inside CWD for these and for CWD itself a folder; any other path leads nowhere. $.fs.read answers their text.
   files: Record<string, string>
+  // Files served by absolute path regardless of CWD (the pricing-overrides read), with their text.
+  extraFiles: Record<string, string>
+  // Set by a test: the model $.session.model answers (a gateway id, for the pricing-overrides read); unset = claude-opus-5.
+  sessionModel: string | null
   // Set by a test (TRDD-IB3SE3R5 item D): the cwd is a git work tree with a commit, whose `git status --short` is this text
   // and whose ls-files --others lists its ?? paths; the other git reads answer nothing; null = not a git work tree (every
   // git call exits 1).
@@ -112,7 +116,7 @@ export type Rig = {
 // runs (measured with a throwaway mod: both read false).
 export const PHRASE_CHECK_ON: TestOptions = { options: { decision_phrase_check: true } }
 export function rig(on: On, reviewText: string | null): Rig {
-  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, scanArgv: [], forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], completePrompts: [], agentRows: [], mainRows: [], writes: [], stopDecision: false, stopActions: null, scanFailures: 0, reviewAnswers: [], files: {}, gitStatus: null, measureFailures: 0 }
+  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, scanArgv: [], forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], completePrompts: [], agentRows: [], mainRows: [], writes: [], stopDecision: false, stopActions: null, scanFailures: 0, reviewAnswers: [], files: {}, extraFiles: {}, sessionModel: null, gitStatus: null, measureFailures: 0 }
   // Events the mod passes on with next(e).
   on('turn.complete', () => ({ text: '' }))
   // turn.step reaches the bottom here (TRDD-IB3SE3R5): a response that asks for one Bash call, so a main-loop tool call can be
@@ -206,7 +210,7 @@ export function rig(on: On, reviewText: string | null): Rig {
   })
   on('session.model', () => {
     seen.called.push('session.model')
-    return { value: 'claude-opus-5' }
+    return { value: seen.sessionModel ?? 'claude-opus-5' }
   })
   on('session.id', () => {
     seen.called.push('session.id')
