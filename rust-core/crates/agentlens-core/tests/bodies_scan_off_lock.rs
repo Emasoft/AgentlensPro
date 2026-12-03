@@ -129,3 +129,17 @@ fn rings_are_pruned_against_merge_time() {
     run_bodies_scan_with(&control.state, t, || t, &mut || {});
     assert_eq!(control.state.lock_timed().burn.bodies.report(t)["hugeRequests90s"]["count"], serde_json::json!(1), "control: kept when merged at scan time");
 }
+
+/// The merge lands before `seen` is updated: a scan whose merge panics leaves its names unseen,
+/// so the next scan re-reads and merges the same file instead of losing it.
+#[test]
+fn a_scan_that_dies_before_the_merge_is_reread() {
+    let f = Fixture::new("t4");
+    write_response(&f.bodies, "a.response.json", "msg_a", 150_000, 100);
+    let t = now_ms();
+    let state = f.state.clone();
+    let r = std::thread::spawn(move || run_bodies_scan_with(&state, t, || panic!("injected merge panic"), &mut || {})).join();
+    assert!(r.is_err(), "the injected merge panic must reach join");
+    run_bodies_scan(&f.state);
+    assert_eq!(f.state.lock_timed().burn.bodies.report(now_ms())["premium"]["sampled"], serde_json::json!(1), "the file must be re-read and merged, not lost to `seen`");
+}
