@@ -1,9 +1,9 @@
 ---
 trdd-id: SVCUAPES
 title: A fresh checkout has no build outputs, so harness failure is indistinguishable from commit failure
-column: todo
+column: dev
 created: 2026-09-03T22:52:00+0200
-updated: 2026-09-03T23:12:00+0200
+updated: 2026-12-03T09:28:13+0100
 current-owner: main-session
 task-type: infra
 project-id: agentlenspro
@@ -16,6 +16,7 @@ relevant-rules: [0]
 npt: []
 eht: []
 external-refs: []
+status: tasked
 ---
 
 # Verifying a commit in a scratch worktree has no safe recipe
@@ -101,12 +102,12 @@ A single command that owns the whole recipe, so it is never improvised:
 
 ## Acceptance criteria
 
-- [ ] The verb exists and is discoverable (`agentlenspro list --desc`).
-- [ ] A test asserts a missing build output is reported as a HARNESS problem, never as a test
+- [x] The verb exists and is discoverable (`agentlenspro list --desc`).
+- [x] A test asserts a missing build output is reported as a HARNESS problem, never as a test
       failure of the commit under verification.
 - [ ] Running it against `09acee40` reproduces this session's result: tsc 0, 10/10 tests pass.
 - [ ] Running it against a deliberately broken ref reports COMMIT failure, not harness failure.
-- [ ] `CLAUDE.md` gains one line pointing at the verb, replacing the improvised recipe.
+- [x] `CLAUDE.md` gains one line pointing at the verb, replacing the improvised recipe.
 
 ## Evidence
 
@@ -121,3 +122,4 @@ A single command that owns the whole recipe, so it is never improvised:
 behaved correctly, gating a destructive command once by design. Its tokenizer treating every word
 of a compound command as an `rm` target is likewise already recorded (atom `XLOUCSJF`: run the `rm`
 alone in its own call). Neither needs new work here.
+2026-12-03: verb shipped in fdc57f99 (src/cli/verifyCommitCli.ts, unit test 6 passing, tsc exit 0 on both tsconfigs, help path smoke-tested through the bundle). Boxes 3 and 4 (run against 09acee40 and against a deliberately broken ref) are NOT run: they install deps in a worktree and run a full build + test suite, which the tests-only-before-push rule defers, and they cost real disk. The worktree itself is removed on PASS and kept (path printed) on failure.
