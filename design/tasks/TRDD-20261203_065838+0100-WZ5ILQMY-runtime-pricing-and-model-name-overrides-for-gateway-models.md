@@ -4,7 +4,7 @@ title: Runtime pricing and model-name overrides for gateway models
 column: todo
 status: tasked
 created: 2026-12-03T06:58:38+0100
-updated: 2026-12-03T07:05:50+0100
+updated: 2026-12-03T07:16:07+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -40,3 +40,4 @@ Review corrections (2026-12-03, adversarial fork): the 'raw-id fallback' reading
 Review disposition: 1 (card in todo) - card stays OPEN deliberately because findings 5, 7 and the real-payload check are not done; closing it would claim work that does not exist. 2 (rates reach the status line) - REJECTED as a defect: the status line computes no per-turn cost from rates (grep: only an MCP cost segment), so there is no wrong zero to fix; recorded as corrected scope instead. 3, 4 (exact match, empty label) - FIXED in the statusline comment (4321faa8). 5 - FIXED: implementation-commits set. 6 - FIXED: the fallback claim is now marked unestablished. 7 - ACCEPTED, open: no automated coverage; the stub run is the only check.
 Review NIT 4, stated: the sample is the sealed status-line payloads under ~/.agentlens/statusline (all rows summed by (model_display_name, model_id), about 5.4M), and it cannot rule out a gateway payload because every sealed row predates the SubQ gateway being in use - no row carries a subq-* id. So 'no real gateway payload observed' is a statement about this sample, not about the gateway; only a live gateway turn will settle it.
 Settled the weak link: a direct query over the sealed corpus (main scope) for a subq prefix in model_id or model_display_name returns 0 rows, and the distinct ids are 13, all claude-* except the malformed 'high' and 'faable'. So the earlier sentence 'no row carries a subq-* id' holds for this corpus by query, not by the truncated pair list; the limit stays: a gateway turn could carry a non-subq id, so only a live gateway payload settles the open item.
+Scope correction: the subq-prefix count was also run over the subagent scope and is 0 there too, so the absence holds for both sealed scopes (main and subagent), not main alone. Review note marked REJECTED: the bare 'ok' turn was the self-compact plugin's contract reply, and its card entry is disclosed here instead.
