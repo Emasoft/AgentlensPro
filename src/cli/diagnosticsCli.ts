@@ -77,6 +77,9 @@ usage:
                                               from the PreCompact hook, off disk (server may be
                                               down). No compaction on record = exit 2, stdout EMPTY
                                               (never "0s ago", which is the opposite claim)
+  agentlenspro verify-commit <ref> [--tests GREP] [--project DIR] [--keep]
+                                              does this commit stand alone? Isolated worktree, real install,
+                                              build + tsc + tests, each stage classified HARNESS vs COMMIT
   agentlenspro disk now|history|changes|top-change|trees|sql [--volume V] [--since 6h] [--json]
                                               the disk-space history the monitor records every 5 minutes: used/free/avail
                                               per volume, with and without the trash, and the exact sample time and size

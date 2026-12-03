@@ -31,6 +31,8 @@ agentlenspro last-compact [--seconds]            # how long ago THIS project com
                                                  # auto), from the PreCompact hook — off disk, works
                                                  # with the server down. No record = exit 2, stdout
                                                  # EMPTY (never "0", the opposite claim)
+agentlenspro verify-commit <ref> [--tests GREP]   # does this commit stand alone? Isolated worktree, real install,
+                                                 # build + tsc + tests, each stage classified HARNESS vs COMMIT
 agentlenspro cache-expired [-q]                  # has THIS project's main conversation outlived its
                                                  # cache TTL? one word, `true`/`false` (-q: exit
                                                  # 0=expired 1=fresh 2=cannot answer). Never prints
