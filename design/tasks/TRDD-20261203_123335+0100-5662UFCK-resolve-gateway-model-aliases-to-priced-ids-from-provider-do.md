@@ -1,10 +1,10 @@
 ---
 trdd-id: 5662UFCK
 title: Resolve gateway model aliases to priced ids from provider docs
-column: backburner
+column: testing
 status: tasked
 created: 2026-12-03T12:33:35+0100
-updated: 2026-12-03T12:35:50+0100
+updated: 2026-12-03T18:27:30+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -17,6 +17,7 @@ mandated-by: none
 approved: true
 approval-judge: main-agent@agentlenspro
 approval-datetime: 2026-12-03T12:33:35+0100
+implementation-commits: [4488f84f, 86b5eb1c]
 ---
 
 # Resolve gateway model aliases to priced ids from provider docs
@@ -24,6 +25,7 @@ approval-datetime: 2026-12-03T12:33:35+0100
 ## Approval log
 
 - 2026-12-03T12:33:35+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-03T18:27:30+0100 — column → testing. alias table and provider-page sync shipped; real subq page yields subq-snap-latest->subq-snap-1.2 and subq-savant-latest->subq-savant-1.4; full gate re-run pending before release 2.36.0
 
 ## Goal
 
