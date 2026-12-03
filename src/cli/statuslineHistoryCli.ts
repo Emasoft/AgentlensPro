@@ -22,6 +22,7 @@ import { EXIT as CLI_EXIT, UsageError } from './cliErrors'
 import { flagValue, assertKnownFlags } from './argHelpers'
 import { queryStatusline, type StatuslineStream } from '../statuslineStore'
 import { calcTokenCostUsd, lookupRates } from '../shared/pricing'
+import { effectiveRates } from '../pricingOverrides'
 
 export const STATUSLINE_HISTORY_USAGE = `agentlenspro statusline-history [view] [flags]
 
@@ -491,7 +492,7 @@ export const VIEWS: Record<string, ViewSpec> = {
       const model = String(r.model_id ?? '')
       // An unknown model must read as "-", never as $0. calcTokenCostUsd returns 0 for an unpriced
       // id, and a 0 in a cost column is indistinguishable from "this turn was free".
-      const priced = lookupRates(model) !== null
+      const priced = lookupRates(model, undefined, effectiveRates()) !== null
       // The write rate is tiered by TTL (5m = 1.25x base input, 1h = 2x) and the payload does NOT
       // carry the tier, so a single figure would be a guess. Both bounds are shown: the true cost is
       // inside the bracket, and when the bracket is narrow the tier does not matter to the verdict.

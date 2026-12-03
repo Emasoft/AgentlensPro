@@ -272,10 +272,10 @@ export function applyScheduledChange(rates: ModelRates, atIso?: string): ModelRa
   return when >= effective ? { ...rates, ...change.rates } : rates
 }
 
-export function lookupRates(modelId: string, atIso?: string): ModelRates | null {
+export function lookupRates(modelId: string, atIso?: string, table: Record<string, ModelRates> = RATES): ModelRates | null {
   if (!modelId) return null
   const normalized = normalizeModelId(modelId)
-  if (RATES[normalized]) return applyScheduledChange(RATES[normalized], atIso)
+  if (table[normalized]) return applyScheduledChange(table[normalized], atIso)
   // Prefix match for versioned/aliased IDs that are LONGER than a family key (e.g. an un-stripped alias
   // of `claude-sonnet-5`). ONLY this direction is valid. The reverse — `key.startsWith(normalized)`,
   // matching when the query is SHORTER than a key — mapped a bare id onto an arbitrary longer key's
@@ -284,10 +284,49 @@ export function lookupRates(modelId: string, atIso?: string): ModelRates | null 
   // several family-prefix matches, prefer the LONGEST (most specific) key; no match stays null so the
   // caller's `unpriced` flag surfaces an unknown model rather than guessing a wrong rate.
   let best: string | null = null
-  for (const key of Object.keys(RATES)) {
+  for (const key of Object.keys(table)) {
     if (normalized.startsWith(key) && (best === null || key.length > best.length)) best = key
   }
-  return best ? applyScheduledChange(RATES[best], atIso) : null
+  return best ? applyScheduledChange(table[best], atIso) : null
+}
+
+/** Runtime overrides read from `<dataDir>/pricing-overrides.json` (owner directive 2026-12-03).
+ *
+ *  A gateway can present a model this table has never heard of, and the alternative to an override
+ *  file is a code change for every new model. `rates` is keyed by model id and each row carries only
+ *  the fields it overrides; `modelNames` maps a raw id to the label the status line shows. */
+export interface RateOverrides {
+  rates?: Record<string, Partial<ModelRates>>
+  modelNames?: Record<string, string>
+}
+
+/** The zero row a rate override starts from when it introduces a model the shipped table lacks. */
+const EMPTY_RATES: ModelRates = {
+  inputPerMTok: 0, cacheReadPerMTok: 0, cacheWritePerMTok: 0, outputPerMTok: 0,
+  contextWindowTokens: 0, multiplier: 0, multiplierAnnualPostJun1: 0,
+}
+
+/** Merge an override file over the shipped table.
+ *
+ *  Overrides WIN over shipped rates (the file exists to correct or extend them), but a row only
+ *  replaces the numeric fields it actually states, so an override that fixes the input price does not
+ *  silently zero the output price. Keys go through `normalizeModelId`, exactly like the table. */
+export function mergeRateOverrides(base: Record<string, ModelRates>, overrides: RateOverrides | null | undefined): Record<string, ModelRates> {
+  const rows = overrides?.rates
+  if (!rows) return base
+  const merged: Record<string, ModelRates> = { ...base }
+  for (const [id, row] of Object.entries(rows)) {
+    if (!row || typeof row !== 'object') continue
+    const key = normalizeModelId(id)
+    // Only finite numbers pass: a typo ("0.1" as a string, null, NaN) would otherwise silently
+    // price a session at $0 or NaN, and a wrong number is worse than an ignored one.
+    const patch: Record<string, number> = {}
+    for (const [field, v] of Object.entries(row)) {
+      if (typeof v === 'number' && Number.isFinite(v)) patch[field] = v
+    }
+    merged[key] = { ...(merged[key] ?? EMPTY_RATES), ...patch }
+  }
+  return merged
 }
 
 // The long-context surcharge is a WHOLE-REQUEST STEP, not marginal per-bucket tiering: once the

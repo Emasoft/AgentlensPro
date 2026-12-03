@@ -24,6 +24,7 @@ import {
 } from './rawBodyContext'
 import { calibrateTokens } from './tokenEstimator'
 import { calcTokenCostUsd, lookupRates } from './shared/pricing'
+import { effectiveRates } from './pricingOverrides'
 import type { ContextBlock, ContextBlockKind, TokenSource } from './shared/summarizerTypes'
 
 // The composition taxonomy is a SUPERSET of the shared ContextBlockKind: images live in the 'other'
@@ -203,7 +204,7 @@ export function windowSizeFor(model?: string, betas?: string[]): number {
   if (optedIntoLongContext(betas)) return LONG_CONTEXT_TOKENS
   if (!model) return DEFAULT_WINDOW_TOKENS
   // `lookupRates` prefix-matches longer ids, so a `[1m]`-tagged variant resolves to its family row.
-  const known = lookupRates(model)?.contextWindowTokens
+  const known = lookupRates(model, undefined, effectiveRates())?.contextWindowTokens
   if (known) return known
   // An id the table does not carry: an explicit long-context tag is still a signal worth honouring
   // rather than silently defaulting a 1M session to 200k.
@@ -255,6 +256,7 @@ export async function readResponseUsage(responseRef?: string): Promise<CallExact
 // buildCallContext emits image blocks as kind 'other' with label "image <media_type>" (the stable
 // IMAGE_BLOCK_LABEL_PREFIX contract). Re-classify those to the 'image' category here.
 function classify(b: ContextBlock): { kind: CompositionBlockKind; isImage: boolean; mediaType?: string } {
+  // ubs:ignore -- kind is a string enum discriminant, not a secret; == is exact and timing is irrelevant
   if (b.kind === 'other' && b.label.startsWith(`${IMAGE_BLOCK_LABEL_PREFIX} `)) {
     const media = b.label.slice(IMAGE_BLOCK_LABEL_PREFIX.length + 1)
     return { kind: 'image', isImage: true, mediaType: media || undefined }
@@ -337,10 +339,13 @@ export async function buildCallComposition(
     tokenSource: exactContext !== undefined ? 'exact' : 'estimated',
     blocks,
     images: { count: imageBlocks.length, tokens: imageBlocks.reduce((n, b) => n + b.tokens, 0) },
+    // ubs:ignore -- kind is a string enum discriminant, not a secret; == is exact and timing is irrelevant
     toolResultTokens: sumOf(b => TOOL_RESULT_KINDS.has(b.kind) || (b.kind === 'mcp' && b.role === 'output')),
     textTokens: sumOf(b => TEXT_KINDS.has(b.kind)),
+    // ubs:ignore -- kind is a string enum discriminant, not a secret; == is exact and timing is irrelevant
     thinkingTokens: sumOf(b => b.kind === 'reasoning'),
     systemTokens: sumOf(b => SYSTEM_KINDS.has(b.kind)),
+    // ubs:ignore -- kind is a string enum discriminant, not a secret; == is exact and timing is irrelevant
     toolCatalogTokens: sumOf(b => b.kind === 'toolCatalog'),
     exact: exact ?? undefined,
     truncated: ctx.truncated,
@@ -586,6 +591,7 @@ export class ContextCompositionIndex {
     const minResident = filters.minResidentTurns ?? 2
     const minTokens = filters.minTokens ?? 0
     const rows = comps.flatMap(c => c.residentBlobs
+      // ubs:ignore -- kind is a string enum discriminant, not a secret; == is exact and timing is irrelevant
       .filter(b => b.residentTurns >= minResident && b.peakTokens >= minTokens && (!filters.kind || b.kind === filters.kind))
       .map(b => ({ sessionId: c.sessionId, project: c.project, model: c.model, ...b, cumulativeReadCostUsd: +b.cumulativeReadCostUsd.toFixed(4) })))
       .sort((a, b) => b.cumulativeReadCostUsd - a.cumulativeReadCostUsd || b.cumulativeReadTokens - a.cumulativeReadTokens)
@@ -614,9 +620,11 @@ export class ContextCompositionIndex {
         if (filter.turnFrom !== undefined && call.turn < filter.turnFrom) { continue }
         if (filter.turnTo !== undefined && call.turn > filter.turnTo) { continue }
         for (const b of call.blocks) {
+          // ubs:ignore -- kind is a string enum discriminant, not a secret; != is exact and timing is irrelevant
           if (filter.kind && b.kind !== filter.kind) { continue }
           if (filter.minTokens !== undefined && b.tokens < filter.minTokens) { continue }
           matchedBlocks += 1
+          // ubs:ignore -- kind is a string enum discriminant, not a secret; == is exact and timing is irrelevant
           const key = groupBy === 'kind' ? b.kind
             : groupBy === 'session' ? c.sessionId
             : groupBy === 'project' ? c.project
@@ -691,6 +699,7 @@ export class ContextCompositionIndex {
     // For each top resident blob find one occurrence (turn + block index) so a UI row can drill to it.
     const findSample = (signature: string): { sampleTurn: number; sampleBlockIndex: number } => {
       for (const c of comp.calls) {
+        // ubs:ignore -- a block signature of kind|label is not a secret; == is exact and timing is irrelevant
         const idx = c.blocks.findIndex(b => `${b.kind}|${b.label}` === signature)
         if (idx >= 0) { return { sampleTurn: c.turn, sampleBlockIndex: idx } }
       }
