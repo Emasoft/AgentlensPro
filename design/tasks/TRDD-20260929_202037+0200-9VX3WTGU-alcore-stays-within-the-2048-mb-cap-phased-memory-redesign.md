@@ -4,7 +4,7 @@ title: alcore stays within the 2048 MB cap — phased memory redesign
 column: todo
 status: tasked
 created: 2026-09-29T20:20:37+0200
-updated: 2026-12-03T20:17:47+0100
+updated: 2026-12-03T22:08:44+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -251,3 +251,7 @@ Cap semantics are owned by TRDD-7YPQWKPG decision a2 (2026-10-30, owner said dec
 
 Owner, 2026-12-03 (verbatim): "i told you to optimize the server so it will load in memory only the parts that are strictly necessary to compute the answers or digest the raw dumps or logs. not only 2 gigabyte is too much, but even 1 gigabyte is too much for a well designed rust process! what kind of code have you written that require to load 2 gigabytes of things to run few duckdb queries and to extract and format few lines of logs immediately discarded after?" Measured the same day on 2.36.0 (server.log boot 19:50:56): mi_commit 6 -> 1197 MB at core_open_cards (123,023 cards reused into the resident parsed layer, card_store.rs parsed_cards/load_resident); +263 MB sweeper restore and boot sweep (75,298 offsets); +636 MB burn bodies scan (185,636 bodies) and first summary build; composition line live 1322 MB vs free-in-page 149 MB, so the dominant cost today is LIVE data, not churn; 85 hard-cap exits in server.log.
 Owner, 2026-12-03 (verbatim, second message): "even the dashboard server must be just a thin wrapper around some duckdb queries."
+
+## Proposal 2026-12-03
+
+Measured 2026-12-03 on a capped copy of cards.duckdb (628 MB): 123,048 cards, 210 MB card text; 10,989 (8.9%) in the 14-day window, 45 MB; 38 with a timeline. One boot (19:52:08) phys_footprint: open cards 1737 MB (+1733; Rust 1204, DuckDB 532), sweeper restore +58, boot sweep +63, burn scan +311 = 2169. load_resident loads every card with no filter (card_store.rs:130). PLAN v3 steps 1a, 1b, 2, 5a, 9a sit on fix/7yp-1a-followups (4f922a57), absent from main and 2.36.0 (main 813 ahead). Proposed phases, awaiting owner approval: (1) load_resident loads only the window plus link twins, consumers needing older cards query DuckDB off the state lock, put_arc existence becomes a primary-key probe, target card load under 250 MB; (2) merge fix/7yp-1a-followups onto main; (3) delete the resident layer and the card log copy (PLAN v3 step 7); (4) one DuckDB instance, cap on whole footprint (step 9); (5) offsets as a DuckDB table, bound the bodies seen set. Budgets on peak footprint under load: under 1000 MB after 1, under 600 MB after 3, under 500 MB after 4. Evidence: reports/9VX3WTGU/20261203_203043+0100-memory-fact-checks.md (local).
