@@ -32,7 +32,7 @@ Disk-only: no server, no init() -- it answers with the server down.
 
 flags:
   --tests GREP         only run tests whose title matches GREP (mocha --grep)
-  --project DIR        the repository to verify (default: the current directory)
+  --project DIR        the repository to check out (default: the current directory)
   --keep               keep the worktree and its log even on a PASS
 
 exit:
