@@ -37,6 +37,11 @@ All notable changes to AgentlensPro are documented here.
 - **deps:** Remove vulnerable minimatch paths (TRDD-87HO5IFJ) (79c223ec)
 - **review:** Route missing-evidence questions to the parent (TRDD-P63VA5SH) (a30510e7)
 - **cli:** Reword verify-commit --project help so UBS's jwt rule stops firing (TRDD-SVCUAPES) (d625acbf)
+- **pricing:** Read the provider page's real alias format; make the mod alias test able to fail (TRDD-5662UFCK) (86b5eb1c)
+
+### Documentation
+
+- **changelog:** Regenerate 2.36.0 with git-cliff (f493128f)
 
 ### Tests
 
