@@ -17,6 +17,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { dataPath } from './dataDir'
 import { lookupRates, cacheWrite1hRate } from './shared/pricing'
+import { effectiveRates } from './pricingOverrides'
 
 // Functions, not consts: a module-level const freezes the path at import time, so it ignores a
 // $DATA_DIR / $AGENTLENS_DATA_DIR set after the module graph loads — which is exactly how the test
@@ -155,7 +156,7 @@ CREATE TABLE IF NOT EXISTS index_state (
 export function billableWeight(
   cc5m: number, cc1h: number, cacheRead: number, output: number, input: number, model: string | null | undefined,
 ): number {
-  const rates = model ? lookupRates(model) : null
+  const rates = model ? lookupRates(model, undefined, effectiveRates()) : null
   if (!rates) { return 0 }
   const inputRate = rates.inputPerMTok / 1_000_000
   const cacheReadRate = rates.cacheReadPerMTok / 1_000_000

@@ -18,8 +18,74 @@ fn table() -> &'static Value {
     T.get_or_init(|| serde_json::from_str(PRICING_JSON).expect("pricing.json is valid JSON (generated)"))
 }
 
-fn rates_map() -> &'static serde_json::Map<String, Value> {
-    table().get("rates").and_then(Value::as_object).expect("pricing.json carries rates")
+/// The shipped table, plus the user override file merged over it (owner directive 2026-12-03).
+///
+/// The override file is `<dataDir>/pricing-overrides.json`, the same user-owned file the
+/// TypeScript side reads (src/pricingOverrides.ts): a gateway can present models this build has
+/// never heard of, and the user must be able to price them without a code change. Merging happens
+/// HERE, on read, rather than into the OnceLock: the embedded table stays immutable, a long-lived
+/// server sees an edited file, and a test can point `AGENTLENS_DATA_DIR` at a fixture.
+///
+/// Failure policy matches the TypeScript loader: a missing, unreadable or unparseable file is
+/// ignored with one line on stderr and the shipped table stands. Pricing never fails a request.
+fn rates_map() -> serde_json::Map<String, Value> {
+    merge_over(shipped_rates_map().clone(), override_rates())
+}
+
+/// Merge override rows over a table: a row wins only on the numeric fields it states, and keys
+/// normalize exactly like the shipped table. Shared with the test so the rule is tested directly.
+fn merge_over(mut map: serde_json::Map<String, Value>, over: Option<serde_json::Map<String, Value>>) -> serde_json::Map<String, Value> {
+    let Some(over) = over else { return map };
+    for (id, row) in over {
+        let key = normalize_model_id(&id);
+        let mut merged = map.get(&key).and_then(Value::as_object).cloned().unwrap_or_default();
+        if let Some(o) = row.as_object() {
+            for (k, v) in o {
+                // Only finite numbers pass, as in the TS merge: a string, null or NaN in the file
+                // would otherwise price a session at 0 or NaN, and a wrong number is worse than an
+                // ignored one.
+                if v.is_number() {
+                    merged.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        map.insert(key, Value::Object(merged));
+    }
+    map
+}
+
+/// The shipped, embedded table alone. `table()` keeps the raw document so `pricing_last_updated`
+/// still reports the shipped date, not an override file's.
+fn shipped_rates_map() -> &'static serde_json::Map<String, Value> {
+    static S: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
+    S.get_or_init(|| table().get("rates").and_then(Value::as_object).cloned().expect("pricing.json carries rates"))
+}
+
+/// Read `rates` from `<dataDir>/pricing-overrides.json`, if the file exists and parses.
+///
+/// Read on EVERY call, deliberately: Rust has no per-process cache to invalidate here, the file is
+/// a few hundred bytes, and the alternative (a OnceLock) would make an edited rate invisible until
+/// a restart, which is exactly the "quiet wrong number" the pricing module exists to prevent.
+fn override_rates() -> Option<serde_json::Map<String, Value>> {
+    // `$DATA_DIR` is the documented contract; `$AGENTLENS_DATA_DIR` is the namespaced one the TS
+    // resolver prefers. The default matches src/dataDir.ts: `~/.agentlens`.
+    let dir = std::env::var("AGENTLENS_DATA_DIR").ok().filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("DATA_DIR").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| format!("{}/.agentlens", std::env::var("HOME").unwrap_or_default()));
+    override_rates_from(&std::path::Path::new(&dir).join("pricing-overrides.json"))
+}
+
+/// The file half of `override_rates`, taking the path so a test needs no process-global env var.
+fn override_rates_from(path: &std::path::Path) -> Option<serde_json::Map<String, Value>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => { eprintln!("[pricing] {}: {e}, ignored", path.display()); return None; }
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(v) => v.get("rates").and_then(Value::as_object).cloned(),
+        Err(e) => { eprintln!("[pricing] {}: {e}, ignored", path.display()); None }
+    }
 }
 
 pub fn pricing_last_updated() -> &'static str {
@@ -291,5 +357,37 @@ mod tests {
             assert_eq!(r.input_per_mtok, 2.0, "input at {at}");
             assert_eq!(r.output_per_mtok, 10.0, "output at {at}");
         }
+    }
+
+
+    // Runtime overrides (owner directive 2026-12-03): the SAME merge rule as the TypeScript side,
+    // against a real file, because the two implementations read one user-owned document.
+    // Exercises the file half directly (no process-global env), so it cannot disturb other tests.
+    #[test]
+    fn an_override_file_prices_an_unknown_gateway_model_and_a_bad_value_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("alcore-pricing-override-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("pricing-overrides.json");
+        std::fs::write(
+            &path,
+            r#"{"rates": {"subq-savant-1.4": {"inputPerMTok": 0.1, "outputPerMTok": 0.5, "contextWindowTokens": 4000000}, "claude-sonnet-5": {"inputPerMTok": 99, "outputPerMTok": "nope"}}}"#,
+        )
+        .expect("write override");
+        let over = override_rates_from(&path).expect("the file parses");
+        let merged = merge_over(shipped_rates_map().clone(), Some(over));
+        let savant = merged.get("subq-savant-1.4").expect("the override adds the model");
+        let r = rates_from(savant);
+        assert_eq!(r.input_per_mtok, 0.1);
+        assert_eq!(r.output_per_mtok, 0.5);
+        assert_eq!(r.context_window_tokens, 4_000_000.0);
+        // A partial row wins only on the fields it states: output survives an input-only override,
+        // and a non-numeric value is ignored rather than becoming 0.
+        let sonnet = rates_from(merged.get("claude-sonnet-5").expect("shipped entry"));
+        assert_eq!(sonnet.input_per_mtok, 99.0);
+        assert_eq!(sonnet.output_per_mtok, 10.0, "a string output must be ignored, not zeroed");
+        // A missing file is no override, and the shipped table is untouched either way.
+        assert!(override_rates_from(&dir.join("absent.json")).is_none());
+        assert!(shipped_rates_map().get("subq-savant-1.4").is_none(), "the shipped table is untouched");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

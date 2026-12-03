@@ -6,13 +6,20 @@
 //
 // The stubs and the helpers are in tests/rig.ts; what runs and what is stubbed is said there.
 import { expect, test } from 'claude-code/testing'
-import { BLOCK_REPORT, CWD, DEFER_PATH, ENVELOPE, HEADING, HELD_END, ON_PATH, PASS_REPORT, USAGE_TEXT, interruptAndReview, offPath, rig, stopDisplay } from './rig'
+import { BLOCK_REPORT, CWD, ENVELOPE, HEADING, HELD_END, NOT_REVIEWED_PATH, ON_PATH, PASS_REPORT, USAGE_TEXT, USAGE_TEXT_MEASURED, interruptAndReview, offPath, rig, stopDisplay } from './rig'
+import type { Rig } from './rig'
+
+// Item M (0.8.0, TRDD-IB3SE3R5): every reviewed main turn, an interrupted one included, also makes a measure fork, so the
+// count of review forks picks the review prompts out by role.
+const reviewForks = (seen: Rig) => seen.forkPrompts.filter((p) => p.includes('ROLE: REVIEW')).length
 
 test('the held box of a reviewed interrupted turn survives a compaction and is shown at the next main Stop', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   await interruptAndReview($, seen)
-  // The review ran to its end: one fork, and one row for the user (whatever the wording of the row).
-  expect(seen.forkPrompts.length).toBe(1)
+  // The review ran to its end: one review fork (after its measure fork, item M), and one row for the user (whatever the
+  // wording of the row).
+  expect(reviewForks(seen)).toBe(1)
+  expect(seen.forkPrompts.filter((p) => p.includes('ROLE: MEASURE')).length).toBe(1)
   expect(seen.rows.filter((row) => row.startsWith('review-mod: ')).length).toBe(1)
 
   // A compaction between the review and the next Stop: classic.SessionStart fires with source compact.
@@ -36,7 +43,7 @@ test('the held box of a reviewed interrupted turn survives a compaction and is s
 test('control: with no compaction in between, the box is shown at the next main Stop', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   await interruptAndReview($, seen)
-  expect(seen.forkPrompts.length).toBe(1)
+  expect(reviewForks(seen)).toBe(1)
   expect(await stopDisplay($, seen)).toMatch(HEADING)
   expect(offPath(seen, ON_PATH)).toEqual([])
 })
@@ -44,31 +51,35 @@ test('control: with no compaction in between, the box is shown at the next main 
 test('the row of a finished review says so in plain words, with the verdict before the cost (PASS)', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   await interruptAndReview($, seen)
-  expect(seen.rows).toEqual([`review-mod: review of the interrupted turn finished: PASS · ${USAGE_TEXT} · report and usage box after the next completed reply`])
+  expect(seen.rows).toEqual([`review-mod: review of the interrupted turn finished: PASS · ${USAGE_TEXT_MEASURED} · report and usage box after the next completed reply`])
 })
 
 test('the row of a finished review says so in plain words, with the verdict before the cost (BLOCK)', async ($, on) => {
   const seen = rig(on, BLOCK_REPORT)
   await interruptAndReview($, seen)
-  expect(seen.rows).toEqual([`review-mod: review of the interrupted turn finished: BLOCK (the agent gets the findings with the next prompt) · ${USAGE_TEXT} · report and usage box after the next completed reply`])
+  expect(seen.rows).toEqual([`review-mod: review of the interrupted turn finished: BLOCK (the agent gets the findings with the next prompt) · ${USAGE_TEXT_MEASURED} · report and usage box after the next completed reply`])
 })
 
-test('a review that made its calls and got no report is worded REVIEW DEFERRED, never as finished', async ($, on) => {
+test('a review that made its calls and got no report is worded NOT REVIEWED, never as finished (0.8.0: never deferred)', async ($, on) => {
   const seen = rig(on, null)
   await interruptAndReview($, seen)
   expect(seen.rows).toEqual([
-    'REVIEW DEFERRED to the next stop (not dropped): interrupted turn: fork: empty-reply; completion: empty-reply',
-    'review-mod: REVIEW DEFERRED, the review of the interrupted turn did not finish (reason in the row above) · cost $0.0000 · in 0 · out 0 · cache r 0 / w 0 · usage box after the next completed reply',
+    'NOT REVIEWED by the harness: interrupted turn: fork: empty-reply; completion: empty-reply; no review of it will follow',
+    // Item M (TRDD-IB3SE3R5): the measure fork answered (USAGE), the review fork and the fallback did not.
+    `review-mod: NOT REVIEWED, the review of the interrupted turn did not finish (reason in the row above) · ${USAGE_TEXT} · usage box after the next completed reply`,
   ])
   // Its usage box is still held and shown: the heading, then the box at once, with no report between them. The Stop that
-  // shows it reviews the deferred work itself and gets no answer either (the stubbed fork never has one), so its own
-  // rows follow the held box.
+  // shows it does not review that turn (0.8.0, TRDD-IB3SE3R5: nothing is carried forward) and its own turn has nothing to
+  // review, so the display is the held box alone.
   const shown = await stopDisplay($, seen)
   const lines = shown.split('\n')
   expect(HEADING.test(lines[0] ?? '')).toBe(true)
   expect((lines[1] ?? '').includes('╭')).toBe(true)
   expect(shown).not.toMatch(/VERDICT:/)
-  expect(offPath(seen, DEFER_PATH)).toEqual([])
+  expect(offPath(seen, NOT_REVIEWED_PATH)).toEqual([])
+  // No later review of that turn: the Stop made no fork after the measure and the review forks of the interrupted review.
+  expect(seen.forkPrompts.length).toBe(2)
+  expect(reviewForks(seen)).toBe(1)
 })
 
 test('/clear, /resume and /branch drop a held box and say so in one row', async ($, on) => {
@@ -106,7 +117,7 @@ test('a box that could not be held is not promised by the row', async ($, on) =>
   seen.refuse.set = true
   await interruptAndReview($, seen)
   // The reason is the rejection of the call as the engine words it: the plugin, the call, then the text of the refusal.
-  expect(seen.rows).toEqual([`review-mod: review of the interrupted turn finished: PASS · ${USAGE_TEXT} · report and usage box NOT held for the next reply (agentlenspro-review-mod: $.state.set: refused by the test)`])
+  expect(seen.rows).toEqual([`review-mod: review of the interrupted turn finished: PASS · ${USAGE_TEXT_MEASURED} · report and usage box NOT held for the next reply (agentlenspro-review-mod: $.state.set: refused by the test)`])
   seen.refuse.set = false
   expect(await stopDisplay($, seen)).not.toMatch(HEADING)
 })
@@ -126,17 +137,21 @@ test('a Stop that cannot read the held boxes still writes its display and says w
 test('a box held while a Stop reviews its own turn is not lost, and no box is shown twice', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   await interruptAndReview($, seen, 'turn-a') // box A is held
-  // A second interrupted turn: the fork of its review answers 30 s later on the mock clock, so the review stays open.
-  seen.forkDelays.push(30000)
+  // A second interrupted turn: the fork of its review answers 30 s later on the mock clock, so the review stays open. Its
+  // measure fork (item M, TRDD-IB3SE3R5) comes first and answers at once.
+  seen.forkDelays.push(0, 30000)
   await interruptAndReview($, seen, 'turn-b')
-  expect(seen.forkPrompts.length).toBe(2)
+  expect(reviewForks(seen)).toBe(2)
+  expect(seen.forkPrompts.length).toBe(4)
   // The next turn completes meanwhile. Its Stop reviews it (the scan finds work) and that fork answers 60 s later.
   seen.stopHasWork = true
-  seen.forkDelays.push(60000)
+  seen.forkDelays.push(0, 60000)
   const before = seen.displays.length
   const stopping = $.classic.Stop({ ...ENVELOPE, stop_hook_active: false, last_assistant_message: 'done' })
   await seen.clock.settle()
-  expect(seen.forkPrompts.length).toBe(3)
+  // Item M (TRDD-IB3SE3R5): the Stop measures before it reviews; its measure answered at once and its review fork is open.
+  expect(reviewForks(seen)).toBe(3)
+  expect(seen.forkPrompts.length).toBe(6)
   // The review of the interrupted turn ends first: box B is held while the Stop is still reviewing.
   await seen.clock.advance(30000)
   expect(seen.rows.filter((row) => row.startsWith('review-mod: review of the interrupted turn finished: PASS')).length).toBe(2)

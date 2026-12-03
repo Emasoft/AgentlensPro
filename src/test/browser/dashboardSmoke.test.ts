@@ -34,8 +34,8 @@ const ENABLED = process.env['AGENTLENSPRO_BROWSER_TESTS'] === '1'
 // out/test/test/browser/*.js → repo root is four levels up.
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..', '..')
 const SERVER_JS = path.join(REPO_ROOT, 'standalone', 'server.js')
-// Screenshots land in the gitignored reports/ tree (never committed — see .gitignore /reports/).
-const SCREENSHOT_DIR = path.join(REPO_ROOT, 'reports', 'screenshots')
+// Screenshots land under the gitignored reports_dev/ tree as private run artifacts, not tracked reports.
+const SCREENSHOT_DIR = path.join(REPO_ROOT, 'reports_dev', 'browser-smoke', 'screenshots')
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -327,7 +327,11 @@ const TAB_CONTENT: Array<{ id: string; contentSel: string }> = [
           if (child && child.exitCode === null && child.signalCode === null) {
             const closed = new Promise<void>((res) => child?.on('close', () => res()))
             child.kill('SIGTERM')
-            const graceful = await Promise.race([closed.then(() => true), sleep(5_000).then(() => false)])
+            // Cancel the losing deadline so a prompt child exit does not keep Mocha alive.
+            let graceTimer: ReturnType<typeof setTimeout> | undefined
+            const deadline = new Promise<boolean>((resolve) => { graceTimer = setTimeout(() => resolve(false), 5_000) })
+            const graceful = await Promise.race([closed.then(() => true), deadline])
+              .finally(() => clearTimeout(graceTimer))
             if (!graceful) { child.kill('SIGKILL'); await closed }
           }
           if (child) {

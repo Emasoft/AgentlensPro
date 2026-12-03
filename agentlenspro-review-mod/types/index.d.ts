@@ -3,23 +3,16 @@
 // atom/read/update primitives (see hooks/register.js).
 
 export type PendingReview = {
-  // The harness review of an INTERRUPTED turn (measure report included when the turn had a proposal).
+  // The reports the model has not seen yet: a PASS of a Stop, the review of an INTERRUPTED turn (measure report included when
+  // the turn had a proposal), subagent reports and NOT REVIEWED notes, appended in order.
   text: string
   // True when that review's verdict was BLOCK: the next Stop blocks if the next turn did not address it.
   block: boolean
   // True once the text was injected into the next prompt's context.
   injected: boolean
   at: number
-  // True when a stop ended WITHOUT a harness review (failure past the retries, or the round cap): the next stop
-  // must review that work, even when its own turn changed nothing. debtWhy says why.
-  debt?: boolean
-  debtWhy?: string
-  // 0.7.13 (TRDD-ASXUW08U): false from a deferral until prompt.submit has told the model of the debt in one line, then true.
-  // Absent on a record written by 0.7.12, which is told once.
-  debtTold?: boolean
-  // Whether the deferred turn had a proposal (a deferred review never measures one later): true seen, false not, null not
-  // known (the scan did not run). The one line says so and asks for the proposal again when it is not false.
-  debtProposal?: boolean | null
+  // 0.8.0 (TRDD-IB3SE3R5): the debt fields (debt, debtWhy, debtTold, debtProposal) are gone: nothing is deferred to a later
+  // stop. A record a 0.7.x mod left with them is read for its text only; nothing reads them, and the next stored report drops them.
 }
 
 export type LastSession = {

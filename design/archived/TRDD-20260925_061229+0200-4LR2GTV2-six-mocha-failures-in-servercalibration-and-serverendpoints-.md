@@ -1,10 +1,10 @@
 ---
 trdd-id: 4LR2GTV2
 title: Six mocha failures in serverCalibration and serverEndpoints predate the revive backoff
-column: todo
-status: tasked
+column: complete
+status: archived
 created: 2026-09-25T06:12:29+0200
-updated: 2026-09-25T06:12:29+0200
+updated: 2026-12-03T05:17:22+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -36,3 +36,8 @@ Next action: root-cause and fix these 6 failures, or confirm they are environmen
 ## Approval log
 
 - 2026-09-25T06:12:29+0200 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-03T05:17:22+0100 — COMPLETE by main-agent@agentlenspro. Both files pass 17/17 at HEAD; the six-failure premise is stale.
+
+## Acceptance
+
+- [x] The six named failures are reproduced or their premise is falsified at HEAD: on 2026-12-03 both files pass 17/17 (npx mocha --no-config --ui tdd --require src/test/setup.js out/test/test/serverCalibration.test.js out/test/test/serverEndpoints.test.js, twice, exit 0), so the card is closed as stale rather than fixed

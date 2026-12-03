@@ -30,6 +30,7 @@ import {
 import { scanOtelCallEventsIndexed } from './otelCallIndex'
 import { projectSlugOf, resolveProjectSlugs } from './projectSlug'
 import { calcTokenCostUsd, lookupRates } from './shared/pricing'
+import { effectiveRates } from './pricingOverrides'
 
 /** One API call, normalized from EITHER source. The OTEL path is preferred: it carries `session.id`
  *  directly (so a session's newest call and a compaction's own summarization call are attributable,
@@ -180,7 +181,7 @@ const DEFAULT_RECENT_LIMIT = 12
 const MAX_RECENT_LIMIT = 200
 
 function rowOf(call: NormalizedCall, role: CacheEventRole): CacheEventRow {
-  const rates = call.model ? lookupRates(call.model) : null
+  const rates = call.model ? lookupRates(call.model, undefined, effectiveRates()) : null
   // Prefer the harness's own figure: Claude Code prices the cache-write TTL tiers separately (a
   // 1-hour write bills at 2x base input, a 5-minute write at 1.25x), so recomputing locally can only
   // match it — and silently under-reports whenever the tier is unknown. We recompute ONLY when the

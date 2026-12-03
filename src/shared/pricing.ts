@@ -243,7 +243,7 @@ export const RATES: Record<string, ModelRates> = {
   'big-pickle':  { inputPerMTok: 0,    cacheReadPerMTok: 0,     cacheWritePerMTok: 0, outputPerMTok:  0,     contextWindowTokens: 200_000, multiplier: 0, multiplierAnnualPostJun1: 0 },
 }
 
-function normalizeModelId(modelId: string): string {
+export function normalizeModelId(modelId: string): string {
   return modelId
     .toLowerCase()
     .replace(/-\d{4}-\d{2}-\d{2}$/, '')  // strip date suffix e.g. -2025-04-14
@@ -272,10 +272,10 @@ export function applyScheduledChange(rates: ModelRates, atIso?: string): ModelRa
   return when >= effective ? { ...rates, ...change.rates } : rates
 }
 
-export function lookupRates(modelId: string, atIso?: string): ModelRates | null {
+export function lookupRates(modelId: string, atIso?: string, table: Record<string, ModelRates> = RATES): ModelRates | null {
   if (!modelId) return null
   const normalized = normalizeModelId(modelId)
-  if (RATES[normalized]) return applyScheduledChange(RATES[normalized], atIso)
+  if (table[normalized]) return applyScheduledChange(table[normalized], atIso)
   // Prefix match for versioned/aliased IDs that are LONGER than a family key (e.g. an un-stripped alias
   // of `claude-sonnet-5`). ONLY this direction is valid. The reverse — `key.startsWith(normalized)`,
   // matching when the query is SHORTER than a key — mapped a bare id onto an arbitrary longer key's
@@ -284,10 +284,120 @@ export function lookupRates(modelId: string, atIso?: string): ModelRates | null 
   // several family-prefix matches, prefer the LONGEST (most specific) key; no match stays null so the
   // caller's `unpriced` flag surfaces an unknown model rather than guessing a wrong rate.
   let best: string | null = null
-  for (const key of Object.keys(RATES)) {
+  for (const key of Object.keys(table)) {
     if (normalized.startsWith(key) && (best === null || key.length > best.length)) best = key
   }
-  return best ? applyScheduledChange(RATES[best], atIso) : null
+  if (best) return applyScheduledChange(table[best], atIso)
+  // A gateway alias (`-latest`) names a family whose rates live under VERSIONED keys; resolve it to the
+  // highest versioned sibling rather than pricing the alias at $0.
+  const latest = resolveLatestAlias(table, normalized)
+  return latest ? applyScheduledChange(latest, atIso) : null
+}
+
+/** Highest version among the siblings of a `-latest` alias, or null.
+ *
+ *  WHY: a gateway advertises `subq-savant-latest` so a client never pins a version, but the override
+ *  file carries rates PER VERSION (`subq-savant-1.4`). A prefix match cannot bridge `-latest` to `-1.4`
+ *  (`subq-savant-latest` does not start with `subq-savant-1.4`), so without this the newest alias
+ *  prices at $0. The alias is resolved to the highest versioned sibling the table knows.
+ *
+ *  Comparison: the remaining suffix (`1.4`) is split on `.` and `-`; two segments that both parse as
+ *  numbers compare NUMERICALLY (so `1.10` > `1.4`, unlike a string compare), otherwise they compare as
+ *  plain strings. No pre-release ordering is invented: a non-numeric segment such as `rc` just sorts
+ *  as a string.
+ */
+export function resolveLatestAlias(table: Record<string, ModelRates>, id: string): ModelRates | null {
+  // A trailing harness tag (\`[1m]\`) is not part of the model id: strip it like register.js does, so
+  // \`subq-savant-latest[1m]\` resolves exactly as \`subq-savant-latest\` does.
+  const normalized = normalizeModelId(id).replace(/\[[^\]]*\]$/, "")
+  if (!normalized.endsWith("-latest")) return null
+  const base = normalized.slice(0, -"-latest".length)
+  const prefix = `${base}-`
+  let bestKey: string | null = null
+  let bestSegs: string[] | null = null
+  for (const key of Object.keys(table)) {
+    if (!key.startsWith(prefix) || key.length === prefix.length) continue
+    const segs = key.slice(prefix.length).split(/[.-]/)
+    if (bestSegs === null || compareSegments(segs, bestSegs) > 0) { bestKey = key; bestSegs = segs }
+  }
+  return bestKey ? table[bestKey] : null
+}
+
+/** >0 when `a` is a higher version than `b`; numeric segments compare numerically when both parse. */
+function compareSegments(a: string[], b: string[]): number {
+  const n = Math.max(a.length, b.length)
+  for (let k = 0; k < n; k++) {
+    const x = a[k] ?? ""
+    const y = b[k] ?? ""
+    const nx = Number(x)
+    const ny = Number(y)
+    if (x !== "" && y !== "" && Number.isFinite(nx) && Number.isFinite(ny)) {
+      if (nx !== ny) return nx - ny
+    } else if (x !== y) {
+      return x < y ? -1 : 1
+    }
+  }
+  return 0
+}
+
+/** Runtime overrides read from `<dataDir>/pricing-overrides.json` (owner directive 2026-12-03).
+ *
+ *  A gateway can present a model this table has never heard of, and the alternative to an override
+ *  file is a code change for every new model. `rates` is keyed by model id and each row carries only
+ *  the fields it overrides; `modelNames` maps a raw id to the label the status line shows. */
+export interface RateOverrides {
+  rates?: Record<string, Partial<ModelRates>>
+  modelNames?: Record<string, string>
+  // Alias id -> canonical id (owner directive: a gateway advertises `-latest`, the provider pins the
+  // alias to one version). Neither llmpricing.dev nor the rates table maps aliases, so the owner file
+  // is the ONE source: mergeRateOverrides copies the target's row onto the alias key, and an alias
+  // whose target is unknown is skipped rather than guessed.
+  aliases?: Record<string, string>
+  // Provenance of the file, written by `agentlenspro pricing-sync`: when the rates were last refreshed
+  // and where they came from. Optional, because a hand-written override file carries neither.
+  lastUpdated?: string
+  source?: string
+}
+
+/** The zero row a rate override starts from when it introduces a model the shipped table lacks. */
+const EMPTY_RATES: ModelRates = {
+  inputPerMTok: 0, cacheReadPerMTok: 0, cacheWritePerMTok: 0, outputPerMTok: 0,
+  contextWindowTokens: 0, multiplier: 0, multiplierAnnualPostJun1: 0,
+}
+
+/** Merge an override file over the shipped table.
+ *
+ *  Overrides WIN over shipped rates (the file exists to correct or extend them), but a row only
+ *  replaces the numeric fields it actually states, so an override that fixes the input price does not
+ *  silently zero the output price. Keys go through `normalizeModelId`, exactly like the table. */
+export function mergeRateOverrides(base: Record<string, ModelRates>, overrides: RateOverrides | null | undefined): Record<string, ModelRates> {
+  const rows = overrides?.rates
+  const aliases = overrides?.aliases
+  if (!rows && !aliases) return base
+  const merged: Record<string, ModelRates> = { ...base }
+  for (const [id, row] of Object.entries(rows ?? {})) {
+    if (!row || typeof row !== 'object') continue
+    const key = normalizeModelId(id)
+    // Only finite numbers pass: a typo ("0.1" as a string, null, NaN) would otherwise silently
+    // price a session at $0 or NaN, and a wrong number is worse than an ignored one.
+    const patch: Record<string, number> = {}
+    for (const [field, v] of Object.entries(row)) {
+      if (typeof v === 'number' && Number.isFinite(v)) patch[field] = v
+    }
+    merged[key] = { ...(merged[key] ?? EMPTY_RATES), ...patch }
+  }
+  // Aliases LAST, and one hop only: an alias copies its target's row onto the alias key, so a
+  // gateway id resolves in `lookupRates`' exact position instead of falling through to a prefix match.
+  // A row the alias already got (from `rates` above) is kept: an explicit row is the more specific
+  // claim. An unknown target is SKIPPED, never guessed -- the same rule that keeps a wrong number out.
+  for (const [aliasId, targetId] of Object.entries(aliases ?? {})) {
+    if (typeof targetId !== 'string' || !targetId) continue
+    const aliasKey = normalizeModelId(aliasId)
+    const target = merged[normalizeModelId(targetId)]
+    if (!target || merged[aliasKey]) continue
+    merged[aliasKey] = target
+  }
+  return merged
 }
 
 // The long-context surcharge is a WHOLE-REQUEST STEP, not marginal per-bucket tiering: once the

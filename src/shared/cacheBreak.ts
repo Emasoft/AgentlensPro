@@ -2,7 +2,7 @@ import type {
   ContextSource, ContextComposition, TimelineEntry,
   CacheBreakCause, CacheBreakTurn, CacheBreakOffender, CacheBreakReport, TurnSourceDiff,
 } from './summarizerTypes'
-import { lookupRates } from './pricing'
+import { lookupRates, RATES, type ModelRates } from './pricing'
 
 // ── Cache-break classifier (P4, TRDD-TKN5VALS) ────────────────────────────────
 //
@@ -411,6 +411,7 @@ export function buildCacheBreakReport(
   timeline: TimelineEntry[],
   composition: ContextComposition | null | undefined,
   sessionModel: string,
+  ratesTable: Record<string, ModelRates> = RATES,
 ): CacheBreakReport | null {
   if (!composition) return null
   const sourcesByTurn = new Map<number, ContextSource[]>()
@@ -438,7 +439,7 @@ export function buildCacheBreakReport(
   }
   if (byTurn.size < 2) return null
 
-  const rates = lookupRates(sessionModel)
+  const rates = lookupRates(sessionModel, undefined, ratesTable)
   const opts: AnalyzeCacheBreaksOpts = rates
     ? {
         writeRateUsdPerMTok: rates.cacheWritePerMTok,

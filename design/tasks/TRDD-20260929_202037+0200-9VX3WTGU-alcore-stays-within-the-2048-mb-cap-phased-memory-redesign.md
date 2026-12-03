@@ -4,7 +4,7 @@ title: alcore stays within the 2048 MB cap — phased memory redesign
 column: todo
 status: tasked
 created: 2026-09-29T20:20:37+0200
-updated: 2026-10-22T12:59:35+0200
+updated: 2026-12-03T06:04:34+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -242,3 +242,7 @@ MEASURED 2026-10-20, and it is the LARGEST single memory holder on the machine. 
 
 OWNER DIRECTIVE, verbatim (2026-10-22): "optimize the code so it stays under 2gb . it must only allocate the answers from duckdb and one or 2 paginations of data for the dashboard anyway. all memory usage is done by duckdb queries. it cannot use more memory than 2gb. but duckdb on the other hand can. luckily is optimized and it never use much memory."
 Recorded in full with the measured gap on TRDD-KBM09XHB.
+
+## Reconcile 2026-12-03
+
+Cap semantics are owned by TRDD-7YPQWKPG decision a2 (2026-10-30, owner said decide yourself): the cap counts the whole process plus its children; 2048 MB is a target that drives throttling and 4096 MB applies while a diagnosis request is in flight; it is never an exit at that number. This card's 'never raised'/'kill cap' framing and its Not-changing line predate a2: the NUMBER is unchanged, the EXIT semantics are superseded. The parsed_cards 200-350 MB line of the cap-margin budget is provisional: TRDD-7YPQWKPG PLAN v3 step 7 plans to DELETE the resident layers (card map, load_resident), and its NPT records that put_arc's existence test must become a primary-key probe when the layer goes. The boot findings (CardStore::open 6.2 -> 737.4 MB net commit; the unexplained +43 MB between after_serve_ui and burn_scan_start) are owned by TRDD-2HRA270Y, coordinated with 7YPQWKPG.

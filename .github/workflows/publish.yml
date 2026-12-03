@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - 'release-preflight/**'
     tags:
       - 'v*'
   # Re-run the npm publish WITHOUT re-tagging (e.g. after configuring the
@@ -9,9 +11,8 @@ on:
   # Mirrors the proven Emasoft/SVG-BBOX publish workflow.
   workflow_dispatch:
 
-# Least privilege: read by default; each job asks only for what it needs.
-permissions:
-  contents: read
+# Deny by default; each job declares the permissions it needs.
+permissions: {}
 
 env:
   # corepack downloads the pnpm version pinned by package.json "packageManager";
@@ -20,6 +21,8 @@ env:
 
 jobs:
   package:
+    # Preflight shares the native matrix without creating a release or attestation.
+    if: startsWith(github.ref, 'refs/heads/release-preflight/') == false && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     # Waits for every native runner's binaries — the tarball packed below CONTAINS them, so a
     # missing leg must block the release rather than ship a package that silently falls back to
     # the TS server on that platform.
@@ -36,7 +39,7 @@ jobs:
       # attestations and publishes, so a rewritten tag anywhere in it is a supply-chain hole.
       # persist-credentials off: nothing here pushes; the default leaves the GITHUB_TOKEN in
       # .git/config where any later step (or a compromised dep's postinstall) can read it.
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -50,12 +53,12 @@ jobs:
       # NO dependency cache in the release path (zizmor cache-poisoning): a poisoned pnpm
       # store restored here would flow straight into the signed release artifacts. CI keeps
       # its cache; releases install cold — determinism over the ~1min saved.
-      # (zizmor ignore: its model says setup-node "enables caching by default" — it does not;
-      # the `cache:` input defaults OFF and is deliberately absent here.)
+      # Disable automatic caching explicitly; a signed release must not restore cache state.
       - name: Setup Node.js
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0  # zizmor: ignore[cache-poisoning]
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -84,7 +87,7 @@ jobs:
       # linux-x64 binary build-binaries already built (this job runs on ubuntu-latest) rather
       # than building it again here.
       - name: Download alcore for the unit suite (linux-x64)
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: bin-native-linux-x64
           path: rust-core/target/release
@@ -112,7 +115,7 @@ jobs:
       # The Rust binaries built by build-binaries, unpacked back into the layout
       # src/rustBinResolve.ts expects: bin-native/<platform>-<arch>/{alcore,alstore,alscan,allogscan}.
       - name: Download every platform's binaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: bin-native
           pattern: bin-native-*
@@ -156,7 +159,7 @@ jobs:
       # clean checkout: every guard above passed, on an artifact nobody ever installed. A check
       # that measures a different artifact than the one you ship is not a check.
       - name: Upload the verified tarball for publish-npm
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-tarball
           path: agentlenspro-*.tgz
@@ -173,7 +176,7 @@ jobs:
       # inventory so consumers can audit/diff what is inside. Attached explicitly below —
       # the action's own uploaders are disabled so the Release step stays the ONE attach point.
       - name: Generate SBOM (SPDX)
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: .
           format: spdx-json
@@ -185,13 +188,13 @@ jobs:
       # run (used to retry the npm publish) has no tag to attach a Release to.
       - name: Attest build provenance (in-toto / SLSA)
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: 'agentlenspro-*.tgz'
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           generate_release_notes: true
           files: |
@@ -245,7 +248,7 @@ jobs:
   # versus ~30 MB / ~96 MB if only the matching platform were fetched. `strip -S` was measured to
   # save 0 bytes — the statically linked DuckDB is the size and it does not compress away.
   build-binaries:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release-preflight/'))
     strategy:
       fail-fast: false
       matrix:
@@ -274,12 +277,13 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master (stable toolchain)
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
 
       - name: Build alcore/alstore/alscan/allogscan (release)
-        run: cargo build --release --manifest-path rust-core/Cargo.toml
+        # Fail if the committed lockfile would change during a release build.
+        run: cargo build --locked --release --manifest-path rust-core/Cargo.toml
 
       # No Node/pnpm on this runner: it builds Rust and uploads bytes. Nothing here runs npm.
       #
@@ -299,7 +303,7 @@ jobs:
       # `package` job re-chmods after download for exactly this reason. Do not "simplify" that
       # away: without it the tarball ships binaries that resolve but cannot be spawned.
       - name: Upload bin-native/${{ matrix.suffix }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bin-native-${{ matrix.suffix }}
           path: bin-native/${{ matrix.suffix }}
@@ -312,27 +316,27 @@ jobs:
     timeout-minutes: 15
     # Tag pushes publish; workflow_dispatch re-runs a publish without re-tagging
     # (first-release bootstrap: the v1.0.0 tag fired before the npmjs trusted
-    # publisher existed).
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    # publisher existed). Preflight refs are build-only even on manual dispatch.
+    if: startsWith(github.ref, 'refs/heads/release-preflight/') == false && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')))
     permissions:
       id-token: write  # Required for npm Trusted Publishing (OIDC — no stored secret)
       contents: read
 
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Enable corepack (pnpm)
         run: corepack enable
 
-      # No cache here either (see the package job) — this job runs `npm publish`, the single
-      # most supply-chain-sensitive step in the repo. (zizmor ignore: caching is OFF — the
-      # `cache:` input defaults off and is deliberately absent; see the package job note.)
+      # No cache here either (see the package job) — this job runs npm publish, the single
+      # most supply-chain-sensitive step. Disable automatic caching explicitly.
       - name: Setup Node.js 24 (bundled npm has OIDC support)
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0  # zizmor: ignore[cache-poisoning]
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Verify toolchain versions
         # Ported from the proven SVG-BBOX workflow: fail fast if the runner image
@@ -361,7 +365,7 @@ jobs:
       # GitHub Release asset was 144 MB. Same version, two different artifacts, and the one the
       # guards checked was not the one users installed.
       - name: Download the verified tarball from the package job
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm-tarball
 
@@ -412,33 +416,33 @@ jobs:
         run: |
           set -euo pipefail
           VER=$(node -p "require('./package.json').version")
+          SPEC="agentlenspro@$VER"
+          REGISTRY=https://registry.npmjs.org
+          expected_url="$REGISTRY/agentlenspro/-/agentlenspro-$VER.tgz"
+          view_args=(--registry="$REGISTRY/" --prefer-online --fetch-retries=0 --fetch-timeout=5000)
           # RETRY THE TARBALL FETCH, NOT JUST THE METADATA LOOKUP (TRDD-IXMB2JVD).
           #
           # The metadata and the tarball propagate on DIFFERENT schedules, and the metadata wins.
-          # This loop used to retry only `npm view … dist.tarball`, which succeeds within seconds,
-          # and then curl'd the tarball ONCE — so a tarball that had not reached the CDN edge yet
-          # failed the step outright. Measured on the v2.32.0 publish: `npm view` returned 2.32.0
-          # with OIDC provenance and attestations (the publish was completely successful) while
-          # both `curl` and `npm pack` still 404'd on the tarball for minutes afterwards.
+          # The old flow retried only `npm view … dist.tarball`, which succeeds within seconds,
+          # then fetched the tarball ONCE — so a tarball not yet at the CDN edge failed the step.
+          # Measured on the v2.32.0 publish: `npm view` returned 2.32.0 with OIDC provenance and
+          # attestations (the publish was completely successful) while `curl` and `npm pack` still
+          # returned 404 for minutes afterwards.
           #
           # Under `set -euo pipefail` that made a SUCCESSFUL release report as a failed workflow
           # run — the dangerous direction, because the obvious reaction is to re-run the publish,
           # which then dies on E403 cannot-republish and looks like a second, different failure.
-          for i in 1 2 3 4 5; do
-            npm view "agentlenspro@$VER" dist.tarball > /tmp/url.txt 2>/dev/null && break
-            echo "metadata not ready yet (attempt $i) — CDN propagation"; sleep 15
-          done
           # INTEGRITY GATE: PROVE THE PUBLISHED BYTES FROM REGISTRY METADATA (TRDD-JX7DI01O).
           #
           # The tarball fetch below can exhaust its budget on a ~149 MB package and then only
           # warns, which left the registry bytes unproven. The metadata does not depend on the CDN:
           # measured for 2.34.0, `npm view agentlenspro@2.34.0 dist.integrity` returned exactly
           # "sha512-" + base64(sha512 of the local artifact tarball) and dist.shasum equalled its
-          # sha1, live within seconds, while the tarball 404'd on the CDN edge for more than 10
-          # minutes (publish run 44657500944). The local tarball in this job is the verified file
-          # that `npm publish` uploaded unchanged, so equality of the two proves the registry holds
-          # exactly those bytes even when the CDN has not caught up. Retries and `|| true` because
-          # a not-yet-live metadata read must not abort the step under `set -e`.
+          # sha1, live within seconds, while the tarball returned 404 on the CDN edge for more
+          # than 10 minutes (publish run 44657500944). The local tarball in this job is the
+          # verified file that `npm publish` uploaded unchanged, so equality of the two proves the
+          # registry holds exactly those bytes even when the CDN has not caught up.
+          # Bounded lookups and explicit status handling retry not-yet-live metadata under `set -e`.
           shopt -s nullglob
           tgz=(agentlenspro-*.tgz)
           if [ "${#tgz[@]}" -ne 1 ]; then
@@ -448,55 +452,84 @@ jobs:
           want="sha512-$(openssl dgst -sha512 -binary "${tgz[0]}" | openssl base64 -A)"
           got=""
           for i in 1 2 3 4 5; do
-            got=$(npm view "agentlenspro@$VER" dist.integrity 2>/dev/null || true)
-            [ -n "$got" ] && break
-            echo "dist.integrity not readable yet (attempt $i) — registry propagation"; sleep 15
+            if got=$(timeout -k 1s 10s npm view "$SPEC" dist.integrity "${view_args[@]}" 2>/dev/null) && [[ -n "$got" ]]; then
+              break
+            fi
+            got=""
+            echo "dist.integrity not readable yet (attempt $i/5) — registry propagation"
+            if [[ "$i" -lt 5 ]]; then sleep 15; fi
           done
           if [ -z "$got" ]; then
             # Empty means the metadata has not propagated, not that the bytes are wrong: warn here; the
             # step goes red only if the CDN download below also fails, i.e. when nothing at all is
             # proven (a re-run dies on cannot-republish). A downloaded-file sha512 below still proves
             # the bytes if the CDN serves them.
-            echo "::warning::agentlenspro@$VER dist.integrity was not readable after 5 attempts — registry integrity NOT verified from metadata; the downloaded tarball is still hash-checked below if the CDN serves it"
+            echo "::warning::$SPEC dist.integrity was not readable after 5 attempts — registry integrity NOT verified from metadata; the downloaded tarball is still hash-checked below if the CDN serves it"
           elif [ "$got" != "$want" ]; then
-            echo "::error::registry integrity mismatch for agentlenspro@$VER: registry=$got local=$want"
+            echo "::error::registry integrity mismatch for $SPEC: registry integrity did not match the verified local tarball"
             exit 1
           else
-            echo "registry integrity OK: agentlenspro@$VER dist.integrity matches the verified local tarball"
+            echo "registry integrity OK: $SPEC dist.integrity matches the verified local tarball"
           fi
-          # 30 × 20 s = 10 minutes. v2.33.1 (2026-09-01) measured the old 10 × 20 s budget as too
-          # short: the tarball 404'd on the edge for the whole 200 s, the job went red, and the
-          # package was fetchable (HTTP 200, 16/16 executable binaries) minutes later. Propagation
-          # is not a publish failure — so exhausting even this budget is a WARNING when dist.integrity
-          # already proved the bytes, and an error only when nothing was proven. A red run on a landed
-          # publish invites the one reaction that IS destructive (a re-run that dies on cannot-republish).
-          for i in $(seq 1 30); do
-            if curl -fsSL "$(cat /tmp/url.txt)" -o /tmp/published.tgz; then break; fi
-            # a failed curl can leave a partial file, even on the last attempt; it must not reach
-            # the sha512 compare
-            rm -f /tmp/published.tgz
-            echo "tarball not on the CDN edge yet (attempt $i/30) — retrying"; sleep 20
+          # Allow 600 seconds to start and complete retries, plus up to 1s for npm's kill grace.
+          # v2.33.1 (2026-09-01) measured the old 10 × 20 s budget as too short: the tarball returned
+          # 404 on the edge for the whole 200 s, the job went red, and the package was fetchable
+          # (HTTP 200, 16/16 executable binaries) minutes later. Propagation is not a publish failure
+          # — so exhausting this budget is a WARNING when dist.integrity already proved the bytes,
+          # and an error only when nothing was proven. A red run on a landed publish invites the one
+          # reaction that IS destructive (a re-run that dies on cannot-republish).
+          tmpdir=$(mktemp -d)
+          published="$tmpdir/published.tgz"
+          trap 'rm -f -- "$published"; rmdir -- "$tmpdir"' EXIT
+          url=""
+          deadline=$((SECONDS + 600))
+          for ((i = 1; i <= 30; i++)); do
+            left=$((deadline - SECONDS))
+            if [[ "$left" -le 0 ]]; then break; fi
+            if [[ -z "$url" ]]; then
+              lookup=$((left < 10 ? left : 10))
+              if ! url=$(timeout -k 1s "${lookup}s" npm view "$SPEC" dist.tarball "${view_args[@]}" 2>/dev/null) || [[ "$url" != "$expected_url" ]]; then
+                url=""
+              fi
+            fi
+            # A successful command may still produce no URL; only the canonical URL for this exact package/version may reach curl.
+            left=$((deadline - SECONDS))
+            if [[ "$left" -le 0 ]]; then break; fi
+            if [[ -z "$url" ]]; then
+              echo "missing or invalid dist.tarball (attempt $i/30) — registry propagation"
+            else
+              if curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time "$left" --output "$published" --url "$url" && [[ -s "$published" ]]; then
+                break
+              fi
+              # A failed curl can leave a partial file; it must not reach the sha512 compare.
+              rm -f -- "$published"
+              echo "tarball unavailable from CDN (attempt $i/30)"
+            fi
+            left=$((deadline - SECONDS))
+            if [[ "$i" -lt 30 && "$left" -gt 0 ]]; then
+              sleep "$((left < 20 ? left : 20))"
+            fi
           done
-          if [ ! -s /tmp/published.tgz ]; then
+          if [ ! -s "$published" ]; then
             if [ -z "$got" ]; then
               # Nothing is proven here: dist.integrity was unreadable AND no tarball was fetched. A green
               # run would claim a check that never happened (TRDD-JX7DI01O), so this one case goes red.
               # The message names the reaction to avoid: re-running the publish dies on cannot-republish (E403).
-              echo "::error::agentlenspro@$VER: registry bytes NOT verified: dist.integrity was unreadable and the tarball was not fetchable within 10 min. Do NOT re-run the publish: if npm view shows $VER it is already published and a re-run fails with E403. Verify by hand: compare npm view agentlenspro@$VER dist.integrity with the sha512 of the npm-tarball artifact."
+              echo "::error::$SPEC registry bytes NOT verified: dist.integrity was unreadable and the tarball URL or download unavailable within the retry budget. Do NOT re-run the publish: if npm view shows $VER it is already published and a re-run fails with E403. Verify by hand: compare npm view $SPEC dist.integrity with the sha512 of the npm-tarball artifact."
               exit 1
             fi
-            echo "::warning::agentlenspro@$VER registry integrity WAS verified (dist.integrity matches the verified local tarball); only CDN availability is unconfirmed: the tarball was not fetchable within 10 min. Verify later with: curl -fsSLo /dev/null \$(npm view agentlenspro@$VER dist.tarball)"
+            echo "::warning::$SPEC registry integrity WAS verified (dist.integrity matches the verified local tarball); only CDN availability is unconfirmed: the tarball URL or download unavailable within the retry budget. Verify later with: curl -fsSLo /dev/null \$(npm view $SPEC dist.tarball)"
             exit 0
           fi
           # The CDN served the file: prove those bytes too, not just the metadata (TRDD-JX7DI01O).
-          fetched="sha512-$(openssl dgst -sha512 -binary /tmp/published.tgz | openssl base64 -A)"
+          fetched="sha512-$(openssl dgst -sha512 -binary "$published" | openssl base64 -A)"
           if [ "$fetched" != "$want" ]; then
-            echo "::error::downloaded agentlenspro@$VER tarball sha512 mismatch: downloaded=$fetched expected=$want"
+            echo "::error::downloaded $SPEC tarball sha512 mismatch: downloaded=$fetched expected=$want"
             exit 1
           fi
-          n=$(tar -tzf /tmp/published.tgz | grep -c 'package/bin-native/.*/' || true)
+          n=$(tar -tzf "$published" | grep -c "package/bin-native/.*/" || true)
           if [ "$n" -ne 16 ]; then
-            echo "::error::published agentlenspro@$VER carries $n bin-native files, expected 16"
+            echo "::error::published $SPEC carries $n bin-native files, expected 16"
             exit 1
           fi
-          echo "registry OK: agentlenspro@$VER carries 16 binaries"
+          echo "registry OK: $SPEC carries 16 binaries"

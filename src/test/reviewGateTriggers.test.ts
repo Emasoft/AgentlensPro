@@ -6,7 +6,7 @@ import {
   commandWriteReason, isEphemeralTarget, shellWords, textArms, PROPOSAL_MARKER,
   GIT_WRITE_SUBCOMMANDS, GH_MUTATING_VERBS, PKG_WRITE_VERBS, ALL_ARGS_ARE_TARGETS, LAST_ARG_IS_TARGET,
   scriptRunnerReason, isNeverGatedTarget, isNoReviewSentinel,
-  commandWriteReasons,
+  commandWriteReasons, commandActions,
 } from '../cli/reviewGateTriggers'
 import { stripHeredocBodies, recordWrite } from '../cli/reviewGateTriggers'
 
@@ -550,6 +550,18 @@ suite('review-gate triggers: write-shaped commands', () => {
     for (const cmd of PASS) assert.strictEqual(commandWriteReason(cmd, CWD), null, cmd)
   })
 
+  // TRDD-IB3SE3R5 R1: `actions` must never contradict `work`. A write the resolver calls scratch (a PASS row) yields no work/design/outward/destructive
+  // action, and every ARM row yields at least one (a write the segmenter does not see, such as xargs rm, is still listed).
+  test('actions agree with the classifier on every PASS and ARM row', () => {
+    for (const cmd of PASS) {
+      for (const a of commandActions(cmd, CWD)) assert.ok(a.class === 'chore' || a.class === 'decision', cmd + ' -> ' + a.class + ' ' + a.argv.join(' '))
+    }
+    for (const [cmd] of ARM) {
+      const consequential = commandActions(cmd, CWD).filter((a) => a.class !== 'chore')
+      assert.ok(consequential.length >= 1, cmd)
+    }
+  })
+
   test('commandWriteReason is the first of commandWriteReasons on every ARM and PASS row', () => {
     for (const cmd of [...ARM.map(([c]) => c), ...PASS]) assert.strictEqual(commandWriteReason(cmd, CWD), commandWriteReasons(cmd, CWD)[0] ?? null, cmd)
   })
@@ -747,6 +759,7 @@ suite('review-loop D7: additional write-shaped verbs (fastedit/trddgrep/prrdgrep
     assert.strictEqual(commandWriteReason('pnpm run package', CWD), 'pnpm run package')
     assert.strictEqual(commandWriteReason('pnpm --dir /repo run package', CWD), 'pnpm run package')
     assert.strictEqual(commandWriteReason('npm --prefix /repo run compile', CWD), 'npm run compile') // (c): --prefix skipped
+    // TRDD-IB3SE3R5: these stay work for THIS caller (the delegate and review-loop gates); only the review scanner reads a build as a chore (reviewGateChores.test.ts).
     assert.strictEqual(commandWriteReason('agentlenspro server restart', CWD), 'agentlenspro server restart')
     assert.strictEqual(commandWriteReason('agentlenspro server status', CWD), null) // (b): read-only
     assert.strictEqual(commandWriteReason('pnpm run lint', CWD), null) // lint isn't in the deploy list

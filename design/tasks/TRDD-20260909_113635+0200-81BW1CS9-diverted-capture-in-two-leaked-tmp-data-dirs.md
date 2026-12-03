@@ -1,15 +1,15 @@
 ---
 trdd-id: 81BW1CS9
 title: Real capture diverted into two test-leaked tmp data dirs must be merged back into the data dir
-column: todo
+column: blocked
 created: 2026-09-09T11:36:35+0200
-updated: 2026-10-16T17:07:33+0200
+updated: 2026-12-03T12:24:18+0100
 current-owner: main
 task-type: bugfix
 min-approval-requirement: user
 priority: high
 severity: high
-blocked-by: []
+blocked-by: [decision: user]
 npt: []
 eht: []
 implementation-commits: []
@@ -18,6 +18,8 @@ scope: project
 labels: [capture, data-recovery, alcore, hooks]
 relevant-rules: []
 parent-trdd: YGEV6QDD
+status: tasked
+pre-block-column: todo
 ---
 
 # Real capture diverted into two test-leaked tmp data dirs must be merged back into the data dir
@@ -75,3 +77,4 @@ Checked on disk 2026-09-23: neither /var/folders/.../T/al-lat-wUTURr nor /var/fo
 ## Verification note
 
 Re-verified 2026-09-23 with a stricter check per this repo's own evidence discipline: (a) tmp-dir search redone with NO maxdepth limit (not just depth 8) under /private/var/folders -- still 0 matches for al-lat-* or al-setup-* ($TMPDIR itself confirmed to point under that root). (b) pid 68584 absence re-checked by matching the PID and PPID COLUMNS of a ps snapshot (awk '$1==68584 || $2==68584'), not a substring grep -- 0 matching lines, ruling out both a live process AND a child reparented to it. Both findings VERIFIED, not merely inferred from a single substring hit.
+2026-12-03: re-verified on this host. (a) ls over /private/var/folders/*/*/T/ finds 0 entries matching al-lat-* or al-setup-* -- the two leaked tmp data dirs are gone, so boxes 1-4 (copy, inventory, merge, post-merge check) have no source data left to act on. (b) The PID 68584 check was redone by matching the pid/ppid COLUMNS of a ps snapshot (awk), NOT a substring: pid 68584 now belongs to /System/Cryptexes/App/usr/libexec/SafariLaunchAgent (ppid 1), i.e. the pid was RECYCLED by the OS since 2026-09-23 -- the 2026-09-23 note's '0 matching lines' was true then, and the current single match is a different process, not the squatter. No alcore process is listening on 3000/4316/4318 under a tmp data dir. Proposed disposition: close as unable-to-complete (source data no longer exists); the USER decides, since deleting anything is theirs.

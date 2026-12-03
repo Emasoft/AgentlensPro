@@ -40,6 +40,7 @@ import * as path from 'path'
 import { claudeProjectsDirs } from './logReader'
 import { resolveProjectSlugs } from './projectSlug'
 import { lookupRates } from './shared/pricing'
+import { effectiveRates } from './pricingOverrides'
 import {
   median, robustBaseline, modifiedZ, modifiedZScores, normalSf, negBinomSF, fisherCombine,
   benjaminiHochberg, benjaminiYekutieli, staLta, cusum, pelt, magnitude, cfarLocalStats,
@@ -365,7 +366,7 @@ interface RawRow { bucket: string; filename: string; model: string; inp: number;
 const numOf = (v: unknown): number => (v == null ? 0 : Number(v))
 /** Per-component USD for one model's token sums, via the single pricing source. */
 function costParts(model: string, inp: number, cc: number, cr: number, out: number): { w: number; r: number; o: number; i: number } {
-  const rates = lookupRates(model)
+  const rates = lookupRates(model, undefined, effectiveRates())
   if (!rates) return { w: 0, r: 0, o: 0, i: 0 }
   return {
     i: (inp / 1e6) * rates.inputPerMTok,

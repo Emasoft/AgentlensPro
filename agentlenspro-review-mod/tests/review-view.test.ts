@@ -8,7 +8,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { SessionMessage } from 'claude-code'
-import { CWD, ENVELOPE, PASS_REPORT, interruptAndReview, rig } from './rig'
+import { CWD, ENVELOPE, PASS_REPORT, interruptAndReview, rig, submit } from './rig'
 import type { Rig } from './rig'
 
 const AGENT_STOP = { ...ENVELOPE, stop_hook_active: false, agent_id: 'agent-7', agent_type: 'worker', agent_transcript_path: `${CWD}/agent-7.jsonl`, last_assistant_message: 'done' }
@@ -16,6 +16,7 @@ const AGENT_STOP = { ...ENVELOPE, stop_hook_active: false, agent_id: 'agent-7', 
 const INCOMPLETE = 'THE COPY SHOWN TO YOU IS INCOMPLETE: '
 const NOT_FACT = 'Never state as fact, or mark as checked or VERIFIED, that the agent did not do, run, send or write something the shown copy does not cover'
 const AT_MOST_NIT = 'a finding that rests only on a part you were not shown says "unverifiable from the review view" and is a NIT at most'
+const ASK_PARENT = 'a question answerable only from evidence you were not shown says "unverifiable from the review view" and is labeled PARENT-VERIFY'
 // register.js reviewPrompt: the portable SETTLE WITH rule (issue #33), which names no tool, and the names no review prompt may
 // carry: the tools and the skill path of one machine (orchestrator decision 2026-11-29: the mod ships to every user).
 const SETTLE_RULE = 'Every command a finding gives (SETTLE WITH, or one to read or search files) obeys the tool rules in effect in the reviewed session'
@@ -52,7 +53,8 @@ test('#32: a long tool result reaches the subagent reviewer with its head and it
   expect(prompt).toContain(`\n[... cut at 6000 of ${result.length} chars: ${result.length - 8000} chars not shown, its last 2000 follow]\n`)
   expect(prompt).toContain(`${INCOMPLETE}1 long part cut where marked "[... cut at" (a tool result and the first prompt keep their head and their last chars, any other message text or tool input its head only). `)
   expect(prompt).toContain(NOT_FACT)
-  expect(prompt).toContain(AT_MOST_NIT)
+  expect(prompt).toContain(ASK_PARENT)
+  expect(prompt).not.toContain(AT_MOST_NIT)
 })
 
 test('#33: the first prompt of a subagent, its brief, reaches the reviewer up to 16000 chars, so the tool rules it carries are seen', async ($, on) => {
@@ -75,6 +77,7 @@ test('control: a short subagent turn reaches the reviewer whole, with no cut mar
   expect(prompt).not.toContain(INCOMPLETE)
   expect(prompt).toContain(SETTLE_RULE)
   expect(prompt).toContain(SETTLE_LIMITS)
+  expect(prompt).toContain('Then numbered findings, one per line: N. [BLOCKER|SHOULD-FIX|NIT|PARENT-VERIFY] <claim> — <evidence> — <fix>')
   for (const name of MACHINE_SPECIFIC) expect(prompt).not.toContain(name)
 })
 
@@ -89,20 +92,131 @@ test('#21: a subagent turn longer than the copy says how many messages were left
   expect(prompt).toMatch(/\n\[\.\.\. \d+ earlier messages not shown\]\n/)
   expect(prompt).toMatch(/THE COPY SHOWN TO YOU IS INCOMPLETE: \d+ earlier messages not shown\. What it leaves out is not evidence that something did not happen/)
   expect(prompt).toContain(NOT_FACT)
-  expect(prompt).toContain(AT_MOST_NIT)
+  expect(prompt).toContain(ASK_PARENT)
+  expect(prompt).not.toContain(AT_MOST_NIT)
   expect(prompt).not.toContain('[... cut at')
 })
 
-test('#21: a newest message that does not fit in the copy is named as left out, never as an earlier one', async ($, on) => {
+const PARENT_VERIFY_REPORT = PASS_REPORT.replace('\n', '\n1. [PARENT-VERIFY] Did the parent authorize the scope? — unverifiable from the review view — check the parent transcript\n')
+
+// Exercise the real hooks with model answers from the rig; this is not a live handback delivery probe.
+test('#37: a PARENT-VERIFY finding alone does not hold and the parent receives the whole report once', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
-  // One assistant message with 16 results of about 7,900 chars: about 127,000 chars, more than ROWS_MAX 120000 on its own.
-  const uses = Array.from({ length: 16 }, (_, i) => ({ tool_use_id: `u${i + 1}`, tool: 'Bash', input: { command: `run u${i + 1}` }, text: `BIG-${i + 1} ${'z'.repeat(7900)}` }))
+  seen.agentRows = turnRows([])
+  seen.completeAnswer = { text: PARENT_VERIFY_REPORT, outputTokens: 100 }
+  const r = await $.classic.SubagentStop(AGENT_STOP)
+  expect((r as { block?: string } | undefined)?.block).toBeUndefined()
+  const context = (await submit($, seen)).join('\n')
+  expect(context).toContain(`subagent worker agent-7: it passed with non-holding findings: these findings are for its parent)\n${PARENT_VERIFY_REPORT}`)
+  expect((await submit($, seen)).join('\n')).not.toContain('[AGENTLENSPRO-REVIEW-REPORT]')
+})
+
+test('#37: a PASS with PARENT-VERIFY and SHOULD-FIX holds with both findings', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const report = PARENT_VERIFY_REPORT.replace('\nNOT-DO:', '\n2. [SHOULD-FIX] The answer gives the wrong path — the visible tool result names the right path — correct the answer\nNOT-DO:')
+  seen.agentRows = turnRows([])
+  seen.completeAnswer = { text: report, outputTokens: 100 }
+  const r = await $.classic.SubagentStop(AGENT_STOP)
+  const block = (r as { block?: string } | undefined)?.block ?? ''
+  expect(block).toContain('the subagent was held once to answer these findings (verdict PASS)')
+  expect(block).toContain(report)
+})
+
+test('#37: a BLOCK verdict holds even without a holding finding', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const report = PARENT_VERIFY_REPORT.replace('VERDICT: PASS', 'VERDICT: BLOCK')
+  seen.agentRows = turnRows([])
+  seen.completeAnswer = { text: report, outputTokens: 100 }
+  const r = await $.classic.SubagentStop(AGENT_STOP)
+  const block = (r as { block?: string } | undefined)?.block ?? ''
+  expect(block).toContain('the subagent was blocked once with these findings (verdict BLOCK)')
+  expect(block).toContain(report)
+})
+
+test('#37: after SubagentHandback, BLOCK reaches the parent intact without returning a block', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const report = PARENT_VERIFY_REPORT.replace('VERDICT: PASS', 'VERDICT: BLOCK')
+  seen.agentRows = [FIRST, {
+    role: 'assistant', text: '',
+    toolUses: [{ tool_use_id: 'handback-1', tool: 'SubagentHandback', input: { message: 'done' }, text: 'handed back' }],
+  }]
+  seen.completeAnswer = { text: report, outputTokens: 100 }
+  const r = await $.classic.SubagentStop({ ...AGENT_STOP, last_assistant_message: '' })
+  expect((r as { block?: string } | undefined)?.block).toBeUndefined()
+  const context = (await submit($, seen)).join('\n')
+  expect(context).toContain(`it ended with SubagentHandback, which ends its run, so it was not blocked: these findings are for its parent)\n${report}`)
+})
+
+// Assert on the bounded conversation, not on the final message echoed separately in the prompt.
+function reviewCopy(prompt: string): string {
+  const copy = prompt.match(/conversation \(the harness's bounded copy of its messages, oldest first\):\n<<<\n([\s\S]*?)\n>>>/)
+  expect(Boolean(copy)).toBe(true)
+  return copy?.[1] ?? ''
+}
+
+const textRow = (text: string): SessionMessage => ({ role: 'assistant', text, toolUses: [] })
+
+test('#37: oversized newest message keeps both edges of its visible evidence inside the cap', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  // One assistant message with 16 results of about 7,900 chars: more than ROWS_MAX 120000 on its own.
+  const uses = Array.from({ length: 16 }, (_, i) => ({
+    tool_use_id: `u${i + 1}`, tool: 'Bash', input: { command: `run u${i + 1}` },
+    // The per-result marker at row offset ~93K lands inside the aggregate cut.
+    text: `${i === 0 ? 'BIG-HEAD ' : ''}${'z'.repeat(i === 11 ? 8200 : 7900)}${i === 15 ? ' BIG-TAIL' : ''}`,
+  }))
   const prompt = await subagentPrompt($, seen, [FIRST, { role: 'assistant', text: '', toolUses: uses }])
-  const gap = 'the one message after the first prompt not shown, the newest included: the newest does not fit in this 120000-char copy'
-  expect(prompt).toContain(`\n[... ${gap}]`)
-  expect(prompt).toContain(`${INCOMPLETE}${gap}. What it leaves out`)
-  expect(prompt).not.toContain('earlier messages not shown')
-  expect(prompt).not.toContain('BIG-1 ')
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('BIG-HEAD ')
+  expect(copy).toContain(' BIG-TAIL')
+  expect(copy).toContain('[... cut at row level: newest row]')
+  expect(copy).not.toContain('[... cut at 6000 of 8200 chars')
+  expect(copy).not.toContain('earlier messages not shown')
+  expect(copy.length).toBe(120000)
+  expect(prompt).toContain(`${INCOMPLETE}newest row cut at row level`)
+  expect(prompt).toContain('row-level cuts may hide some part-cut markers')
+  expect(prompt).toContain(NOT_FACT)
+})
+
+test('#37: exact fit counts every row separator without cutting a row', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  // 20-unit first row + 59 * (14 + 2000) + (14 + 1140) = 120000.
+  const full = Array.from({ length: 59 }, () => textRow('x'.repeat(2000)))
+  const prompt = await subagentPrompt($, seen, [FIRST, ...full, textRow(`FIT-END ${'y'.repeat(1132)}`)])
+  const copy = reviewCopy(prompt)
+  expect(copy.length).toBe(120000)
+  expect(copy).toContain('FIT-END ')
+  expect(prompt).not.toContain(INCOMPLETE)
+})
+
+test('#37: an omission count growing from nine to ten charges the longer marker', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const old = Array.from({ length: 9 }, () => textRow('a'.repeat(2000)))
+  const evictAtTen = textRow(`EVICT-AT-TEN ${'b'.repeat(1987)}`)
+  const full = Array.from({ length: 58 }, () => textRow('c'.repeat(2000)))
+  // After evicting the short row, 119964 units remain: gap 9 costs 36, but gap 10 costs 37.
+  const newest = textRow(`GAP-END ${'d'.repeat(1096)}`)
+  const prompt = await subagentPrompt($, seen, [FIRST, ...old, textRow('SHORT-ROW'), evictAtTen, ...full, newest])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('[... 11 earlier messages not shown]')
+  expect(copy).not.toContain('SHORT-ROW')
+  expect(copy).not.toContain('EVICT-AT-TEN ')
+  expect(copy).toContain('GAP-END ')
+  expect(copy.length <= 120000).toBe(true)
+})
+
+test('#37: row-level cuts keep Unicode surrogate pairs intact at both edges', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  // Each original result is below the part cap; both aggregate cut points bisect a valid pair.
+  const pairs = '\u{1F9EA}'.repeat(3950)
+  const uses = Array.from({ length: 16 }, (_, i) => ({
+    tool_use_id: `u${i + 1}`, tool: 'Bash', input: { command: 'run' },
+    text: pairs + (i === 0 || i === 15 ? 'x' : ''),
+  }))
+  const prompt = await subagentPrompt($, seen, [FIRST, { role: 'assistant', text: '', toolUses: uses }])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('[... cut at row level: newest row]')
+  expect(copy.length).toBe(119998)
+  expect(/[\uD800-\uDFFF]/u.test(copy)).toBe(false)
 })
 
 test('#21: the interrupted-turn fallback says which messages its JSON leaves out', async ($, on) => {
@@ -117,6 +231,9 @@ test('#21: the interrupted-turn fallback says which messages its JSON leaves out
   expect(call.prompt).not.toContain('"text":"message 9"')
   expect(call.system).toContain(`${INCOMPLETE}10 earlier messages not shown (the last 40 of 50 are). What it leaves out is not evidence`)
   expect(call.system).toContain(NOT_FACT)
+  expect(call.system).toContain(AT_MOST_NIT)
+  expect(call.system).toContain('Then numbered findings, one per line: N. [BLOCKER|SHOULD-FIX|NIT] <claim> — <evidence> — <fix>')
+  expect(call.system).not.toContain('PARENT-VERIFY')
 })
 
 test('control: an interrupted-turn fallback over a few short messages carries no incomplete-copy line', async ($, on) => {

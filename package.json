@@ -2,7 +2,7 @@
   "name": "agentlenspro",
   "displayName": "AgentlensPro — Professional AI Agent Observability",
   "description": "AgentlensPro — professional observability for AI agent sessions: OTEL traces and local log file ingestion, CLI + server + skills. Standalone (npx) and Docker.",
-  "version": "2.35.0",
+  "version": "2.36.0",
   "publisher": "agentlens",
   "license": "MIT",
   "engines": {
@@ -58,7 +58,7 @@
   ],
   "scripts": {
     "prepublishOnly": "pnpm run package",
-    "compile": "pnpm run check-types && pnpm run lint && pnpm run check-mirrors && pnpm run check-single-expansion && pnpm run check-duckdb-only && pnpm run check-test-cap && pnpm run check-pricing-export && pnpm run check-identities && pnpm run check-guards && pnpm run check-stamps && pnpm run check-dist-contents && pnpm run check-lifecycle-scripts && node esbuild.js",
+    "compile": "pnpm run check-types && pnpm run lint && pnpm run check-mirrors && pnpm run check-single-expansion && pnpm run check-duckdb-only && pnpm run check-test-cap && pnpm run check-parquet-drift && pnpm run check-pricing-export && pnpm run check-identities && pnpm run check-guards && pnpm run check-stamps && pnpm run check-dist-contents && pnpm run check-lifecycle-scripts && node esbuild.js",
     "local": "node esbuild.js && node standalone/cli.js server start",
     "up": "node esbuild.js && node standalone/cli.js dashboard",
     "up:supervised": "node esbuild.js && node standalone/cli.js server start --supervise",
@@ -87,6 +87,7 @@
     "check-single-expansion": "node scripts/check-single-expansion.js",
     "check-duckdb-only": "node scripts/check-duckdb-only.js",
     "check-test-cap": "node scripts/check-test-cap.js",
+    "check-parquet-drift": "node scripts/check-parquet-type-drift.mjs",
     "check-pricing-export": "node scripts/export-pricing.js --check",
     "check-memory": "node scripts/check-memory-lessons.js",
     "check-identities": "node scripts/check-no-identities.js",

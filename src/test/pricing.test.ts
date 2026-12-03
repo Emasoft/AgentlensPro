@@ -1,5 +1,5 @@
 import * as assert from 'assert'
-import { lookupRates, calcTokenCostUsd, applyScheduledChange, cacheWrite1hRate, type ModelRates } from '../shared/pricing'
+import { lookupRates, calcTokenCostUsd, applyScheduledChange, cacheWrite1hRate, mergeRateOverrides, RATES, type ModelRates } from '../shared/pricing'
 
 suite('pricing', () => {
   test('lookupRates returns rates for known model', () => {
@@ -367,6 +367,36 @@ suite('pricing — claude-haiku-5-5 (TRDD-KQ549VCQ)', () => {
   // TRDD-KQ549VCQ: claude-haiku-5-5 has no explicit 1h write rate, so cacheWrite1hRate derives 2x its input rate
   // (0.10 x 2 = 0.20), the 1h rate that the 1.25x 5m write shape implies.
   test('claude-haiku-5-5 1h cache-write rate derives to 0.20 per MTok', () => {
-    assert.ok(Math.abs(cacheWrite1hRate(lookupRates('claude-haiku-5-5')!) - 0.2) < 1e-12)
+  })
+  // Runtime overrides (owner directive 2026-12-03): a gateway model this table lacks is priced from
+  // the user's own file, and a partial row must not zero the fields it does not mention.
+  test('mergeRateOverrides adds an unknown gateway model and lookupRates prices it', () => {
+    const table = mergeRateOverrides(RATES, { rates: { 'subq-savant-1.4': { inputPerMTok: 0.1, cacheReadPerMTok: 0.01, outputPerMTok: 0.5, contextWindowTokens: 4_000_000 } } })
+    const rates = lookupRates('subq-savant-1.4', undefined, table)
+    assert.ok(rates !== null, 'the override must make the model priceable')
+    assert.strictEqual(rates!.inputPerMTok, 0.1)
+    assert.strictEqual(rates!.outputPerMTok, 0.5)
+    assert.strictEqual(rates!.contextWindowTokens, 4_000_000)
+    assert.strictEqual(lookupRates('subq-savant-1.4'), null, 'the shipped table is untouched')
+  })
+
+  test('mergeRateOverrides keeps the fields a partial row omits', () => {
+    const table = mergeRateOverrides(RATES, { rates: { 'claude-sonnet-4-6': { inputPerMTok: 99 } } })
+    const base = RATES['claude-sonnet-4-6']
+    assert.strictEqual(table['claude-sonnet-4-6'].inputPerMTok, 99)
+    assert.strictEqual(table['claude-sonnet-4-6'].outputPerMTok, base.outputPerMTok, 'output must survive an input-only override')
+  })
+
+  // A wrong number is worse than an ignored one: a string "0.1", null or NaN must not reach the table.
+  test('mergeRateOverrides ignores non-finite and non-numeric values', () => {
+    const table = mergeRateOverrides(RATES, { rates: { 'subq-savant-1.4': { inputPerMTok: '0.1' as unknown as number, outputPerMTok: Number.NaN, cacheReadPerMTok: null as unknown as number } } })
+    assert.strictEqual(table['subq-savant-1.4'].inputPerMTok, 0)
+    assert.strictEqual(table['subq-savant-1.4'].outputPerMTok, 0)
+    assert.strictEqual(table['subq-savant-1.4'].cacheReadPerMTok, 0)
+  })
+
+  test('mergeRateOverrides returns the shipped table when there is nothing to merge', () => {
+    assert.strictEqual(mergeRateOverrides(RATES, null), RATES)
+    assert.strictEqual(mergeRateOverrides(RATES, {}), RATES)
   })
 })

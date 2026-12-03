@@ -22,7 +22,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 
-export type ArmCause = 'edit' | 'write-shaped command' | 'proposal text' | 'worker write'
+export type ArmCause = 'edit' | 'write-shaped command' | 'proposal text' | 'worker write' | 'decision'
 
 /** THE PROPOSAL MARKER (owner order 2026-09-15). A text block is a proposal iff a line STARTS with
  *  `PROPOSAL FOR ACTION - PLEASE REVIEW` (bold or heading prefix allowed; any dash). Case-sensitive,
@@ -183,7 +183,10 @@ export function isEphemeralTarget(target: string, cwd: string): boolean {
   // macOS TMPDIR (`/var/folders/<xx>/<hash>/T/`, also under /private): the same scratch as /tmp, and where `mktemp` and
   // `$TMPDIR` writes land on this platform (gh#22 decision (a)).
   if (/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\//.test(abs)) return true
-  return /^(reports|[a-z]+_dev)\//.test(path.relative(cwd, abs))
+  // TRDD-IB3SE3R5 (design_dev rule): a design_dev/ folder at ANY depth is gitignored scratch for drafts (`src/ui/design_dev/button-v2.css`), not only the top-level ones (which the [a-z]+_dev rule already covers).
+  const rel = path.relative(cwd, abs)
+  // Nested depth only for the review scanner (REVIEW_SCAN): the delegate gate and the review-loop gate keep their old answer there.
+  return /^(reports|[a-z]+_dev)\//.test(rel) || (REVIEW_SCAN && /(^|\/)design_dev\//.test(rel))
 }
 
 /** A write target the classifier cannot resolve whose STATIC directory is nevertheless a literal ephemeral one, and
@@ -352,6 +355,80 @@ export const PKG_WRITE_VERBS = ['add', 'remove', 'uninstall', 'rm', 'un', 'link'
 const GIT_WRITE = new Set(GIT_WRITE_SUBCOMMANDS)
 const GH_MUTATING = new Set(GH_MUTATING_VERBS)
 const PKG_WRITE = new Set(PKG_WRITE_VERBS)
+
+// ── TRDD-IB3SE3R5 (significance rule B2): the CHORE class — what the turn did is routine upkeep, not reviewable work ──
+// WHY: the owner ruled (2026-11-29) that installing a tool, running a check without acting on its result, and the
+// janitor's own scripts are not worth a full-context review fork. Only the commands this classifier used to ARM on
+// need code here: a global install (`npm i -g x`, `pnpm add -g x`, `cargo install x`) fell into the `install <pkg>`
+// branch and armed. Everything else listed as a chore (brew/uv tool/pipx install, `claude plugin install|update`, a
+// check binary, the named janitor scripts) was already null, and the tests pin that it stays so.
+// A fix flag turns a check into a write (`eslint --fix`, `ruff --fix`, `cargo clippy --fix`): matched as EXACT
+// tokens, never a substring and never a bare `-w` for every command (`grep -w`, `wc -w` are reads; `--fix-dry-run`
+// writes nothing). Package-script runners (`pnpm lint`, `npm run lint`) are NOT chores: only a direct check binary is.
+const CHECK_BINARIES = new Set(['ubs', 'eslint', 'ruff', 'tsc', 'shellcheck', 'trufflehog', 'gitleaks', 'secrets-shield'])
+const FIX_FLAG = /^(--fix(=.*)?|--fix-only|--unsafe-fixes|--write|-w)$/
+const GLOBAL_FLAG = /^(-g|--global|--location=global)$/
+
+/** The first argument that is not an option (`-x`, `--x`) or a cargo `+toolchain`, skipping the value of the few options that
+ *  precede the verb (`--location global`, `--prefix dir`, `--dir dir`, `-C dir`). */
+function firstVerb(args: string[]): string {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (/^(--location|--prefix|--dir|-C)$/.test(a)) { i++; continue }
+    if (a.startsWith('-') || a.startsWith('+')) continue
+    return a
+  }
+  return ''
+}
+
+/** The fix flag among the arguments before a bare `--` (after it they belong to the wrapped tool), or null. */
+function fixFlag(args: string[]): string | null {
+  for (const a of args) {
+    if (a === '--') return null
+    if (FIX_FLAG.test(a)) return a
+  }
+  return null
+}
+
+/** A global tool install: `npm|pnpm|bun install|i|add -g`, `yarn global add`, `cargo install`. A PROJECT dependency change stays work. */
+function isGlobalToolInstall(base: string, args: string[]): boolean {
+  if (base === 'cargo') return firstVerb(args) === 'install'
+  if (!/^(npm|pnpm|yarn|bun)$/.test(base)) return false
+  const verb = firstVerb(args)
+  if (base === 'yarn' && verb === 'global') return /^(add|install)$/.test(args[args.indexOf('global') + 1] ?? '')
+  const global = args.some((a, n) => GLOBAL_FLAG.test(a) || (a === '--location' && args[n + 1] === 'global'))
+  return global && /^(install|i|add)$/.test(verb)
+}
+
+/** `'chore'` (never work), a work reason (a check run with a fix flag), or null (not a chore or a check at all). */
+function choreOrFixReason(base: string, args: string[]): 'chore' | string | null {
+  if (isGlobalToolInstall(base, args)) return 'chore'
+  if (base === 'tsc') return args.includes('--noEmit') ? 'chore' : null // a plain `tsc` emits files (not a check); `-w` there is watch mode, not a fix
+  const flag = fixFlag(args)
+  if (CHECK_BINARIES.has(base)) return flag === null ? 'chore' : `${base} ${flag}`
+  if (base === 'cargo' && firstVerb(args) === 'clippy') return flag === null ? 'chore' : `cargo clippy ${flag}`
+  return null
+}
+
+// TRDD-IB3SE3R5 amendment (2): a script under an installed plugin's cache or data folder is NOT exempt from the publish test. The
+// named janitor scripts (dispatcher-stub.py, arm_prepare.py, arm_record.py, reload_trigger.py, resume_trigger.py,
+// safe_delete.py) stay chores because nothing classifies them as work; any OTHER plugin script is classified as before
+// (not work) UNLESS it is named publish or carries push/publish in its argv: then it is work. The match is on the TEXT
+// (a `$CLAUDE_PLUGIN_ROOT` or `~/.claude/plugins/{cache,data}/` word), so an unresolvable path fails toward review.
+const PLUGIN_SCRIPT_RE = /(?:^|\/)\.claude\/plugins\/(?:cache|data)\/|\$\{?CLAUDE_PLUGIN_(?:ROOT|DATA)\}?/
+const PUBLISH_WORD_RE = /(?:^|[^A-Za-z])(?:push|publish)(?:[^A-Za-z]|$)/i
+function pluginScriptPublishReason(base: string, args: string[]): string | null {
+  const words = [base, ...args]
+  const at = words.findIndex((w) => PLUGIN_SCRIPT_RE.test(w))
+  if (at < 0) return null
+  const name = path.basename(words[at])
+  if (/publish/i.test(name) || words.some((w, n) => n !== at && PUBLISH_WORD_RE.test(w))) return `plugin script ${name} (publish)`
+  return null
+}
+
+/** memgrep verbs still accepted under their pre-rename names (`memgrep --help`: "was: new-page / add-atom / edit / migrate — still works this release"); each writes a page. */
+const MEMGREP_LEGACY_WRITE = new Set(['new-page', 'add-atom', 'edit', 'migrate'])
+
 // Flags of `gh api` that take a separate value: the token after one is that value, never the endpoint.
 // Checked against `gh api --help` on 2026-11-29; its boolean flags (--include, --paginate, --silent, --slurp,
 // --verbose, --allow-escape-sequences) are left out on purpose, so the endpoint after one is still found.
@@ -447,6 +524,15 @@ function segmentWriteReason(base: string, args: string[], via: string | null, cw
   const flagless = args.filter((a) => !a.startsWith('-'))
   const deployOrDesign = deployOrDesignVerbWriteReason(base, args, scratch, segIdx)
   if (deployOrDesign !== null) return deployOrDesign
+  // TRDD-IB3SE3R5: a plugin script named publish (or carrying push/publish) is work; a global install or a check run
+  // without a fix flag is a chore and never work; a check run WITH a fix flag is work. See the CHORE class above.
+  const pluginPublish = pluginScriptPublishReason(base, args)
+  if (pluginPublish !== null) return pluginPublish
+  // prrd-edit.py is the PRRD's own write script: work, and (in commandActions) class design.
+  if ([base, ...args].some((w) => path.basename(w) === 'prrd-edit.py')) return 'prrd-edit.py'
+  const chore = choreOrFixReason(base, args)
+  // A global install is a chore ONLY for the review scanner (REVIEW_SCAN): the delegate gate and the review-loop gate keep their old answer (an install is a write there).
+  if (chore !== null && (chore !== 'chore' || REVIEW_SCAN)) return chore === 'chore' ? null : chore
   if (base === 'git') {
     let j = 0 // skip global options; `-C dir` / `-c k=v` / `--git-dir x` take a value
     while (j < args.length && args[j].startsWith('-')) j += /^(-C|-c|--git-dir|--work-tree)$/.test(args[j]) ? 2 : 1
@@ -477,7 +563,9 @@ function segmentWriteReason(base: string, args: string[], via: string | null, cw
     return /^(install|i)$/.test(sub) && flagless.length > 1 ? `${base} install <pkg>` : null
   }
   if (base === 'agentlenspro' && !args.includes('--dry-run') && args.some((a) => a === 'setup' || /^--(un)?install-/.test(a))) return 'agentlenspro config write'
-  if (base === 'memgrep' && /-mem-/.test(args[0] ?? '')) return hasStandaloneHelp(args) ? null : `memgrep ${args[0]}`
+  // TRDD-IB3SE3R5: every `*-mem-*` verb writes a page EXCEPT the read aliases `recall-mem-topic` / `recall-mem-atom` (`memgrep --help` lists them under READ), which the old `-mem-` test armed on; the pre-rename names (new-page, add-atom, edit, migrate) still write.
+  // `memgrep lint` in EVERY form (even --apply-fixes) is a CHORE, not work (owner, 2026-11-29: 'maintainance chores and formatting fixes'): the memory rules require it after every memory edit and its autofixes are formatting. It falls through to null here and is a chore in commandActions (isChoreSegment). The other memgrep write verbs stay work.
+  if (base === 'memgrep' && ((/-mem-/.test(args[0] ?? '') && !/^recall-mem-/.test(args[0])) || MEMGREP_LEGACY_WRITE.has(args[0] ?? ''))) return hasStandaloneHelp(args) ? null : `memgrep ${args[0]}`
   // `find -exec <cmd>` runs <cmd> once per hit and `-delete` unlinks the hits: both are writes
   // the command word `find` hides (review 2026-09-08 — `find . -exec rm {} \;` released).
   // EVERY `-exec`, each through the wrapper walk: `-exec ls {} \; -exec rm {} \;` and
@@ -537,6 +625,26 @@ function classifyCommand(words: Word[], via: string | null, cwd: string, scratch
  *  commit whose body holds a bare `>` is reported as the commit it is, not as a redirect. */
 export function commandWriteReason(cmd: string, cwd: string): string | null {
   return commandWriteReasons(cmd, cwd)[0] ?? null
+}
+
+
+// ── TRDD-IB3SE3R5: the review scanner's own view of a command ──
+// WHY: `commandWriteReason` also feeds the delegate gate (a Fable/Opus main may not run write-shaped commands) and the review-loop gate. The owner's
+// ruling that a global install, a build and a test run are CHORES is about whether a turn deserves a REVIEW, not about who may run them, so those two
+// answers stay as they were for every other caller. The scanner (toolUseWork, commandActions) calls this variant, which sets REVIEW_SCAN around the
+// classification (synchronous, so a nested bash -c / eval / find -exec string sees it too). Everything else new in this card (fix flags, plugin publish
+// scripts, memgrep legacy verbs, init, prrd-edit.py, the recall-mem-* read aliases) is a plain classification change and applies to every caller.
+let REVIEW_SCAN = false
+function inReviewScan<T>(run: () => T): T {
+  const prev = REVIEW_SCAN
+  REVIEW_SCAN = true
+  try { return run() } finally { REVIEW_SCAN = prev }
+}
+export function reviewWriteReason(cmd: string, cwd: string): string | null {
+  return inReviewScan(() => commandWriteReason(cmd, cwd))
+}
+export function reviewWriteReasons(cmd: string, cwd: string, opts: { roleScratch?: boolean } = {}): string[] {
+  return inReviewScan(() => commandWriteReasons(cmd, cwd, opts))
 }
 
 /** Every reason a shell command is a write, in the order the segment pass then the redirect pass
@@ -711,8 +819,8 @@ const FASTEDIT_FILE_FIRST_VERBS = new Set(['create', 'edit', 'batch-edit', 'dele
 const TRDDGREP_WRITE_VERBS = new Set(['new', 'set', 'append', 'check-box', 'move', 'edit', 'fix'])
 
 /** D7: fastedit / trddgrep / prrdgrep / specgrep write verbs, and the deploy commands
- *  (`node esbuild.js`, `pnpm|npm run package|compile|watch|local`, `agentlenspro server
- *  start|stop|restart`). */
+ *  (`node esbuild.js`, `pnpm|npm run package|compile|watch|local`, `agentlenspro server start|stop|restart`). Builds (`node esbuild.js`, `pnpm|npm run
+ *  package|compile`) are chores for the REVIEW SCANNER only (reviewWriteReason, TRDD-IB3SE3R5); every other caller still sees them as writes. */
 function deployOrDesignVerbWriteReason(base: string, args: string[], scratch: Scratch, segIdx: number): string | null {
   if (base === 'fastedit') {
     const sub = args[0] ?? ''
@@ -736,16 +844,20 @@ function deployOrDesignVerbWriteReason(base: string, args: string[], scratch: Sc
   if (base === 'prrdgrep' || base === 'specgrep') {
     let j = 0
     while (args[j] === '--design-dir') j += 2
-    return (args[j] ?? '') === 'edit' ? `${base} edit` : null
+    // TRDD-IB3SE3R5 (design-folder rule): `init` creates the corpus, which is a write like `edit`.
+    return /^(edit|init)$/.test(args[j] ?? '') ? `${base} ${args[j]}` : null
   }
-  if (base === 'node' && path.basename(args[0] ?? '') === 'esbuild.js') return 'node esbuild.js'
+  // TRDD-IB3SE3R5: `node esbuild.js` is a build, a chore (owner examples, 2026-11-29): it writes build outputs only, which are not a reviewable diff.
+  if (base === 'node' && path.basename(args[0] ?? '') === 'esbuild.js') return REVIEW_SCAN ? null : 'node esbuild.js'
   if (/^(pnpm|npm)$/.test(base)) {
     let j = 0
     // (c): `--dir <path>` / `--prefix <path>` precede the verb (`pnpm --dir x run y`, `npm --prefix x run y`).
     if (args[j] === '--dir' || args[j] === '--prefix') j += 2
     if (args[j] !== 'run') return null
+    // TRDD-IB3SE3R5 (owner examples, 2026-11-29): a build is a chore, never work by itself, so `package` and `compile` (and
+    // `check-types`, `compile-tests`, `test*`, which were never listed) no longer arm. `watch` and `local` stay work: they start a long-running process, not a build.
     const script = args[j + 1] ?? ''
-    return /^(package|compile|watch|local)$/.test(script) ? `${base} run ${script}` : null
+    return (REVIEW_SCAN ? /^(watch|local)$/ : /^(package|compile|watch|local)$/).test(script) ? `${base} run ${script}` : null
   }
   if (base === 'agentlenspro' && args[0] === 'server' && /^(start|stop|restart)$/.test(args[1] ?? '')) {
     return `agentlenspro server ${args[1]}`
@@ -824,6 +936,12 @@ export function isNeverGatedTarget(file: string, cwd: string): boolean {
   const abs = path.resolve(cwd, file)
   const plansDir = path.join(os.homedir(), '.claude', 'plans')
   return abs === plansDir || abs.startsWith(plansDir + path.sep)
+}
+
+
+/** The scanner's view of isNeverGatedTarget (REVIEW_SCAN set: nested design_dev/ is scratch). TRDD-IB3SE3R5. */
+export function reviewNeverGatedTarget(file: string, cwd: string): boolean {
+  return inReviewScan(() => isNeverGatedTarget(file, cwd))
 }
 
 
@@ -951,4 +1069,290 @@ export function recordWrite(cmd: string, cwd: string): { kind: 'append'; id: str
   // Each add must be a path the commit names: `git add x && git commit` would commit the whole index, so
   // files staged earlier would ride along, while `git commit -- <paths>` commits only those paths.
   return adds.length > 0 && paths !== null && adds.every((a) => paths.includes(a)) ? { kind: 'commit' } : null
+}
+
+
+// ── TRDD-IB3SE3R5 (significance rule B3): the DECISION class — a tool_use that changes the world outside the file/command classifier ──
+// WHY: a turn that only answers, reads, or runs a chore needs no adversarial review, but a turn whose action is a
+// choice — spawning an agent, messaging another agent (a SendMessage that grants a permission), scheduling, publishing,
+// or calling any MCP tool that is not plainly a read — does. The class is INVERTED on purpose (owner ruling, amendment
+// 1): every tool_use is a decision unless it is on the short read-only list below, so a NEW tool is reviewed by default
+// and nobody has to remember to add it. Bash and the file editors are NOT judged here: `commandWriteReason` /
+// `toolUseWork` already decide whether they are work, and a decision flag on top would turn every scratch write or
+// `git status` into a review. A refused or denied call never ran and is skipped by the caller before this is asked.
+// `Skill` is read-only on purpose (B4): it only loads instructions, and whatever the skill then does arrives as its own
+// tool_use blocks, judged one by one; counting the load itself would make every predefined-procedure turn a decision.
+// AskUserQuestion is NOT listed: its answer steers what follows, so it counts as a decision.
+// TodoWrite, TaskCreate, TaskUpdate and TaskList are session bookkeeping (owner follow-up, card deliverable 3): they change no file and decide nothing. ExitPlanMode and Monitor stay decisions.
+const READ_ONLY_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'ToolSearch', 'LSP', 'ListAgents', 'CronList', 'Skill', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList'])
+const FILE_OR_COMMAND_TOOLS = new Set(['Bash', 'Edit', 'Write', 'NotebookEdit'])
+const READ_ONLY_AGENT_TYPES = new Set(['explore', 'plan'])
+const READ_NAME_TOKENS = new Set(['search', 'get', 'list', 'read', 'find', 'browse'])
+// A name that says both (`get_and_delete`) is a write: whole tokens, so `forget`, `target` or `thread_post` never read as `get`/`post`.
+const WRITE_NAME_TOKENS = new Set(['create', 'update', 'delete', 'remove', 'write', 'set', 'post', 'send', 'publish', 'edit', 'add', 'put', 'reply', 'resolve', 'merge', 'close', 'run', 'exec', 'execute', 'commit', 'push', 'reset', 'clear', 'drop', 'save', 'upload', 'apply', 'install', 'start', 'stop', 'kill', 'trigger', 'schedule', 'cancel', 'move', 'rename', 'approve', 'reject', 'grant'])
+const nameTokens = (s: string): string[] => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+const saysReadOnly = (s: string): boolean => { const t = nameTokens(s); return t.some((x) => READ_NAME_TOKENS.has(x)) && !t.some((x) => WRITE_NAME_TOKENS.has(x)) }
+
+/** Why a tool_use is a DECISION (a short label for the verdict's `decisionReasons`), or null when it is not one. */
+export function decisionReason(b: { name?: unknown; input?: object }): string | null {
+  const name = typeof b.name === 'string' ? b.name : ''
+  // TaskCreate / TaskUpdate are bookkeeping UNLESS the call sets an owner or assignee: that hands work to another agent, a delegation, so a decision.
+  if (name === 'TaskCreate' || name === 'TaskUpdate') {
+    const input = (b.input ?? {}) as Record<string, unknown>
+    const who = [input.owner, input.assignee, input.assigned_to].find((v) => typeof v === 'string' && v.trim() !== '')
+    return who === undefined ? null : `${name} owner=${String(who).trim()}`
+  }
+  if (name === '' || FILE_OR_COMMAND_TOOLS.has(name) || READ_ONLY_TOOLS.has(name)) return null
+  const input = (b.input ?? {}) as Record<string, unknown>
+  if (name === 'Agent' || name === 'Task') {
+    const type = String(input.subagent_type ?? '').trim()
+    return READ_ONLY_AGENT_TYPES.has(type.toLowerCase()) ? null : `${name} ${type || 'general-purpose'}`
+  }
+  // The input schema of these two is not known here, so an action that is not plainly a read (or a missing one) is a decision.
+  if (name === 'ArtifactData' || name === 'ArtifactComments') {
+    const action = String(input.action ?? '')
+    return saysReadOnly(action) ? null : `${name} ${action || '(no action)'}`
+  }
+  if (name.startsWith('mcp__')) return saysReadOnly(name.slice(name.lastIndexOf('__') + 2)) ? null : name
+  return name
+}
+
+
+// ── TRDD-IB3SE3R5 R1: the ACTIONS of a turn — one entry per consequential action, for the mod's repeat check ──
+// WHY: the mod skips a turn as a repeat only when EVERY consequential action matches one it already saw PASS a review, and that needs
+// the actions as data: the tool, the argv with its real paths/refs/ids/values (a different card, column or path is a different
+// action, so nothing but timestamps and temp-file names is normalized away), the target, and a class. Read-only commands are not actions.
+// The classes (precedence destructive > design > outward > work > chore): destructive = rm, git reset --hard, git branch -D, git clean,
+// git checkout -- <path>, safe-delete, any --force/-f flag on git push or on a delete command; design = a write into a design/ tree (never a chore);
+// outward = leaves the machine (git push, publish/release, a mutating gh call); work = the existing write classifier; chore = routine upkeep
+// (installs, checks, builds, test runs, plugin load/update, the named janitor scripts); decision = any other non-read-only tool_use (decisionReason).
+// draft = a write under a design_dev/ folder (gitignored drafts): never work, never a decision.
+export type ActionClass = 'work' | 'decision' | 'chore' | 'outward' | 'destructive' | 'design' | 'draft'
+export interface GateActionTarget { path?: string; card?: string; field?: string; value?: string }
+export interface GateAction { tool: string; argv: string[]; target: GateActionTarget | null; class: ActionClass }
+
+const TIMESTAMP_RES = [/\d{8}_\d{6}[+-]\d{4}/g, /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?/g, /\b1\d{9,12}\b/g]
+const TEMP_PATH_RE = /(?:\/private)?\/(?:tmp|var\/folders)\/[^\s'"]*|\$\{?TMPDIR\}?\/[^\s'"]*/g
+const ARGV_VALUE_MAX = 300
+/** The ONLY normalization of an argv word: timestamps -> `<ts>`, temp-file paths -> `<tmp>`, and a length cap (a free-text value stays comparable, not unbounded). */
+function normalizeArg(s: string): string {
+  let out = s.replace(TEMP_PATH_RE, '<tmp>')
+  for (const re of TIMESTAMP_RES) out = out.replace(re, '<ts>')
+  return out.length > ARGV_VALUE_MAX ? out.slice(0, ARGV_VALUE_MAX) + '…' : out
+}
+
+/** The segments of a command (separators split, redirect words dropped), as `commandWriteReasons` builds them for classification. */
+function commandSegments(cmd: string): Word[][] {
+  const words = shellWords(stripHeredocBodies(cmd, true))
+  const segments: Word[][] = [[]]
+  for (let idx = 0; idx < words.length; idx++) {
+    const w = words[idx]
+    if (!w.quoted && /^(\||\|\||&&|;|&)$/.test(w.word)) { segments.push([]); continue }
+    if (!w.quoted) {
+      const m = REDIRECT_WORD_RE.exec(w.word)
+      if (m !== null) { if (w.word.slice(m[0].length) === '') idx++; continue }
+    }
+    segments[segments.length - 1].push(w)
+  }
+  return segments.filter((s) => s.length > 0)
+}
+
+/** The command word and its arguments, after wrappers, env assignments and a wrapper's own options. */
+function segmentHead(words: Word[]): { base: string; args: string[] } | null {
+  let i = 0
+  let inWrapper = false
+  while (i < words.length && !words[i].quoted) {
+    const w = words[i].word
+    if (WRAPPERS.test(w) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) inWrapper = WRAPPERS.test(w)
+    else if (inWrapper && (w.startsWith('-') || w === '{}')) { /* a wrapper option */ } else break
+    i++
+  }
+  if (i >= words.length || words[i].quoted) return null
+  return { base: path.basename(words[i].word), args: words.slice(i + 1).map((w) => w.word) }
+}
+
+const FORCE_FLAG = /^(--force(-with-lease(=.*)?)?|-f)$/
+const JANITOR_CHORE_SCRIPTS = new Set(['dispatcher-stub.py', 'arm_prepare.py', 'arm_record.py', 'reload_trigger.py', 'resume_trigger.py', 'safe_delete.py'])
+
+/** Why a segment is DESTRUCTIVE, or null. A removal whose targets are all ephemeral (/tmp, reports_dev, ...) is not consequential. */
+function destructiveReason(base: string, args: string[], cwd: string): string | null {
+  const flagless = args.filter((a) => !a.startsWith('-'))
+  if (base === 'rm' || base === 'unlink' || base === 'rmdir') return flagless.some((t) => !isEphemeralTarget(t, cwd)) ? base : null
+  if (base === 'safe-delete' || args.some((a) => JANITOR_SAFE_DELETE_RE.test(a)) || JANITOR_SAFE_DELETE_RE.test(base)) return 'safe-delete'
+  if (base === 'git') {
+    let j = 0
+    while (j < args.length && args[j].startsWith('-')) j += /^(-C|-c|--git-dir|--work-tree)$/.test(args[j]) ? 2 : 1
+    const sub = args[j] ?? ''
+    const rest = args.slice(j + 1)
+    if (sub === 'reset' && rest.includes('--hard')) return 'git reset --hard'
+    if (sub === 'clean') return 'git clean'
+    if (sub === 'checkout' && rest.includes('--')) return 'git checkout -- <path>'
+    if (sub === 'branch' && rest.some((a) => a === '-D' || (/^(-d|--delete)$/.test(a) && rest.some((f) => FORCE_FLAG.test(f))))) return 'git branch -D'
+    if (sub === 'push' && rest.some((a) => FORCE_FLAG.test(a) || a === '--delete' || /^\+?:/.test(a) || a.startsWith('+'))) return 'git push --force'
+  }
+  if (base === 'find' && args.includes('-delete')) return 'find -delete'
+  if (base === 'gh' && ((args[0] === 'api' && args.some((a, n) => /^(-X|--method)$/.test(a) && /^delete$/i.test(args[n + 1] ?? ''))) || args[1] === 'delete')) return `gh ${args[0]} delete`
+  // any other delete command carrying a force flag (`foo delete --force`, `foo rm -f x`)
+  if (args.some((a) => FORCE_FLAG.test(a)) && args.some((a) => /^(delete|del|rm|remove)$/.test(a))) return `${base} delete --force`
+  return null
+}
+const JANITOR_SAFE_DELETE_RE = /(^|\/)safe[_-]delete(\.py)?$/
+
+const BUILD_OR_TEST_SCRIPT_RE = /^(test|compile|package|check-types|compile-tests)(:|$)/
+/** Routine upkeep (the CHORE class): global installs, checks without a fix flag, builds, test runs, plugin load/update, the named janitor scripts. */
+function isChoreSegment(words: string[], base: string, args: string[]): boolean {
+  if (choreOrFixReason(base, args) === 'chore') return true
+  if (words.some((w) => JANITOR_CHORE_SCRIPTS.has(path.basename(w)))) return true
+  const verb = firstVerb(args)
+  if (base === 'claude') return args[0] === 'plugin' || args[0] === 'plugins'
+  // TRDD-IB3SE3R5: memgrep lint (any form) is a chore; owner 2026-11-29 lists formatting fixes as chores.
+  if (base === 'memgrep') return args[0] === 'lint'
+  if (base === 'brew') return /^(install|upgrade|update|reinstall)$/.test(verb)
+  if (base === 'pipx') return verb === 'install'
+  if (base === 'uv') return verb === 'tool' && args.includes('install')
+  if (/^(npm|pnpm|yarn|bun)$/.test(base)) return verb === 'test' || (verb === 'run' && BUILD_OR_TEST_SCRIPT_RE.test(args[args.indexOf('run') + 1] ?? ''))
+  if (base === 'npx') return args[0] === 'mocha'
+  if (base === 'cargo') return verb === 'test' || verb === 'build'
+  if (base === 'go') return verb === 'test'
+  if (base === 'node') return path.basename(args[0] ?? '') === 'esbuild.js'
+  return base === 'pytest' || base === 'mocha' || base === 'tsc'
+}
+
+/** `trddgrep` write verbs name a card: its id (TRDD- prefix dropped, upper-cased), the field and the new value. */
+function trddgrepTarget(args: string[]): GateActionTarget | null {
+  let j = 0
+  while (args[j] === '--design-dir') j += 2
+  const sub = args[j] ?? ''
+  if (!TRDDGREP_WRITE_VERBS.has(sub)) return null
+  const rest = args.slice(j + 1)
+  const pos = rest.filter((a, n) => !a.startsWith('-') && !(n > 0 && /^--(expect|replace|at-line|title|task-type)$/.test(rest[n - 1])))
+  const card = (pos[0] ?? '').replace(/^TRDD-/i, '').toUpperCase()
+  if (sub === 'new') return { field: 'new', value: normalizeArg(rest[rest.indexOf('--title') + 1] ?? '') }
+  if (sub === 'set') return { card, field: pos[1] ?? '', value: normalizeArg(pos.slice(2).join(' ')) }
+  if (sub === 'move') return { card, field: 'column', value: pos[1] ?? '' }
+  if (sub === 'append') return { card, field: pos[1] ?? '', value: normalizeArg(pos.slice(2).join(' ')) }
+  if (sub === 'check-box') return { card, field: 'check-box', value: pos[1] ?? '' }
+  if (sub === 'edit') return { card, field: 'edit', value: normalizeArg(rest[rest.indexOf('--replace') + 1] ?? '') }
+  return { card, field: sub, value: '' }
+}
+
+/** The actions of one Bash command: one entry per consequential segment, plus one per redirect into a non-scratch file. */
+export function commandActions(cmd: string, cwd: string): GateAction[] {
+  return inReviewScan(() => {
+    const out: GateAction[] = []
+    const scratch: Scratch = (t) => isEphemeralTarget(t, cwd)
+    // The authoritative answer (variables resolved, loops expanded): a segment reason that is not in it came from the literal-only check above and
+    // must not become an action, or `actions` would list a write that `work` calls scratch (`S=/tmp/a; cp src/x "$S"`).
+    const authoritative = commandWriteReasons(cmd, cwd)
+    const unmatched = [...authoritative]
+    for (const t of redirectTargets(cmd)) if (isDraftPath(t)) out.push({ tool: 'Bash', argv: ['>', normalizeArg(t)], target: { path: t }, class: 'draft' })
+    const OUTWARD_RE = /^(gh |git push|(npm|pnpm|yarn|bun|cargo|uv) publish|plugin script .*\(publish\))/
+    for (const seg of commandSegments(cmd)) {
+      const head = segmentHead(seg)
+      if (head === null) continue
+      const { base, args } = head
+      const argv = [base, ...args].map(normalizeArg)
+      const segReason = segmentWriteReason(base, args, null, cwd, scratch, 0)
+      const at = segReason === null ? -1 : unmatched.indexOf(segReason)
+      const reason = at >= 0 ? segReason : null
+      if (at >= 0) unmatched.splice(at, 1)
+      let destructive = destructiveReason(base, args, cwd)
+      if ((base === 'rm' || base === 'unlink' || base === 'rmdir') && !authoritative.some((r) => r.startsWith(base + ' '))) destructive = null
+      let cls: ActionClass | null = null
+      if (destructive !== null) cls = 'destructive'
+      // design/ writes are their own class and never a chore (design-folder rule, owner 2026-11-29): the card is the plan, so a change to it is reviewed.
+      else if (reason !== null && touchesDesign(base, args, cwd)) cls = 'design'
+      else if (reason !== null) cls = OUTWARD_RE.test(reason) ? 'outward' : 'work'
+      else if (touchesDraft(base, args)) cls = 'draft' // a write under design_dev/ (the classifier already calls it scratch, so reason is null)
+      else if (isChoreSegment(seg.map((w) => w.word), base, args)) cls = 'chore'
+      if (cls === null) continue
+      let target: GateActionTarget | null = null
+      if (base === 'trddgrep') target = trddgrepTarget(args)
+      else if (base === 'prrdgrep' || base === 'specgrep') target = designToolTarget(args)
+      else if (base === 'fastedit' && FASTEDIT_WRITE_VERBS.has(args[0] ?? '')) { const f = args.slice(1).find((a) => !a.startsWith('-')); target = f === undefined ? null : { path: f } }
+      out.push({ tool: 'Bash', argv, target, class: cls })
+    }
+    // What the segment pass did not account for: redirects, and writes whose command word the segmenter does not see (`find . | xargs rm`, `find -exec rm`).
+    for (const reason of unmatched) {
+      const m = /^redirect into (.+)$/.exec(reason)
+      if (m !== null) out.push({ tool: 'Bash', argv: ['>', normalizeArg(m[1])], target: { path: m[1] }, class: isDesignPath(m[1], cwd) ? 'design' : 'work' })
+      else out.push({ tool: 'Bash', argv: [normalizeArg(reason)], target: null, class: /^(rm|unlink|rmdir) /.test(reason) ? 'destructive' : OUTWARD_RE.test(reason) ? 'outward' : 'work' })
+    }
+    return out
+  })
+}
+
+/** The actions of one tool_use block: a Bash command's segments, a landed file edit, or a decision-class call (its input as `key=value` argv). */
+export function toolUseActions(b: { name?: unknown; input?: object }, cwd: string): GateAction[] {
+  const name = typeof b.name === 'string' ? b.name : ''
+  const input = (b.input ?? {}) as Record<string, unknown>
+  if (name === 'Bash') return commandActions(String(input.command ?? ''), cwd)
+  if (name === 'Edit' || name === 'Write' || name === 'NotebookEdit') {
+    const file = String(input.file_path ?? input.notebook_path ?? '')
+    if (isDraftPath(file)) return [{ tool: name, argv: [file], target: { path: file }, class: 'draft' }]
+    return reviewNeverGatedTarget(file, cwd) ? [] : [{ tool: name, argv: [file], target: { path: file }, class: isDesignPath(file, cwd) ? 'design' : 'work' }]
+  }
+  if (decisionReason(b) === null) return []
+  const argv = Object.entries(input).map(([k, v]) => `${k}=${normalizeArg(typeof v === 'string' ? v : JSON.stringify(v) ?? '')}`)
+  return [{ tool: name, argv, target: null, class: 'decision' }]
+}
+
+
+// ── TRDD-IB3SE3R5 (design-folder rule, owner 2026-11-29): a write into a design/ tree is class 'design', counts as work, and is never a chore ──
+// The three trees: PROJECT design/, LOCAL .claude/local/design/, and the janitor's USER design/. The plan and the cards live there, so a change to
+// one is a change to the plan: an archival `trddgrep move` and a `prrdgrep edit` are reviewed like a code edit.
+const JANITOR_DESIGN_RE = /\/\.claude\/plugins\/data\/ai-maestro-janitor-ai-maestro-plugins\/design\//
+export function isDesignPath(p: string, cwd: string): boolean {
+  const s = p.replace(/^\.\//, '')
+  if (/^design\//.test(s) || /(^|\/)\.claude\/local\/design\//.test(s) || JANITOR_DESIGN_RE.test(s) || /^\$\{?CLAUDE_PROJECT_DIR\}?\/design\//.test(s)) return true
+  return path.isAbsolute(s) && s.startsWith(path.join(cwd, 'design') + path.sep)
+}
+
+/** A segment that ALREADY counts as work and writes into a design tree: a trddgrep/prrdgrep/specgrep write verb, prrd-edit.py, or a file-writing command naming a design path. */
+function touchesDesign(base: string, args: string[], cwd: string): boolean {
+  if (base === 'trddgrep' || base === 'prrdgrep' || base === 'specgrep' || base === 'prrd-edit.py') return true
+  if (args.some((a) => path.basename(a) === 'prrd-edit.py')) return true
+  if (base === 'git') { const j = args.findIndex((a) => !a.startsWith('-')); return /^(mv|rm)$/.test(args[j] ?? '') && args.slice(j + 1).some((a) => isDesignPath(a, cwd)) }
+  if (base === 'fastedit') return args.slice(1).some((a) => !a.startsWith('-') && isDesignPath(a, cwd))
+  return /^(mv|cp|rm|touch|tee|ln|rsync|install)$/.test(base) && args.some((a) => isDesignPath(a, cwd))
+}
+
+/** `prrdgrep|specgrep edit <id> --expect X --replace Y` names a record and its new text; `init` creates the corpus. */
+function designToolTarget(args: string[]): GateActionTarget | null {
+  let j = 0
+  while (args[j] === '--design-dir') j += 2
+  const sub = args[j] ?? ''
+  if (sub === 'init') return { field: 'init', value: '' }
+  if (sub !== 'edit') return null
+  const rest = args.slice(j + 1)
+  const id = rest.find((a, n) => !a.startsWith('-') && !(n > 0 && /^--(expect|replace|at-line)$/.test(rest[n - 1])))
+  return { card: id, field: 'edit', value: normalizeArg(rest[rest.indexOf('--replace') + 1] ?? '') }
+}
+
+
+// ── TRDD-IB3SE3R5 (design_dev rule, owner 2026-11-29): a write under any design_dev/ folder is a DRAFT: class 'draft', never work, never a decision ──
+// The gitignored twin of design/: a draft is not the plan, so it is listed in `actions` (the mod may want it) but a turn whose only writes are drafts
+// reports work null. (The LOCAL design folder .claude/local/design/ is NOT a draft folder: it stays class 'design', see isDesignPath.)
+export const isDraftPath = (p: string): boolean => /(^|\/)design_dev\//.test(p.replace(/^\.\//, ''))
+
+/** Targets of the unquoted redirect operators of a command (`> x`, `>>x`, `>| x`); fd dups (`2>&1`) have no file. */
+function redirectTargets(cmd: string): string[] {
+  const words = shellWords(stripHeredocBodies(cmd, true))
+  const out: string[] = []
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i]
+    if (w.quoted) continue
+    const m = REDIRECT_WORD_RE.exec(w.word)
+    if (m === null || m[0].includes('<')) continue
+    const rest = w.word.slice(m[0].length)
+    const target = rest !== '' ? rest : (words[i + 1]?.word ?? '')
+    if (target !== '' && !target.startsWith('&')) out.push(target)
+  }
+  return out
+}
+
+/** A segment that writes into a design_dev/ folder: a fastedit write verb, or a file-writing command, naming a draft path. */
+function touchesDraft(base: string, args: string[]): boolean {
+  if (base === 'fastedit') return FASTEDIT_WRITE_VERBS.has(args[0] ?? '') && args.slice(1).some((a) => !a.startsWith('-') && isDraftPath(a))
+  return /^(mv|cp|touch|tee|ln|rsync|install)$/.test(base) && args.some((a) => !a.startsWith('-') && isDraftPath(a))
 }
