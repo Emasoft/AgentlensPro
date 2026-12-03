@@ -287,7 +287,57 @@ export function lookupRates(modelId: string, atIso?: string, table: Record<strin
   for (const key of Object.keys(table)) {
     if (normalized.startsWith(key) && (best === null || key.length > best.length)) best = key
   }
-  return best ? applyScheduledChange(table[best], atIso) : null
+  if (best) return applyScheduledChange(table[best], atIso)
+  // A gateway alias (`-latest`) names a family whose rates live under VERSIONED keys; resolve it to the
+  // highest versioned sibling rather than pricing the alias at $0.
+  const latest = resolveLatestAlias(table, normalized)
+  return latest ? applyScheduledChange(latest, atIso) : null
+}
+
+/** Highest version among the siblings of a `-latest` alias, or null.
+ *
+ *  WHY: a gateway advertises `subq-savant-latest` so a client never pins a version, but the override
+ *  file carries rates PER VERSION (`subq-savant-1.4`). A prefix match cannot bridge `-latest` to `-1.4`
+ *  (`subq-savant-latest` does not start with `subq-savant-1.4`), so without this the newest alias
+ *  prices at $0. The alias is resolved to the highest versioned sibling the table knows.
+ *
+ *  Comparison: the remaining suffix (`1.4`) is split on `.` and `-`; two segments that both parse as
+ *  numbers compare NUMERICALLY (so `1.10` > `1.4`, unlike a string compare), otherwise they compare as
+ *  plain strings. No pre-release ordering is invented: a non-numeric segment such as `rc` just sorts
+ *  as a string.
+ */
+export function resolveLatestAlias(table: Record<string, ModelRates>, id: string): ModelRates | null {
+  // A trailing harness tag (\`[1m]\`) is not part of the model id: strip it like register.js does, so
+  // \`subq-savant-latest[1m]\` resolves exactly as \`subq-savant-latest\` does.
+  const normalized = normalizeModelId(id).replace(/\[[^\]]*\]$/, "")
+  if (!normalized.endsWith("-latest")) return null
+  const base = normalized.slice(0, -"-latest".length)
+  const prefix = `${base}-`
+  let bestKey: string | null = null
+  let bestSegs: string[] | null = null
+  for (const key of Object.keys(table)) {
+    if (!key.startsWith(prefix) || key.length === prefix.length) continue
+    const segs = key.slice(prefix.length).split(/[.-]/)
+    if (bestSegs === null || compareSegments(segs, bestSegs) > 0) { bestKey = key; bestSegs = segs }
+  }
+  return bestKey ? table[bestKey] : null
+}
+
+/** >0 when `a` is a higher version than `b`; numeric segments compare numerically when both parse. */
+function compareSegments(a: string[], b: string[]): number {
+  const n = Math.max(a.length, b.length)
+  for (let k = 0; k < n; k++) {
+    const x = a[k] ?? ""
+    const y = b[k] ?? ""
+    const nx = Number(x)
+    const ny = Number(y)
+    if (x !== "" && y !== "" && Number.isFinite(nx) && Number.isFinite(ny)) {
+      if (nx !== ny) return nx - ny
+    } else if (x !== y) {
+      return x < y ? -1 : 1
+    }
+  }
+  return 0
 }
 
 /** Runtime overrides read from `<dataDir>/pricing-overrides.json` (owner directive 2026-12-03).
@@ -298,6 +348,10 @@ export function lookupRates(modelId: string, atIso?: string, table: Record<strin
 export interface RateOverrides {
   rates?: Record<string, Partial<ModelRates>>
   modelNames?: Record<string, string>
+  // Provenance of the file, written by `agentlenspro pricing-sync`: when the rates were last refreshed
+  // and where they came from. Optional, because a hand-written override file carries neither.
+  lastUpdated?: string
+  source?: string
 }
 
 /** The zero row a rate override starts from when it introduces a model the shipped table lacks. */

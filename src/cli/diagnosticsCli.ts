@@ -80,6 +80,10 @@ usage:
   agentlenspro verify-commit <ref> [--tests GREP] [--project DIR] [--keep]
                                               does this commit stand alone? Isolated worktree, real install,
                                               build + tsc + tests, each stage classified HARNESS vs COMMIT
+  agentlenspro pricing-sync [--url URL] [--dry-run] [--json]
+                                              refresh <dataDir>/pricing-overrides.json from the llmpricing.dev
+                                              feed: a local entry wins, the feed only adds missing models
+                                              (official, else reference). Disk+network, no server
   agentlenspro disk now|history|changes|top-change|trees|sql [--volume V] [--since 6h] [--json]
                                               the disk-space history the monitor records every 5 minutes: used/free/avail
                                               per volume, with and without the trash, and the exact sample time and size

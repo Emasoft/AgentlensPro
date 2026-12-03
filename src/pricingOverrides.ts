@@ -9,7 +9,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { dataDirFrom } from './dataDir'
-import { mergeRateOverrides, RATES, type ModelRates, type RateOverrides } from './shared/pricing'
+import { lookupRates, mergeRateOverrides, RATES, type ModelRates, type RateOverrides } from './shared/pricing'
 
 export const PRICING_OVERRIDES_FILE = 'pricing-overrides.json'
 
@@ -50,6 +50,81 @@ export function reloadPricingOverrides(): void {
 /** The effective rate table: shipped RATES with the override file merged over it. */
 export function effectiveRates(env: NodeJS.ProcessEnv = process.env): Record<string, ModelRates> {
   return mergeRateOverrides(RATES, loadPricingOverrides(env))
+}
+
+/** The rates for a raw model id with the override file in play: the ONE call-site shape.
+ *
+ *  WHY: a caller that wants the price of a gateway-presented id must merge the override file first
+ *  (the shipped table has never heard of it) and then resolve a `-latest` alias to its highest
+ *  versioned sibling (the override carries rates per version). Doing that in one place keeps every
+ *  caller from re-deriving the order.
+ */
+export function ratesForModel(modelId: string, env: NodeJS.ProcessEnv = process.env): ModelRates | null {
+  return lookupRates(modelId, undefined, effectiveRates(env))
+}
+
+/** The llmpricing.dev feed shape, as much of it as this module reads. */
+export interface PricingFeedModel {
+  id?: unknown
+  name?: unknown
+  official?: unknown
+  reference?: unknown
+  context?: unknown
+}
+export interface PricingFeed {
+  meta?: { lastUpdated?: unknown } | null
+  models?: unknown
+}
+
+export const PRICING_FEED_URL = "https://llmpricing.dev/api/models.json"
+
+/** The key a feed id is stored under: the model id after the provider prefix (`lab/model` -> `model`),
+ *  because the override table is keyed by the id a gateway presents, never by the provider path. */
+function feedModelKey(id: string): string {
+  const slash = id.lastIndexOf("/")
+  return (slash >= 0 ? id.slice(slash + 1) : id).trim()
+}
+
+// A price from the feed, or undefined: the feed carries numbers, but a string or null in the field must
+// never become 0 (a wrong number is worse than an ignored one, the rule mergeRateOverrides states).
+const feedPrice = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
+
+/** Merge the llmpricing.dev feed into an override file. PURE: no network, no disk.
+ *
+ *  WHY the rules are what they are:
+ *   - A LOCAL entry always wins: the override file is the user own correction, and a remote feed that
+ *     overwrote it would make the override pointless exactly where it matters.
+ *   - A feed row only ADDS an id the file does not carry, from `official` (the provider own list
+ *     price) when present, else `reference` (the cheapest observed). `official` is preferred because a
+ *     reference price is one reseller price, not the model price.
+ *   - `cacheRead: null` is SKIPPED, not written as 0: the feed says unknown, and a 0 would price every
+ *     cache read of that model free.
+ *   - `modelNames` always merges (a display name is cosmetic and the feed one is authoritative). */
+export function syncPricingOverridesFromFeed(feed: PricingFeed, existing: RateOverrides | null): RateOverrides {
+  const rates: Record<string, Partial<ModelRates>> = { ...(existing?.rates ?? {}) }
+  const modelNames: Record<string, string> = { ...(existing?.modelNames ?? {}) }
+  const models = Array.isArray(feed.models) ? (feed.models as PricingFeedModel[]) : []
+  for (const m of models) {
+    if (!m || typeof m !== "object" || typeof m.id !== "string" || !m.id) continue
+    const key = feedModelKey(m.id)
+    if (!key) continue
+    if (typeof m.name === "string" && m.name) modelNames[key] = m.name
+    if (rates[key]) continue
+    const src = (m.official && typeof m.official === "object" ? m.official : m.reference) as Record<string, unknown> | null | undefined
+    if (!src || typeof src !== "object") continue
+    const input = feedPrice(src.input)
+    const output = feedPrice(src.output)
+    if (input === undefined || output === undefined) continue
+    const row: Partial<ModelRates> = { inputPerMTok: input, outputPerMTok: output }
+    const cacheRead = feedPrice(src.cacheRead)
+    if (cacheRead !== undefined) row.cacheReadPerMTok = cacheRead
+    const context = feedPrice(m.context)
+    if (context !== undefined) row.contextWindowTokens = context
+    rates[key] = row
+  }
+  const meta = feed.meta && typeof feed.meta === "object" ? feed.meta.lastUpdated : undefined
+  const lastUpdated = typeof meta === "string" && meta ? meta : new Date().toISOString().slice(0, 10)
+  return { ...(existing ?? {}), rates, modelNames, lastUpdated, source: PRICING_FEED_URL }
 }
 
 /** The display label for a raw model id: `modelNames` from the override file, else the id itself.

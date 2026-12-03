@@ -340,14 +340,100 @@ const RATES = {
 }
 
 // pricing.ts lookupRates: exact key, else the LONGEST key the id starts with; no match = null (never a guess).
-// A trailing [1m] and a date suffix are stripped first.
+// A trailing [1m] and a date suffix are stripped first (normalizeRateId).
+// The id a rate table is keyed by: lowercase, with a trailing [1m] and a date suffix stripped (the same
+// normalization src/shared/pricing.ts normalizeModelId does, plus the [1m] tag the harness appends).
+function normalizeRateId(modelId) {
+  return String(modelId).toLowerCase().replace(/\[[^\]]*\]$/, "").replace(/-\d{4}-\d{2}-\d{2}$/, "").replace(/-\d{8}$/, "").trim()
+}
+
+// pricing.ts lookupRates exact-then-longest-prefix match over ONE table; no match = null (never a guess).
+function lookupIn(table, id) {
+  if (!table || !id) return null
+  if (table[id]) return table[id]
+  let best = null
+  for (const key of Object.keys(table)) if (id.startsWith(key) && (best === null || key.length > best.length)) best = key
+  return best ? table[best] : null
+}
+
+// The highest versioned sibling of a `-latest` alias in a table (src/shared/pricing.ts resolveLatestAlias).
+// WHY: a gateway advertises `subq-savant-latest` so a client never pins a version, while rates are stored
+// per version (`subq-savant-1.4`); a prefix match cannot bridge the two, so the newest alias would price at
+// $0. Segments split on "." and "-" compare NUMERICALLY when both parse (1.10 > 1.4), else as strings.
+function resolveLatest(table, id) {
+  if (!id || !id.endsWith("-latest")) return null
+  const prefix = `${id.slice(0, -"-latest".length)}-`
+  const segs = (s) => s.split(/[.-]/)
+  const cmp = (a, b) => {
+    for (let k = 0; k < Math.max(a.length, b.length); k++) {
+      const x = a[k] ?? "", y = b[k] ?? ""
+      const nx = Number(x), ny = Number(y)
+      if (x !== "" && y !== "" && Number.isFinite(nx) && Number.isFinite(ny)) { if (nx !== ny) return nx - ny }
+      else if (x !== y) return x < y ? -1 : 1
+    }
+    return 0
+  }
+  let best = null, bestSegs = null
+  for (const key of Object.keys(table)) {
+    if (!key.startsWith(prefix) || key.length === prefix.length) continue
+    const s = segs(key.slice(prefix.length))
+    if (bestSegs === null || cmp(s, bestSegs) > 0) { best = key; bestSegs = s }
+  }
+  return best ? table[best] : null
+}
+
+// The rates the OVERRIDE FILE adds, cached by the file mtime: `{ key, mtimeMs, rows }`. Filled by
+// overrideRates($) only when a model is otherwise unpriced, and read synchronously by lookupRates.
+let overrideCache = { key: null, mtimeMs: -1, rows: null }
+
+// WHY: this mod prices from its own local RATES mirror and never saw `<dataDir>/pricing-overrides.json`,
+// so a gateway-mapped model (one the mirror has never heard of) showed `$0.0000 + unpriced call(s)`.
+// The shipped RATES stay the built-in fallback; the file only adds or corrects rows on top of it.
+// The row shape is pricing-overrides.json own (inputPerMTok/cacheReadPerMTok/cacheWritePerMTok/
+// outputPerMTok), converted here to this mod own `{ i, r, w, o }`.
+// A missing cache rate is DERIVED from input, not measured, and this is a MOD-ONLY choice: the shared
+// path (mergeRateOverrides + effectiveRates) starts an unknown id from the zero row, so an override row
+// with no cacheWritePerMTok prices cache writes at 0 there. Here cacheRead = input x 0.1 and
+// cacheWrite = input x 1.25 (the 5-minute tier, whose 1-hour rate write1hRate then derives as 2x input,
+// exactly as it does for a shipped row), so the box never under-reports a gateway model that the
+// provider prices like its Claude-family shape. A row that DOES state a cache rate keeps it.
+// Never throws: pricing must never break a review, so a missing or unparseable file is just no rows.
+async function overrideRates($) {
+  try {
+    const dir = (await $.env.get("AGENTLENS_DATA_DIR")) || `${(await $.env.get("HOME")) || ""}/.agentlens`
+    const file = `${String(dir).replace(/\/+$/, "")}/pricing-overrides.json`
+    const st = await $.fs.stat(file, { resolve: false })
+    if (!st || st.kind !== "file") return {}
+    if (overrideCache.key === file && overrideCache.mtimeMs === st.mtimeMs && overrideCache.rows) return overrideCache.rows
+    const parsed = JSON.parse(String(await $.fs.read(file)))
+    const src = parsed && typeof parsed === "object" && parsed.rates && typeof parsed.rates === "object" ? parsed.rates : {}
+    const rows = {}
+    const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null)
+    for (const [id, row] of Object.entries(src)) {
+      if (!row || typeof row !== "object") continue
+      const i = num(row.inputPerMTok), o = num(row.outputPerMTok)
+      if (i === null || o === null) continue
+      const r = num(row.cacheReadPerMTok), w = num(row.cacheWritePerMTok)
+      rows[normalizeRateId(id)] = { i, r: r === null ? i * 0.1 : r, w: w === null ? i * 1.25 : w, o }
+    }
+    overrideCache = { key: file, mtimeMs: st.mtimeMs, rows }
+    return rows
+  } catch {
+    return {}
+  }
+}
+
+// pricing.ts lookupRates, over three tables in order: the shipped RATES (exact, then longest prefix), the
+// override rows from the file (same match), then the `-latest` alias resolution over both merged.
 function lookupRates(modelId) {
   if (!modelId) return null
-  const id = String(modelId).toLowerCase().replace(/\[[^\]]*\]$/, "").replace(/-\d{4}-\d{2}-\d{2}$/, "").replace(/-\d{8}$/, "").trim()
-  if (RATES[id]) return RATES[id]
-  let best = null
-  for (const key of Object.keys(RATES)) if (id.startsWith(key) && (best === null || key.length > best.length)) best = key
-  return best ? RATES[best] : null
+  const id = normalizeRateId(modelId)
+  const own = lookupIn(RATES, id)
+  if (own) return own
+  const rows = overrideCache.rows || {}
+  const fromFile = lookupIn(rows, id)
+  if (fromFile) return fromFile
+  return resolveLatest({ ...RATES, ...rows }, id)
 }
 
 function write1hRate(rt) {
@@ -734,6 +820,10 @@ function note($, sink, style, text) {
 // be computed. A failure here is reported, never thrown: it must not turn a finished review into a failed one.
 async function logUsage($, calls, sink = null, reviewed = null) {
   try {
+    // The override file is read ONCE per usage cycle, before any price is computed: lookupRates is
+    // synchronous and reads the rows from the cache overrideRates fills. A failure there is no rows, never
+    // a failed table (overrideRates itself never throws).
+    await overrideRates($)
     const { line, table } = formatUsageLine(calls, await $.session.model(), reviewed)
     if (sink) sink.add(usageTable(table))
     // The one-line form goes to the debug log too, where one grep finds a whole cycle.

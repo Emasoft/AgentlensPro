@@ -44,6 +44,7 @@ import { runCacheStateCli } from './cacheStateCli'
 import { runLastCompactCli } from './lastCompactCli'
 import { runModelHeadroomCli } from './modelHeadroomCli'
 import { runVerifyCommitCli } from './verifyCommitCli'
+import { runPricingSyncCli } from './pricingSyncCli'
 import { runSearchCli, SEARCH_USAGE } from './searchCli'
 import { runHookContextCostCli } from './hookContextCostCli'
 import { runDiskSampleCli } from './diskSample'
@@ -117,7 +118,7 @@ export const HOT_PATH_BUDGET_MS: Readonly<Record<string, number>> = {
 // not here still gets safe help (USAGE covers it), just after one wasted server probe.
 export const MANAGEMENT_VERBS: ReadonlySet<string> = new Set([
   'hook', 'gate', 'review-gate', 'review-supervisor', 'delegate-gate', 'statusline', 'statusline-history', 'get_account_status', 'disable', 'enable',
-  'telemetry', 'setup', 'server', 'daemon', 'dashboard', 'cache-expired', 'cache-state', 'last-compact', 'verify-commit',
+  'telemetry', 'setup', 'server', 'daemon', 'dashboard', 'cache-expired', 'cache-state', 'last-compact', 'verify-commit', 'pricing-sync',
   'budget', 'watch', 'heartbeat-cost', 'config', 'env', 'ctxmap', 'ctxvis', 'list',
   'search', 'model-headroom', 'hook-context-cost', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor',
 ])
@@ -153,6 +154,7 @@ export const LATENCY_EXEMPT: Readonly<Record<string, string>> = {
   'disk-watch': 'edits the watch list in the monitor DuckDB file; an operator action, not on any per-turn path',
   'disk-monitor': 'installs/removes the launchd job and reads launchctl; one-shot operator action a human waits for',
   'verify-commit': 'creates a worktree, installs dependencies and runs a full build + tests for one ref; inherently slow and asked deliberately',
+  'pricing-sync': 'fetches a 1.2 MB remote feed; asked deliberately',
 }
 
 /** Test seams for the server/daemon verbs — the verb itself and the install check that follows it — so a test can
@@ -175,7 +177,7 @@ export interface CliMainDeps {
 export const DISPATCHED_VERBS: ReadonlySet<string> = new Set([
   'hook', 'gate', 'review-gate', 'review-supervisor', 'delegate-gate', 'statusline', 'statusline-history',
   'get_account_status', 'disable', 'enable', 'telemetry', 'setup', 'server', 'daemon', 'dashboard', 'cache-expired',
-  'cache-state', 'last-compact', 'verify-commit', 'model-headroom', 'hook-context-cost', 'search', 'budget', 'watch',
+  'cache-state', 'last-compact', 'verify-commit', 'pricing-sync', 'model-headroom', 'hook-context-cost', 'search', 'budget', 'watch',
   'heartbeat-cost', 'config', 'store', 'env', 'ctxmap', 'ctxvis', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor',
 ])
 
@@ -408,6 +410,9 @@ async function cliMainBody(rawArgv: string[], startServer: () => Promise<unknown
     case 'verify-commit':
       // Does this commit stand alone? Disk-only like last-compact — it must work with the server down.
       return runVerifyCommitCli(argv.slice(1))
+    case 'pricing-sync':
+      // Refreshes the pricing override file from the remote feed. Disk+network, no server: like verify-commit.
+      return runPricingSyncCli(argv.slice(1))
     case 'model-headroom':
       // "Is THIS model's own weekly window spent?" — a per-model sibling of cache-expired, for the
       // models metered separately from weekly_all (Fable). Exists so an agent can decide whether
