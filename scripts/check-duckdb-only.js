@@ -232,7 +232,12 @@ const isTestPath = (rel) =>
 // runs every minute from launchd and must not share cards.duckdb (one DuckDB writer lock: the sampler would contend with the collector), so it
 // needs its own handle on its own file, opened READ_WRITE by the sampler and READ_ONLY by the query verbs. No gateway exists for a persistent
 // TS-side DuckDB file (store/db.ts only builds :memory: views over parquet), and one new file is the whole of the addition: every disk verb goes through diskStore.ts.
-const MAX_NON_TEST_OPENERS = 27
+// 2026-12-03 (TRDD-HCK5162J): DEFENDED RAISE 27 -> 28 for scripts/check-parquet-type-drift.mjs, the
+// parquet type-drift guard. It is a guard that MUST read parquet files: its whole job is asking
+// parquet_schema() what physical type each column carries across a directory of files, so it opens
+// its own :memory: handle and has no product entry point to route through (it is a build-time check,
+// not a caller of the store). It reaches disk through DuckDB only, which is why it needs no ALLOW entry.
+const MAX_NON_TEST_OPENERS = 28
 // 2026-09-24: lowered to the measured count (raised again 2026-10-17, see above) after TRDD-4BZPAQWM
 // deleted src/database/* and sessionRepository.ts (a81972f9).
 // 2026-11-18 (TRDD-CXNUWXX7): DEFENDED RAISE 11 -> 12, and it moves the ratchet the wrong way, for one file:
@@ -251,7 +256,10 @@ const MAX_NON_TEST_OPENERS = 27
 //     `open_store`. The reasons given above for duckPathPattern.test.ts apply unchanged. The file became an opener in 290f0bc8,
 //     which landed with no `pnpm run compile`; the cap was first seen exceeded by the release-gate compile of 2026-11-19.
 //     `git log -G` over the three opener patterns since da8fe5af names 290f0bc8 only.
-const MAX_TEST_OPENERS = 13
+// 2026-12-03 (TRDD-HCK5162J): DEFENDED RAISE 13 -> 14 for src/test/parquetTypeDrift.test.ts. It writes real
+// parquet fixtures through DuckDB (COPY ... TO ... (FORMAT parquet)) so the drift guard is tested against
+// the actual query, not a mock; there is no store entry point that writes arbitrary parquet files.
+const MAX_TEST_OPENERS = 14
 
 // WHAT THIS CAP DOES NOT MEASURE — stated here because the commit that added it overclaimed.
 // It counts CONSTRUCTION (`X::open`, `new SQL.Database`, `DuckDBInstance.create`). The card says
