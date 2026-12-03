@@ -4,7 +4,7 @@ title: Runtime pricing and model-name overrides for gateway models
 column: todo
 status: tasked
 created: 2026-12-03T06:58:38+0100
-updated: 2026-12-03T06:58:48+0100
+updated: 2026-12-03T07:00:22+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -34,3 +34,4 @@ Rates are keyed on versioned ids (subq-savant-1.4, subq-snap-1.2): a -latest ali
 ## Implementation
 
 Commits d928fa0e (TS override core + callers), 403f11b3 (pricing.test.ts: 4 tests, 44 passing in that file), 0c2d649a (Rust overlay, TRDD-DMWOBWFH). Open: confirm the status line against a real payload; the dashboard does not read the override file (no filesystem access in media/src).
+2026-12-03: real sealed payloads (~5.4M rows under ~/.agentlens/statusline) show the harness sends model_display_name as a LABEL ('Opus 5.5') beside model_id ('claude-opus-5-5'), and the raw-id case is a fallback (display == id: 'faable', 'high'). statusline.py therefore resolves modelNames by model id FIRST, then display name; stub-verified both ways (id subq-savant-1.4 + display subq-savant-latest resolves to 'SubQ Savant 1.4'). Still open: no real gateway payload has been observed yet.
