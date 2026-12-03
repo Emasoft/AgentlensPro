@@ -1,9 +1,9 @@
 ---
 trdd-id: HCK5162J
 title: Guard the store schema so a column type can never drift across files
-column: todo
+column: dev
 created: 2026-09-03T20:42:45+0200
-updated: 2026-09-03T20:42:45+0200
+updated: 2026-12-03T12:09:31+0100
 current-owner: unassigned
 task-type: infra
 severity: MEDIUM
@@ -13,6 +13,7 @@ blocked-by: []
 npt: []
 eht: []
 release-via: publish
+status: tasked
 ---
 
 # Guard the store schema against type drift
@@ -65,7 +66,8 @@ Fail when any `name` has more than one distinct `type`.
 
 ## Acceptance
 
-- [ ] The guard is proven to FAIL against a deliberately drifted pair of files, then pass on the real
+- [x] The guard is proven to FAIL against a deliberately drifted pair of files, then pass on the real
       store (verify-fail first — an unfired guard is decorative).
-- [ ] Wired into `pnpm run compile` or the publish gates, whichever the team already trusts.
+- [x] Wired into `pnpm run compile` or the publish gates, whichever the team already trusts.
 - [ ] The unknown-field path is decided with a measurement of how often it fires.
+2026-12-03: shipped in 9fa89272 (scripts/check-parquet-type-drift.mjs, src/test/parquetTypeDrift.test.ts, wired into pnpm run compile, DuckDB opener budget raised by 1 with its reason). Box 1 verify-fail first: the test writes two parquet files whose shared column has different physical types and asserts exit 1 naming the column, then a clean pair passes, then an empty dir is exit 2. Box 2 in the compile chain. Real-store probe: 200 files across api_calls/blobs/bodies/parts, no drift. Box 3 (unknown-field path) NOT done: it needs a week of captures to measure how often an unknown API field appears (open question 2).
