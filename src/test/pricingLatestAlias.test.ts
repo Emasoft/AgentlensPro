@@ -1,6 +1,6 @@
 import * as assert from 'assert'
-import { lookupRates, resolveLatestAlias, type ModelRates } from '../shared/pricing'
-import { syncPricingOverridesFromFeed } from '../pricingOverrides'
+import { lookupRates, mergeRateOverrides, resolveLatestAlias, type ModelRates } from '../shared/pricing'
+import { syncAliasesFromProviderPage, syncPricingOverridesFromFeed } from '../pricingOverrides'
 import type { RateOverrides } from '../shared/pricing'
 
 // A gateway advertises `-latest` so a client never pins a version, while the override file carries rates
@@ -51,6 +51,34 @@ suite('pricing: -latest alias resolution', () => {
     assert.ok(got !== null)
     assert.strictEqual(got!.inputPerMTok, 0.3)
   })
+
+  test('an explicit alias row resolves before the -latest fallback', () => {
+    // The provider pins an alias to an OLDER id than the highest sibling: only a table entry can say that.
+    const table = mergeRateOverrides({ 'subq-savant-1.4': R(0.1), 'subq-savant-2.0': R(0.9) }, { aliases: { 'subq-savant-latest': 'subq-savant-1.4' } })
+    assert.strictEqual(lookupRates('subq-savant-latest', undefined, table)!.inputPerMTok, 0.1)
+  })
+
+  test('an alias whose target is unknown is skipped, never guessed', () => {
+    const table = mergeRateOverrides({ 'subq-savant-1.4': R(0.1) }, { aliases: { 'subq-savant-latest': 'subq-savant-9.9' } })
+    assert.ok(!('subq-savant-latest' in table))
+  })
+
+  test('an explicit rate row for the alias wins over the alias entry', () => {
+    const table = mergeRateOverrides({ 'subq-savant-1.4': R(0.1) }, { rates: { 'subq-savant-latest': { inputPerMTok: 0.7 } }, aliases: { 'subq-savant-latest': 'subq-savant-1.4' } })
+    assert.strictEqual(table['subq-savant-latest'].inputPerMTok, 0.7)
+  })
+
+  test('syncAliasesFromProviderPage keeps only an explicit pair whose target is priced', () => {
+    const page = ['| subq-savant-latest -> subq-savant-1.4 |', '| subq-snap-latest -> subq-snap-9.9 |', '| subq-x → subq-savant-1.4 |', 'no pair here'].join('\n')
+    const out = syncAliasesFromProviderPage(page, null, new Set(['subq-savant-1.4']))
+    assert.deepStrictEqual(out, { 'subq-savant-latest': 'subq-savant-1.4', 'subq-x': 'subq-savant-1.4' })
+  })
+
+  test('syncAliasesFromProviderPage keeps a local alias entry', () => {
+    const out = syncAliasesFromProviderPage('subq-savant-latest -> subq-savant-1.4', { aliases: { 'subq-savant-latest': 'subq-savant-1.2' } }, new Set(['subq-savant-1.4']))
+    assert.strictEqual(out['subq-savant-latest'], 'subq-savant-1.2')
+  })
+
 })
 
 suite('pricing: syncPricingOverridesFromFeed (pure)', () => {

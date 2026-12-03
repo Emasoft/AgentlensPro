@@ -416,6 +416,17 @@ async function overrideRates($) {
       const r = num(row.cacheReadPerMTok), w = num(row.cacheWritePerMTok)
       rows[normalizeRateId(id)] = { i, r: r === null ? i * 0.1 : r, w: w === null ? i * 1.25 : w, o }
     }
+    // Aliases (src/shared/pricing.ts mergeRateOverrides): a gateway advertises `-latest`, the provider
+    // pins the alias to ONE id, and neither the feed nor the table maps it. An alias copies its target
+    // row, one hop only; an unknown target is skipped, and an explicit row for the alias wins.
+    const aliases = parsed && typeof parsed === "object" && parsed.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {}
+    for (const [aliasId, targetId] of Object.entries(aliases)) {
+      if (typeof targetId !== "string" || !targetId) continue
+      const key = normalizeRateId(aliasId)
+      const target = rows[normalizeRateId(targetId)] || RATES[normalizeRateId(targetId)]
+      if (!target || rows[key]) continue
+      rows[key] = target
+    }
     overrideCache = { key: file, mtimeMs: st.mtimeMs, rows }
     return rows
   } catch {

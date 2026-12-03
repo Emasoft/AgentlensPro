@@ -9,7 +9,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { dataDirFrom } from './dataDir'
-import { lookupRates, mergeRateOverrides, RATES, type ModelRates, type RateOverrides } from './shared/pricing'
+import { lookupRates, mergeRateOverrides, normalizeModelId, RATES, type ModelRates, type RateOverrides } from './shared/pricing'
 
 export const PRICING_OVERRIDES_FILE = 'pricing-overrides.json'
 
@@ -125,6 +125,36 @@ export function syncPricingOverridesFromFeed(feed: PricingFeed, existing: RateOv
   const meta = feed.meta && typeof feed.meta === "object" ? feed.meta.lastUpdated : undefined
   const lastUpdated = typeof meta === "string" && meta ? meta : new Date().toISOString().slice(0, 10)
   return { ...(existing ?? {}), rates, modelNames, lastUpdated, source: PRICING_FEED_URL }
+}
+
+/** Alias -> canonical pairs stated in a provider's model page. PURE: no network, no disk.
+ *
+ *  WHY a page parser and not a heuristic: llmpricing.dev lists CANONICAL ids only, so the alias a
+ *  gateway advertises (`subq-savant-latest`) is mapped nowhere but the provider's own docs
+ *  ("subq-savant-latest -> subq-savant-1.4"). The page is the only source that can express a pin to an
+ *  OLDER id, or an alias that does not end `-latest`, which `resolveLatestAlias` cannot.
+ *
+ *  Rules, each one the same 'never guess' policy as the feed merge:
+ *   - only an explicit `a -> b` / `a → b` pair counts, and only when BOTH sides look like model ids;
+ *   - a target that is not in `knownIds` is dropped: an alias to an unpriced id would resolve to
+ *     nothing and hide the typo;
+ *   - a local alias entry WINS, like a local rate row does.
+ *  One hop only: an alias whose target is itself an alias is not chained here. */
+export function syncAliasesFromProviderPage(text: string, existing: RateOverrides | null, knownIds: ReadonlySet<string>): Record<string, string> {
+  const aliases: Record<string, string> = { ...(existing?.aliases ?? {}) }
+  // A model id: lowercase letters, digits and separators, at least one letter (so '1.4' alone never matches).
+  const idShape = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const m = line.match(/([A-Za-z0-9][\w.\-]*)\s*(?:->|→|=>)\s*([A-Za-z0-9][\w.\-]*)/)
+    if (!m) continue
+    const alias = m[1].toLowerCase()
+    const target = m[2].toLowerCase()
+    if (!idShape.test(alias) || !idShape.test(target) || alias === target) continue
+    if (!knownIds.has(normalizeModelId(target))) continue
+    if (aliases[normalizeModelId(alias)]) continue
+    aliases[normalizeModelId(alias)] = normalizeModelId(target)
+  }
+  return aliases
 }
 
 /** The display label for a raw model id: `modelNames` from the override file, else the id itself.

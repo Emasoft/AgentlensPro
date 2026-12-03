@@ -35,6 +35,15 @@ test('a gateway -latest id is priced from the override file, not shown as unpric
   expect(text).not.toContain('unpriced call(s) on subq-savant-latest')
 })
 
+test('an explicit alias entry prices the gateway id too (alias -> canonical)', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const text = await stopBox($, on, seen, JSON.stringify({
+    rates: { 'subq-savant-1.4': { inputPerMTok: 0.1, cacheReadPerMTok: 0.01, outputPerMTok: 0.5 } },
+    aliases: { 'subq-savant-latest': 'subq-savant-1.4' },
+  }))
+  expect(text).not.toContain('unpriced call(s) on subq-savant-latest')
+})
+
 test('control: with no override file the same call finds nothing', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   await stopBox($, on, seen, null)

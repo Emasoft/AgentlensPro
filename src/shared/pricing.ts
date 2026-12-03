@@ -243,7 +243,7 @@ export const RATES: Record<string, ModelRates> = {
   'big-pickle':  { inputPerMTok: 0,    cacheReadPerMTok: 0,     cacheWritePerMTok: 0, outputPerMTok:  0,     contextWindowTokens: 200_000, multiplier: 0, multiplierAnnualPostJun1: 0 },
 }
 
-function normalizeModelId(modelId: string): string {
+export function normalizeModelId(modelId: string): string {
   return modelId
     .toLowerCase()
     .replace(/-\d{4}-\d{2}-\d{2}$/, '')  // strip date suffix e.g. -2025-04-14
@@ -348,6 +348,11 @@ function compareSegments(a: string[], b: string[]): number {
 export interface RateOverrides {
   rates?: Record<string, Partial<ModelRates>>
   modelNames?: Record<string, string>
+  // Alias id -> canonical id (owner directive: a gateway advertises `-latest`, the provider pins the
+  // alias to one version). Neither llmpricing.dev nor the rates table maps aliases, so the owner file
+  // is the ONE source: mergeRateOverrides copies the target's row onto the alias key, and an alias
+  // whose target is unknown is skipped rather than guessed.
+  aliases?: Record<string, string>
   // Provenance of the file, written by `agentlenspro pricing-sync`: when the rates were last refreshed
   // and where they came from. Optional, because a hand-written override file carries neither.
   lastUpdated?: string
@@ -367,9 +372,10 @@ const EMPTY_RATES: ModelRates = {
  *  silently zero the output price. Keys go through `normalizeModelId`, exactly like the table. */
 export function mergeRateOverrides(base: Record<string, ModelRates>, overrides: RateOverrides | null | undefined): Record<string, ModelRates> {
   const rows = overrides?.rates
-  if (!rows) return base
+  const aliases = overrides?.aliases
+  if (!rows && !aliases) return base
   const merged: Record<string, ModelRates> = { ...base }
-  for (const [id, row] of Object.entries(rows)) {
+  for (const [id, row] of Object.entries(rows ?? {})) {
     if (!row || typeof row !== 'object') continue
     const key = normalizeModelId(id)
     // Only finite numbers pass: a typo ("0.1" as a string, null, NaN) would otherwise silently
@@ -379,6 +385,17 @@ export function mergeRateOverrides(base: Record<string, ModelRates>, overrides: 
       if (typeof v === 'number' && Number.isFinite(v)) patch[field] = v
     }
     merged[key] = { ...(merged[key] ?? EMPTY_RATES), ...patch }
+  }
+  // Aliases LAST, and one hop only: an alias copies its target's row onto the alias key, so a
+  // gateway id resolves in `lookupRates`' exact position instead of falling through to a prefix match.
+  // A row the alias already got (from `rates` above) is kept: an explicit row is the more specific
+  // claim. An unknown target is SKIPPED, never guessed -- the same rule that keeps a wrong number out.
+  for (const [aliasId, targetId] of Object.entries(aliases ?? {})) {
+    if (typeof targetId !== 'string' || !targetId) continue
+    const aliasKey = normalizeModelId(aliasId)
+    const target = merged[normalizeModelId(targetId)]
+    if (!target || merged[aliasKey]) continue
+    merged[aliasKey] = target
   }
   return merged
 }
