@@ -266,7 +266,10 @@ jobs:
           - suffix: linux-arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # WHY 60: the macos-15-intel leg took 29m45s for 2.36.0 (attempt 1 of that run was cancelled at
+    # 30m0s), against 18m for 2.35.0 and 11-15m on the other three legs. The build did not grow; the
+    # Intel runner is slow and variable, so 30 left no headroom and a timeout skips the npm publish.
+    timeout-minutes: 60
     permissions:
       contents: read    # this job only builds and uploads an artifact — it publishes nothing,
                         # so it needs neither id-token nor write anywhere.
