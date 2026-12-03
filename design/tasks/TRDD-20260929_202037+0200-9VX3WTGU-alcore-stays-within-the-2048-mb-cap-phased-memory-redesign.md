@@ -4,7 +4,7 @@ title: alcore stays within the 2048 MB cap — phased memory redesign
 column: todo
 status: tasked
 created: 2026-09-29T20:20:37+0200
-updated: 2026-12-03T06:04:34+0100
+updated: 2026-12-03T20:17:47+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -246,3 +246,8 @@ Recorded in full with the measured gap on TRDD-KBM09XHB.
 ## Reconcile 2026-12-03
 
 Cap semantics are owned by TRDD-7YPQWKPG decision a2 (2026-10-30, owner said decide yourself): the cap counts the whole process plus its children; 2048 MB is a target that drives throttling and 4096 MB applies while a diagnosis request is in flight; it is never an exit at that number. This card's 'never raised'/'kill cap' framing and its Not-changing line predate a2: the NUMBER is unchanged, the EXIT semantics are superseded. The parsed_cards 200-350 MB line of the cap-margin budget is provisional: TRDD-7YPQWKPG PLAN v3 step 7 plans to DELETE the resident layers (card map, load_resident), and its NPT records that put_arc's existence test must become a primary-key probe when the layer goes. The boot findings (CardStore::open 6.2 -> 737.4 MB net commit; the unexplained +43 MB between after_serve_ui and burn_scan_start) are owned by TRDD-2HRA270Y, coordinated with 7YPQWKPG.
+
+## Owner directive 2026-12-03
+
+Owner, 2026-12-03 (verbatim): "i told you to optimize the server so it will load in memory only the parts that are strictly necessary to compute the answers or digest the raw dumps or logs. not only 2 gigabyte is too much, but even 1 gigabyte is too much for a well designed rust process! what kind of code have you written that require to load 2 gigabytes of things to run few duckdb queries and to extract and format few lines of logs immediately discarded after?" Measured the same day on 2.36.0 (server.log boot 19:50:56): mi_commit 6 -> 1197 MB at core_open_cards (123,023 cards reused into the resident parsed layer, card_store.rs parsed_cards/load_resident); +263 MB sweeper restore and boot sweep (75,298 offsets); +636 MB burn bodies scan (185,636 bodies) and first summary build; composition line live 1322 MB vs free-in-page 149 MB, so the dominant cost today is LIVE data, not churn; 85 hard-cap exits in server.log.
+Owner, 2026-12-03 (verbatim, second message): "even the dashboard server must be just a thin wrapper around some duckdb queries."
