@@ -6,26 +6,53 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
-## [2.36.0] - 2026-11-29
+## [2.36.0] - 2026-12-03
 
 ### Added
 
 - **review-gate:** Chore, decision, design and draft classes in the scanner (TRDD-IB3SE3R5) (125c8350)
 - **review-gate:** Task owner is a decision, bookkeeping tools read-only, memgrep lint a chore (TRDD-IB3SE3R5) (939ef9be)
 - **review-mod:** 0.8.0 - no deferred reviews, continue a passing proposal, significance gate (TRDD-IB3SE3R5) (906c1ad7)
+- **pricing:** Runtime rate overrides from <dataDir>/pricing-overrides.json (d928fa0e)
+- **pricing:** Merge the override file in the Rust core too (TRDD-DMWOBWFH) (0c2d649a)
+- **cli:** Add verify-commit verb that classifies HARNESS vs COMMIT failure (TRDD-SVCUAPES) (fdc57f99)
+- **store:** Guard against parquet column type drift (TRDD-HCK5162J) (9fa89272)
+- **pricing:** Price gateway -latest aliases and sync prices from llmpricing (17b822e2)
+- **pricing:** Alias table in pricing-overrides.json and provider-page sync (TRDD-5662UFCK) (4488f84f)
 
 ### Fixed
 
 - **review-mod:** Phrase check off until measured, opt-in plugin option (TRDD-IB3SE3R5) (be9a7885)
+- **review:** Attribute worker writes to the recorded writer (TRDD-X4NXVA1L) (4d8fb0b2)
+- **review:** Honor exact sidecars found during fallback (TRDD-X4NXVA1L) (df417123)
+- **review:** Classify the selected turn opener (TRDD-BK16S9QA) (ce47364e)
+- **review-mod:** Exempt turns by their opener (TRDD-BK16S9QA) (0744d760)
+- **ci:** Reject empty registry tarball lookups (TRDD-C6BI2ONH) (811c3ea3)
+- **review:** Hand off available legacy review evidence (TRDD-U5LN57A5) (6ba4c1f7)
+- **deps:** Refresh DuckDB build-time zip (TRDD-87HO5IFJ) (30061034)
+- **deps:** Update Rustls to 0.23.46 (TRDD-4SQ56CLN) (307cf24a)
+- **review-mod:** Preserve the newest bounded review evidence (TRDD-P63VA5SH) (c6426bcf)
+- **review-gate:** Keep the evidence handoff under the block limit (TRDD-U5LN57A5) (b5493ff9)
+- **deps:** Patch four npm development advisories (TRDD-87HO5IFJ) (435fda87)
+- **deps:** Remove vulnerable minimatch paths (TRDD-87HO5IFJ) (79c223ec)
+- **review:** Route missing-evidence questions to the parent (TRDD-P63VA5SH) (a30510e7)
+- **cli:** Reword verify-commit --project help so UBS's jwt rule stops firing (TRDD-SVCUAPES) (d625acbf)
 
 ### Tests
 
 - **review-gate:** Placeholder home paths in the scanner tests (TRDD-IB3SE3R5) (dcaa2e5a)
+- **browser:** Cancel the losing server shutdown timer (f05acc28)
+- **review:** Pin subagent finding grammar (TRDD-P63VA5SH) (7edd63a0)
+- **burn:** Pin merge-before-seen in the bodies scan (TRDD-H3D5ZBO1) (8b14e46f)
+- **pricing:** Pin the override merge (partial rows, non-finite values, no-op) (403f11b3)
+- **review-mod:** Pin gateway pricing from pricing-overrides.json (c6b710d6)
 
 ### Maintenance
 
 - **gitignore:** Ignore credential files (.env, .env.*, id_rsa*, *.pem, *.key) (445de17e)
 - **changelog:** Add cliff.toml, the CHANGELOG is generated with git-cliff (4f4fab46)
+- **ci:** Refresh release action pins (TRDD-AVUGZV1K) (727fbd15)
+- **release:** Verify locked native builds without publishing (TRDD-QQ6V31J7) (45bd0c24)
 
 ## [2.35.0] - 2026-11-29
 
