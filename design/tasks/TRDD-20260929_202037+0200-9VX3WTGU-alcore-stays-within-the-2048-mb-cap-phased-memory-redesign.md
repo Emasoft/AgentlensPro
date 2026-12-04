@@ -4,7 +4,7 @@ title: alcore stays within the 2048 MB cap — phased memory redesign
 column: todo
 status: tasked
 created: 2026-09-29T20:20:37+0200
-updated: 2026-12-04T05:01:16+0100
+updated: 2026-12-04T05:46:33+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -260,3 +260,4 @@ CORRECTION 2026-12-04 (advisor): phase 1 as written above would tombstone about 
 ## Proposal 2026-12-04 step 0 result
 
 Step 0 (reports_dev/9VX3WTGU/20261204_032620+0100-step0-window-load.md, local; n=1 per arm, host load 130-230): window-only build peak footprint 954.5 MB vs the 2.36.0 build 2.8 GB on copies of the live data. The baseline arm also hit the 256 MiB DuckDB out-of-memory and rewrote cards.duckdb compactly; the window arm did not. That path is NOT a copy artifact: the live server.log shows the same rewrite on production boots (2026-12-03 13:49, 14:32, 15:19; 2026-12-04 03:02, 03:05, 03:08), each shrinking about 625 MB to about 306 MB, and the file regrows to about 621 MB between boots (621,031,424 B at 2026-12-04 04:16). So the gap is close to what a production boot pays, but the window effect and the rewrite effect are still not separated. Caveats: the step-0 worker broke the tool contract (cat, grep, sed) and verified the killed pid only after the kill. Open question raised by this: why cards.duckdb doubles between boots (wal checkpoint or upsert churn) - its own cost on every boot.
+CORRECTION (review): the rewrite path is intermittent, 7 of 106 boots in server.log. Production core_open_cards footprint: boots WITH the rewrite 2224.7 MB (03:05:32) and 2236.3 MB (03:08:34); boots WITHOUT it 1733-1737 MB (2026-12-03 19:51-19:53), with burn_scan_done 2146-2224 MB. The 03:05 and 03:08 rewrites are in the live data dir's server.log (the arms logged to their own copies). Against the 954.5 MB window peak, the saving is about 2.3x on a no-rewrite boot and about 2.9x on a rewrite boot, both n=1 and unseparated. Rewrite sizes before: 499-635 MB.
