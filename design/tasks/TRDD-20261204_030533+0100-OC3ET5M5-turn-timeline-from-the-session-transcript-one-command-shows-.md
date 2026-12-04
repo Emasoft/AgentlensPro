@@ -4,7 +4,7 @@ title: Turn timeline from the session transcript - one command shows every step 
 column: todo
 status: tasked
 created: 2026-12-04T03:05:33+0100
-updated: 2026-12-04T03:05:33+0100
+updated: 2026-12-04T04:14:51+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -26,3 +26,7 @@ Owner 2026-12-04 (verbatim): "another claude is lamenting that the current  /age
 ## Approval log
 
 - 2026-12-04T03:05:33+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Findings 2026-12-04
+
+Investigation (reports_dev/OC3ET5M5/20261204_033211+0100-turn-timeline-investigation.md, local): the session transcript DOES record hook denies with their turn: a tool-result line carries permissionDecision reject, source hook, reasonCode hook:PreToolUse and the promptId shared with the human prompt that opened the turn (example: ub-mode-gates session 24b57e55 line 1904, promptId c1f75e45). So a DuckDB read_json query grouped by promptId and ordered by timestamp gives the turn timeline with no telemetry bodies. Not observed in transcripts: a hook or mod rewriting a tool input (toolInputCopies carries values wire and displayed, unexplained; no differing wire/displayed pair found). The original complaining session was not found. Peer report from the ub-mode-gates main agent (2026-12-04 03:02-03:07, evidence in Emasoft/AgentlensPro issue 25 comment 7398609712) lists further skill and CLI gaps: unmapped error texts (empty reason, ECONNRESET, socket hang up) vs the skill's unreachable/busy table; hard-cap log lines without timestamps; statusline-history subagents shows stale running rows; --risk feeds=true vs investigate_burn BLIND; the project table prints 0 for a null 5h window; account emails printed unmasked; the skill tells agents to gitignore reports/ (owner rule says reports_dev/); batch --out undocumented; and six debugging questions (per-subagent cost joined to agent id, per-turn dollar split with compactions and harness reviews apart, cache-miss cause and cost, a transcript-only burn profile when the server is down, live sessions across projects, one health line saying wait/retry/start).
