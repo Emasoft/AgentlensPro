@@ -320,9 +320,11 @@ function logLines($, text, options) {
 }
 
 // RATES mirrored from src/shared/pricing.ts (PRICING_LAST_UPDATED 2026-11-15); update together. USD per MTok:
-// i input, r cache read, w cache write at the 5-minute TTL, o output. The 1-hour write rate is derived exactly as
-// pricing.ts cacheWrite1hRate does (2x input when the 5m write has the 1.25x shape). `above` is pricing.ts own
-// whole-request surcharge step: once input + cache read + cache write exceeds `over`, EVERY bucket bills at it.
+// i input, r cache read, w cache write at the 5-minute TTL, o output. The 1-hour write rate is derived as
+// pricing.ts cacheWrite1hRate does (2x input when the 5m write has the 1.25x shape; an explicit cacheWrite1hPerMTok
+// wins), EXCEPT that a manual override which leaves the cache-write price alone keeps the bundled 1-hour price
+// (pricing.ts re-derives it from the overridden input; that shared-code gap is a known limit recorded on TRDD-JD8XGKDL). `above` is
+// pricing.ts own whole-request surcharge step: once input + cache read + cache write exceeds `over`, EVERY bucket bills at it.
 const RATES = {
   "claude-opus-4-8": { i: 5, r: 0.5, w: 6.25, o: 25 },
   "claude-opus-4-8-fast": { i: 10, r: 1, w: 12.5, o: 50 },
@@ -382,72 +384,148 @@ function resolveLatest(table, id) {
   return best ? table[best] : null
 }
 
-// The rates the OVERRIDE FILE adds, cached by the file mtime: `{ key, mtimeMs, rows }`. Filled by
-// overrideRates($) only when a model is otherwise unpriced, and read synchronously by lookupRates.
-let overrideCache = { key: null, mtimeMs: -1, rows: null }
+const validPrice = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0
+const price = (v) => validPrice(v) ? v : undefined
+const shortRateId = (id) => id.slice(id.lastIndexOf("/") + 1)
+const emptyRates = () => Object.create(null)
 
-// WHY: this mod prices from its own local RATES mirror and never saw `<dataDir>/pricing-overrides.json`,
-// so a gateway-mapped model (one the mirror has never heard of) showed `$0.0000 + unpriced call(s)`.
-// The shipped RATES stay the built-in fallback; the file only adds or corrects rows on top of it.
-// The row shape is pricing-overrides.json own (inputPerMTok/cacheReadPerMTok/cacheWritePerMTok/
-// outputPerMTok), converted here to this mod own `{ i, r, w, o }`.
-// A missing cache rate is DERIVED from input, not measured, and this is a MOD-ONLY choice: the shared
-// path (mergeRateOverrides + effectiveRates) starts an unknown id from the zero row, so an override row
-// with no cacheWritePerMTok prices cache writes at 0 there. Here cacheRead = input x 0.1 and
-// cacheWrite = input x 1.25 (the 5-minute tier, whose 1-hour rate write1hRate then derives as 2x input,
-// exactly as it does for a shipped row), so the box never under-reports a gateway model that the
-// provider prices like its Claude-family shape. A row that DOES state a cache rate keeps it.
-// Never throws: pricing must never break a review, so a missing or unparseable file is just no rows.
-async function overrideRates($) {
+// Match the collector ID grammar before normalization; no empty or non-ASCII segments.
+const validFeedId = (id) => typeof id === "string" && id.split("/").every((s) => /^[A-Za-z0-9]/.test(s) && !/[^A-Za-z0-9._-]/.test(s))
+const hasOffer = (offer) => validPrice(offer?.input) && validPrice(offer?.output)
+function modelRates(doc) {
+  const qualified = emptyRates(), short = emptyRates(), officialIds = new Set()
+  const add = (rows, key, rate) => {
+    const prev = rows[key]
+    if (prev === undefined) rows[key] = rate
+    else if (prev && (prev.i !== rate.i || prev.o !== rate.o || prev.r !== rate.r || prev.w !== rate.w)) rows[key] = null
+  }
+  for (const row of Array.isArray(doc?.models) ? doc.models : []) {
+    if (!validFeedId(row?.id)) continue
+    const official = hasOffer(row.official)
+    const offer = official ? row.official : row.reference
+    if (!hasOffer(offer)) continue
+    const key = normalizeRateId(row.id), shortKey = shortRateId(key)
+    const rate = { i: offer.input, o: offer.output, r: price(offer.cacheRead), w: price(offer.cacheWrite), feed: true }
+    if (key.includes("/")) add(qualified, key, rate)
+    // Shared short IDs are usable only when every valid offer agrees, independent of feed order.
+    add(short, shortKey, rate)
+    if (official) { officialIds.add(key); officialIds.add(shortKey) }
+  }
+  return { rates: Object.assign(qualified, short), officialIds }
+}
+
+function manualPricing(doc) {
+  const rates = emptyRates()
+  const fields = { i: "inputPerMTok", o: "outputPerMTok", r: "cacheReadPerMTok", w: "cacheWritePerMTok", w1h: "cacheWrite1hPerMTok" }
+  for (const [id, row] of Object.entries(doc?.rates ?? {})) {
+    const key = normalizeRateId(id)
+    if (!key) continue
+    const base = Object.hasOwn(RATES, key) ? RATES[key] : undefined
+    const patch = {}
+    for (const [bucket, field] of Object.entries(fields)) {
+      const value = row?.[field]
+      if (validPrice(value)) patch[bucket] = value
+    }
+    if (!Object.keys(patch).length || (!base && (patch.i === undefined || patch.o === undefined))) continue
+    // Only supplied rates override bundled fields; omitted cache prices and the above tier survive.
+    // Named merged, not row: a block-scoped row here would put the loop variable read above in its dead zone.
+    const merged = { ...base, ...patch }
+    // An override that leaves the cache-write price alone keeps the bundled 1-hour price too:
+    // write1hRate would otherwise re-derive it from the overridden input and lose the 2x tier.
+    if (base && patch.w === undefined && patch.w1h === undefined) merged.w1h = write1hRate(base)
+    rates[key] = merged
+  }
+  return { rates, aliases: doc?.aliases }
+}
+
+const MAX_READ_BYTES = 4 * 1024 * 1024 // Mods API per-read limit.
+const MAX_PRICE_BYTES = 2 * MAX_READ_BYTES // Collector MAX_BODY_BYTES (pricing_feed.rs).
+const modelsCache = { identity: null, value: null }, manualCache = { identity: null, value: null }
+async function readPricingSnapshot($, dir, name, cache, parse) {
   try {
-    const dir = (await $.env.get("AGENTLENS_DATA_DIR")) || `${(await $.env.get("HOME")) || ""}/.agentlens`
-    const file = `${String(dir).replace(/\/+$/, "")}/pricing-overrides.json`
-    const st = await $.fs.stat(file, { resolve: false })
-    if (!st || st.kind !== "file") return {}
-    if (overrideCache.key === file && overrideCache.mtimeMs === st.mtimeMs && overrideCache.rows) return overrideCache.rows
-    const parsed = JSON.parse(String(await $.fs.read(file)))
-    const src = parsed && typeof parsed === "object" && parsed.rates && typeof parsed.rates === "object" ? parsed.rates : {}
-    const rows = {}
-    const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null)
-    for (const [id, row] of Object.entries(src)) {
-      if (!row || typeof row !== "object") continue
-      const i = num(row.inputPerMTok), o = num(row.outputPerMTok)
-      if (i === null || o === null) continue
-      const r = num(row.cacheReadPerMTok), w = num(row.cacheWritePerMTok)
-      rows[normalizeRateId(id)] = { i, r: r === null ? i * 0.1 : r, w: w === null ? i * 1.25 : w, o }
+    if (dir !== null) {
+      const file = `${dir}/${name}`
+      const statIdentity = (st) => st?.kind === "file" && st.size > 0 && st.size <= MAX_PRICE_BYTES
+        ? JSON.stringify([file, st.size, st.mtimeMs, st.version]) : null
+      const st = await $.fs.stat(file, { resolve: false })
+      const identity = statIdentity(st)
+      if (identity !== null) {
+        if (cache.identity === identity) return cache.value
+        // Decode once: a byte range may cut a UTF-8 character, and the mod decoder need not stream.
+        let text
+        if (st.size < MAX_READ_BYTES) text = await $.fs.read(file, { length: st.size + 1 })
+        else {
+          const bytes = async (offset) => Uint8Array.fromBase64((await $.fs.read(file, { as: "bytes", offset, length: MAX_READ_BYTES })).base64)
+          const first = await bytes(0), last = await bytes(MAX_READ_BYTES)
+          if (first.length !== MAX_READ_BYTES || first.length + last.length !== st.size) throw new Error("incomplete pricing snapshot")
+          const data = new Uint8Array(st.size)
+          data.set(first); data.set(last, first.length)
+          text = new TextDecoder("utf-8", { fatal: true }).decode(data)
+        }
+        // Atomic replacement can otherwise make bounded reads span two different snapshots.
+        if (identity === statIdentity(await $.fs.stat(file, { resolve: false }))) {
+          const value = parse(JSON.parse(text))
+          Object.assign(cache, { identity, value })
+          return value
+        }
+      }
     }
-    // Aliases (src/shared/pricing.ts mergeRateOverrides): a gateway advertises `-latest`, the provider
-    // pins the alias to ONE id, and neither the feed nor the table maps it. An alias copies its target
-    // row, one hop only; an unknown target is skipped, and an explicit row for the alias wins.
-    const aliases = parsed && typeof parsed === "object" && parsed.aliases && typeof parsed.aliases === "object" ? parsed.aliases : {}
-    for (const [aliasId, targetId] of Object.entries(aliases)) {
-      if (typeof targetId !== "string" || !targetId) continue
-      const key = normalizeRateId(aliasId)
-      const target = rows[normalizeRateId(targetId)] || RATES[normalizeRateId(targetId)]
-      if (!target || rows[key]) continue
-      rows[key] = target
-    }
-    overrideCache = { key: file, mtimeMs: st.mtimeMs, rows }
-    return rows
-  } catch {
-    return {}
+  } catch { /* Optional local pricing must never stop review. */ }
+  Object.assign(cache, { identity: null, value: null })
+  return null
+}
+
+async function pricingDataDir($) {
+  try {
+    const dir = (await $.env.get("AGENTLENS_DATA_DIR"))?.trim() || (await $.env.get("DATA_DIR"))?.trim()
+    if (dir) return dir.replace(/\/+$/, "")
+    const home = (await $.env.get("HOME"))?.trim()
+    return home ? `${home.replace(/\/+$/, "")}/.agentlens` : null
+  } catch { return null }
+}
+
+async function usageFormatter($) {
+  const dir = await pricingDataDir($)
+  const feed = await readPricingSnapshot($, dir, "models.json", modelsCache, modelRates)
+  const manual = await readPricingSnapshot($, dir, "pricing-overrides.json", manualCache, manualPricing)
+  const local = Object.assign(emptyRates(), RATES, manual?.rates)
+  const lookupBeforePrefix = (table, full, short) => {
+    // Exact IDs outrank inferred namespace matches. A conflicting feed key is a hard stop, not a miss.
+    const own = table[full]
+    // null is an alias pinned to a conflicting feed target: a hard stop, never a miss.
+    if (own !== undefined) return own
+    const rate = feed?.rates[full]
+    if (rate !== undefined) return rate
+    // A short-ID fallback may use rates, not an alias configured for a different ID.
+    return feed?.rates[short] === null ? null : local[short]
+  }
+  const aliases = emptyRates()
+  for (const [id, target] of Object.entries(manual?.aliases ?? {})) {
+    const key = normalizeRateId(id)
+    if (!key || manual.rates[key] || typeof target !== "string") continue
+    const targetKey = normalizeRateId(target)
+    // A pin requires an exact target. A missing target is skipped (the ID keeps its own rates); a conflicting
+    // feed target is kept as null, so the alias stays unpriced instead of guessed.
+    const rate = local[targetKey] ?? feed?.rates[targetKey]
+    if (rate !== undefined) aliases[key] = rate
+  }
+  const exact = Object.assign(emptyRates(), local, aliases)
+  const lookup = (modelId) => {
+    if (!modelId) return null
+    const full = normalizeRateId(modelId), id = shortRateId(full)
+    const rate = lookupBeforePrefix(exact, full, id)
+    if (rate !== undefined) return rate
+    return lookupIn(local, id) ?? resolveLatest(local, id)
+  }
+  const shadowed = [...new Set([...Object.keys(manual?.rates ?? {}), ...Object.keys(aliases)])].filter((id) => feed?.officialIds.has(id))
+  return (calls, sessionModel, reviewed) => {
+    const result = formatUsageLine(lookup, calls, sessionModel, reviewed)
+    if (shadowed.length) result.line += ` | manual pricing shadows official feed: ${shadowed.join(", ")}`
+    return result
   }
 }
-
-// pricing.ts lookupRates, over three tables in order: the shipped RATES (exact, then longest prefix), the
-// override rows from the file (same match), then the `-latest` alias resolution over both merged.
-function lookupRates(modelId) {
-  if (!modelId) return null
-  const id = normalizeRateId(modelId)
-  const own = lookupIn(RATES, id)
-  if (own) return own
-  const rows = overrideCache.rows || {}
-  const fromFile = lookupIn(rows, id)
-  if (fromFile) return fromFile
-  return resolveLatest({ ...RATES, ...rows }, id)
-}
-
 function write1hRate(rt) {
+  if (validPrice(rt.w1h)) return rt.w1h
   return rt.w > 0 && Math.abs(rt.w - rt.i * 1.25) < 1e-9 ? rt.i * 2 : rt.w
 }
 
@@ -489,22 +567,25 @@ function callCostUsd(usage, rt, kind, ttl = null) {
   const cr = usage.cache_read_input_tokens || 0
   const cw = usage.cache_creation_input_tokens || 0
   const out = usage.output_tokens || 0
-  const b = rt.above && inp + cr + cw > rt.above.over ? rt.above : rt
-  // Rule: the API's own split of the cache writes by TTL is exact, so each part is priced at its own rate. Writes the usage does
-  // not split bill at the TTL of the kind: a main conversation on a subscription writes at 1h, a subagent at 5m. Measured in
-  // this project on 2026-11-15: the 53 review-fork transcripts carrying the mod's harness markers wrote 24,962,065 cache tokens,
-  // all at the 5-minute rate (0 at 1h). Hit or miss needs no input here: a hit is the cache-read bucket (read rate), a
-  // miss the cache-write bucket (write rate), and each bucket is priced on its own below.
+  const b = rt?.above && inp + cr + cw > rt.above.over ? rt.above : rt
   const { w1h, w5m, unsplit } = cacheWriteSplit(usage)
-  const unsplitTtl = unsplitTtlOf(kind, ttl)
-  return (inp * b.i + cr * b.r + out * b.o + w5m * b.w + w1h * write1hRate(b) + unsplit * (unsplitTtl === "1h" ? write1hRate(b) : b.w)) / 1e6
+  // Feed offers state a cache-write price, not a Claude TTL multiplier. Bundled rows keep
+  // their existing surcharge and TTL rules, including the fallback for unsplit usage.
+  const hour = b && (b.feed ? b.w : write1hRate(b))
+  const buckets = [[inp, b?.i], [cr, b?.r], [out, b?.o], [w5m, b?.w], [w1h, hour], [unsplit, unsplitTtlOf(kind, ttl) === "1h" ? hour : b?.w]]
+  let usd = 0
+  for (const [tokens, rate] of buckets) {
+    if (!tokens) continue
+    if (!validPrice(rate)) return null
+    usd += (tokens / 1e6) * rate
+  }
+  return Number.isFinite(usd) ? usd : null
 }
 
 const fmtInt = (n) => Math.round(n).toLocaleString("en-US")
 const fmtUsd = (usd) => `$${usd.toFixed(4)}`
-// A cost as the plain text of the debug line: `{ usd, unpriced }` is the one representation (usageTable draws the same two fields).
-const unpricedText = (ids) => (ids.length ? ` + unpriced call(s) on ${ids.join(", ")}` : "")
-const costText = (c) => `${fmtUsd(c.usd)}${unpricedText(c.unpriced)}`
+// Null is unpriced, not a measured zero. Mixed rows still show the subtotal of fully priced calls.
+const costText = ({ usd, unpriced }) => `${usd === null ? "" : fmtUsd(usd)}${unpriced.length ? `${usd === null ? "" : " + "}unpriced call(s) on ${unpriced.join(", ")}` : ""}`
 
 // The prompt-cache state of THIS project's main conversation as the harness reports it, read from the agentlenspro CLI (not reimplemented
 // here): `agentlenspro cache-state --json`, exit 0 = warm, 1 = cold, 2 = cannot answer (stdout EMPTY). Only a main-conversation turn
@@ -543,27 +624,28 @@ function cacheNote(cache) {
 
 // The turn under review as a usageTable row: its requests summed (not part of the review's totals), priced with its own kind. The harness-reported
 // cache TTL (main turns only) decides the price of its unsplit cache writes when known; the kind's rule is the fallback.
-function reviewedRow(reviewed, sessionModel) {
+function reviewedRow(lookupRates, reviewed, sessionModel) {
   const tokens = { inp: 0, cr: 0, cw: 0, out: 0 }
-  let usd = 0
+  let usd = null
   const unpriced = []
   const ttl = reviewed.cache ? reviewed.cache.ttl : null
   for (const c of reviewed.calls) {
     const u = c.usage
     tokens.inp += u.input_tokens || 0; tokens.cr += u.cache_read_input_tokens || 0; tokens.cw += u.cache_creation_input_tokens || 0; tokens.out += u.output_tokens || 0
     const id = c.model || sessionModel
-    const rt = lookupRates(id)
-    if (rt) usd += callCostUsd(u, rt, reviewed.kind, ttl); else unpriced.push(id)
+    const cost = callCostUsd(u, lookupRates(id), reviewed.kind, ttl)
+    if (cost === null) unpriced.push(id); else usd = (usd ?? 0) + cost
   }
   const unpricedIds = [...new Set(unpriced)]
-  return { who: reviewed.who, usd, unpriced: unpricedIds, costBasis: unpricedIds.length ? null : costBasis(reviewed.calls.map((c) => c.usage), reviewed.kind, ttl), tokens, calls: reviewed.calls.length, cacheNote: reviewed.kind === "main" ? cacheNote(reviewed.cache || null) : null }
+  return { who: reviewed.who, usd: usd ?? (unpricedIds.length ? null : 0), unpriced: unpricedIds, costBasis: unpricedIds.length ? null : costBasis(reviewed.calls.map((c) => c.usage), reviewed.kind, ttl), tokens, calls: reviewed.calls.length, cacheNote: reviewed.kind === "main" ? cacheNote(reviewed.cache || null) : null }
 }
 
 // calls: [{ label, model (null = the session model), usage | reason }]; reviewed: the turn under review or null (reviewedTurn).
 // Returns the one plain line (the debug log and any host that reads text) and the two sums usageTable lays out.
-function formatUsageLine(calls, sessionModel, reviewed) {
+function formatUsageLine(lookupRates, calls, sessionModel, reviewed) {
   const parts = []
-  const tot = { inp: 0, cr: 0, cw: 0, out: 0, usd: 0, billed: 0 }
+  const tot = { inp: 0, cr: 0, cw: 0, out: 0, billed: 0 }
+  let subtotal = null
   const models = []
   const unpriced = []
   const usages = []
@@ -577,19 +659,20 @@ function formatUsageLine(calls, sessionModel, reviewed) {
     const out = u.output_tokens || 0
     tot.inp += inp; tot.cr += cr; tot.cw += cw; tot.out += out; tot.billed++; usages.push(u)
     if (!models.includes(id)) models.push(id)
-    const rt = lookupRates(id)
-    let cost
-    if (rt) { const usd = callCostUsd(u, rt, "subagent"); tot.usd += usd; cost = fmtUsd(usd) } else { unpriced.push(id); cost = `rate unknown for ${id}` }
+    const usd = callCostUsd(u, lookupRates(id), "subagent")
+    if (usd === null) unpriced.push(id); else subtotal = (subtotal ?? 0) + usd
+    const cost = usd === null ? `rate unknown for ${id}` : fmtUsd(usd)
     parts.push(`${c.label}: in ${fmtInt(inp)} · cache-read ${fmtInt(cr)} · cache-write ${fmtInt(cw)} · out ${fmtInt(out)} · ${cost}`)
   }
   const unpricedIds = [...new Set(unpriced)]
   const model = models.join(", ") || sessionModel
-  parts.push(`total this turn: in ${fmtInt(tot.inp)} · cache-read ${fmtInt(tot.cr)} · cache-write ${fmtInt(tot.cw)} · out ${fmtInt(tot.out)} · ${costText({ usd: tot.usd, unpriced: unpricedIds })} · model ${model}`)
-  const row = reviewed ? reviewedRow(reviewed, sessionModel) : null
+  const reviewCost = { usd: subtotal ?? (unpricedIds.length ? null : 0), unpriced: unpricedIds }
+  parts.push(`total this turn: in ${fmtInt(tot.inp)} · cache-read ${fmtInt(tot.cr)} · cache-write ${fmtInt(tot.cw)} · out ${fmtInt(tot.out)} · ${costText(reviewCost)} · model ${model}`)
+  const row = reviewed ? reviewedRow(lookupRates, reviewed, sessionModel) : null
   const reviewedPart = row ? ` | turn under review (${row.who}): in ${fmtInt(row.tokens.inp)} · cache-read ${fmtInt(row.tokens.cr)} · cache-write ${fmtInt(row.tokens.cw)} · out ${fmtInt(row.tokens.out)} · ${costText(row)} · ${row.calls} call(s)` : ""
   const noReply = calls.filter((c) => !c.usage)
   // Owner layout 2026-11-15: the box shows two sums (the turn under review, the review turn); the per-call breakdown stays in `line`.
-  const table = { model, reviewed: row, review: { usd: tot.usd, unpriced: unpricedIds, costBasis: unpricedIds.length ? null : costBasis(usages, "subagent"), tokens: tot, billed: tot.billed, noReply: noReply.length, noReplyWhy: [...new Set(noReply.map((c) => c.reason))].join("; ") } }
+  const table = { model, reviewed: row, review: { ...reviewCost, costBasis: unpricedIds.length ? null : costBasis(usages, "subagent"), tokens: tot, billed: tot.billed, noReply: noReply.length, noReplyWhy: [...new Set(noReply.map((c) => c.reason))].join("; ") } }
   return { line: `[review-mod usage] ${parts.join(" | ")}${reviewedPart}`, table }
 }
 // The user-only layout of one usage cycle, in the closed-box layout of the token-reporter plugin (owner asked for it, 2026-11-15): a
@@ -616,8 +699,8 @@ function usageTable(table) {
   const render = (segs) => segs.map((s) => (s.code && s.text !== "" ? `\u001b[${s.code}m${s.text}\u001b[0m` : s.text)).join("")
   const bar = render([seg(BLUE, "│")])
   const tokenRow = (t) => [seg(BLUE, "in "), seg(YELLOW, fmtInt(t.inp)), seg(BLUE, " · out "), seg(YELLOW, fmtInt(t.out)), seg(BLUE, " · cache read "), seg(YELLOW, fmtInt(t.cr)), seg(BLUE, " · cache create "), seg(YELLOW, fmtInt(t.cw))]
-  // The cost row: a blue label saying what the number is (owner order 2026-11-15), then the value in GREEN. `basis` names what the cache-write price rests on (costBasis); null = no detail in the label (unpriced model, or no cache writes). An unpriced model keeps its text after the value, the model id in WHITE.
-  const cost = (c, basis) => [seg(BLUE, `cost of this turn${basis ? ` (${basis})` : ""}: `), seg(GREEN, fmtUsd(c.usd)), ...(c.unpriced.length ? [seg(BLUE, " + unpriced call(s) on "), seg(WHITE, c.unpriced.join(", "))] : [])]
+  // A null subtotal means no calls could be priced; a numeric zero means a real zero-dollar subtotal.
+  const cost = (c, basis) => [seg(BLUE, `cost of this turn${basis ? ` (${basis})` : ""}: `), ...(c.usd === null ? [] : [seg(GREEN, fmtUsd(c.usd))]), ...(c.unpriced.length ? [seg(BLUE, c.usd === null ? "unpriced call(s) on " : " + unpriced call(s) on "), seg(WHITE, c.unpriced.join(", "))] : [])]
   // The cache bar (owner orders 2026-11-15: a bi-colored bar = 100% of the tokens, green = cache hits, red = cache misses;
   // one bar for each of the two sections). It measures the cache-read vs cache-write share of the
   // CACHED-PREFIX tokens (cr + cw); uncached input and output are not in it. A call with no tokens, or cr + cw = 0, gets
@@ -831,10 +914,8 @@ function note($, sink, style, text) {
 // be computed. A failure here is reported, never thrown: it must not turn a finished review into a failed one.
 async function logUsage($, calls, sink = null, reviewed = null) {
   try {
-    // The override file is read ONCE per usage cycle, before any price is computed: lookupRates is
-    // synchronous and reads the rows from the cache overrideRates fills. A failure there is no rows, never
-    // a failed table (overrideRates itself never throws).
-    await overrideRates($)
+    // Pin both rate snapshots to this display; another hook may refresh the cache while we await the model.
+    const formatUsageLine = await usageFormatter($)
     const { line, table } = formatUsageLine(calls, await $.session.model(), reviewed)
     if (sink) sink.add(usageTable(table))
     // The one-line form goes to the debug log too, where one grep finds a whole cycle.
