@@ -6,6 +6,21 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
+## [2.37.0] - 2026-12-06
+
+### Added
+
+- **cli:** Pricing-sync publishes the official feeds through alcore (TRDD-JD8XGKDL) (aa4b7290)
+- **pricing:** Collector downloads the two llmpricing.dev feeds daily (TRDD-JD8XGKDL) (1037b4bc)
+
+### Fixed
+
+- **review-mod:** Usage banner prices from the saved feed and never guesses (TRDD-JD8XGKDL) (53ad6ae8)
+
+### Maintenance
+
+- **release:** Raise build-binaries timeout to 60 minutes (0c5a5b9c)
+
 ## [2.36.0] - 2026-12-03
 
 ### Added
