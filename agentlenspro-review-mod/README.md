@@ -238,6 +238,10 @@ setup is to write.
 
 ## Changes
 
+### 0.8.1
+
+TRDD-JD8XGKDL. The usage box prices from the saved llmpricing.dev feed (`models.json` in the AgentlensPro data directory) as well as the bundled table and `pricing-overrides.json`; it reads the file from disk and never fetches. Lookup order: exact local row or explicit alias, the exact feed id, then a local short-id or prefix match; a feed id whose offers disagree is unpriced, and feed rows never join prefix or `-latest` inference. An alias must name an exact local or exact feed target. A manual override row merges field by field into a bundled row and keeps its cache prices, its above-100000 tier and its 1-hour cache-write price; `cacheWrite1hPerMTok` sets that price explicitly. A manual-only row needs input and output prices, and its missing cache prices are no longer guessed: a call that needs an unknown price is shown as unpriced, never as 0 USD.
+
 ### 0.8.0
 
 TRDD-IB3SE3R5. Owner rulings of 2026-11-29: a review "either is done or not done", never deferred; "Review again, no cap";
