@@ -7,7 +7,19 @@
 //! tests in this binary.
 //!
 //! MTIME ORACLE: the raw-body scan windows and orders by mtime and git does not preserve those —
-//! the generator stamps a fixed table and publishes it; this test re-stamps from it.
+//! the generator publishes fixed times; each test stamps only its private temporary copies.
+//! After regeneration from legacy TS, reapply this checked-pricing overlay to the JSON oracle:
+//! - Named unknown rows are `costSource: "unpriced", costUsd: null`, not `"computed"` and zero.
+//! - In `totals`, after each cost or weighted field, add `unpricedEvents` or `unweightedEvents`
+//!   when nonzero, counting missing values among displayed rows. Preserve the known subtotal;
+//!   use null when nonempty rows have no known values, and retain zero for an empty selection.
+//! - In peak cases only, insert `unpricedCallsInWindow` after `mode` when nonzero. Count over
+//!   the eligible window before context trimming (also for `logContextZero`/`logSessionFilter`).
+//!   Pick the highest known cost, latest on ties; no priced call means no `peak` row.
+//! - Apply the same JSON changes to `formatJson`. In table/Markdown text, show `unpriced` for
+//!   the unknown row, append ` (known subtotal)` to partial totals, and say `costliest known call`
+//!   when the peak window includes unpriced calls. For an empty peak window, use
+//!   `no priced calls in window` and `no reported or computable cost`; realign table columns.
 //!
 //! Every absolute path is REDACTED to `<BODIES>` / `<SPANS>` / `<NOSPANS>`, and the fixture's cwd
 //! and CLAUDE_PROJECT_DIR are fake paths: a project SLUG is derived from a path, so a real cwd
@@ -25,8 +37,45 @@ fn fixtures() -> PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
+struct BodyCopies(PathBuf);
+
+impl Drop for BodyCopies {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+thread_local! {
+    static BODY_COPIES: BodyCopies = {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("ccevent-bodies-{}-{id}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let copies = BodyCopies(dir);
+        // The stamp table is not a manifest: an unstamped input must still reach the scan.
+        let source = fixtures().join("ccevent-bodies");
+        for entry in std::fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                let mtime = entry.metadata().unwrap().modified().unwrap();
+                let dest = copies.0.join(entry.file_name());
+                std::fs::copy(entry.path(), &dest).unwrap();
+                std::fs::File::options().write(true).open(dest).unwrap()
+                    .set_times(std::fs::FileTimes::new().set_modified(mtime)).unwrap();
+            }
+        }
+        for (name, ms) in oracle()["mtimes"].as_object().unwrap() {
+            let dest = copies.0.join(name);
+            let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms.as_f64().unwrap() as u64);
+            let f = std::fs::OpenOptions::new().append(true).open(dest).unwrap();
+            f.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
+        }
+        copies
+    };
+}
+
 fn bodies() -> PathBuf {
-    fixtures().join("ccevent-bodies")
+    BODY_COPIES.with(|copies| copies.0.clone())
 }
 fn spans() -> PathBuf {
     fixtures().join("ccevent-spans")
@@ -39,15 +88,7 @@ fn projects_dirs() -> Vec<PathBuf> {
 }
 
 fn oracle() -> Value {
-    let o: Value =
-        serde_json::from_str(&std::fs::read_to_string(fixtures().join("ccevent-expected.json")).unwrap()).unwrap();
-    let dir = bodies();
-    for (name, ms) in o["mtimes"].as_object().unwrap() {
-        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(ms.as_f64().unwrap() as u64);
-        let f = std::fs::OpenOptions::new().append(true).open(dir.join(name)).unwrap();
-        f.set_times(std::fs::FileTimes::new().set_modified(t)).unwrap();
-    }
-    o
+    serde_json::from_str(include_str!("fixtures/ccevent-expected.json")).unwrap()
 }
 
 fn keys(v: &Value) -> Vec<&str> {
@@ -213,16 +254,14 @@ fn every_cost_source_and_ttl_branch_is_reached() {
     for want in ["harness", "computed", "unpriced"] {
         assert!(sources.contains(&want), "costSource {want} never reached: {sources:?}");
     }
-    // An UNKNOWN model still reads as 'computed' — calcTokenCostUsd returns 0, not null — while
-    // its `weighted` is null, because that one goes through lookupRates and gets nothing. The two
-    // fields disagreeing is the honest answer, and it is easy to "fix" into a lie.
+    // Unknown rates are not a free call. A missing model id is also unpriced.
     let unknown = rows.iter().find(|r| r["model"] == "not-a-real-model-9").expect("unknown-model row");
-    assert_eq!(unknown["costSource"], "computed");
-    assert_eq!(unknown["costUsd"], 0.0);
+    assert_eq!(unknown["costSource"], "unpriced");
+    assert!(unknown["costUsd"].is_null());
     assert!(unknown["weightedInputEquivalentTokens"].is_null());
-    // Only a call with NO model reaches 'unpriced'.
-    let unpriced = rows.iter().find(|r| r["costSource"] == "unpriced").expect("unpriced row");
-    assert!(unpriced["model"].is_null() && unpriced["costUsd"].is_null());
+    let unpriced = rows.iter().find(|r| r["model"].is_null()).expect("missing-model row");
+    assert_eq!(unpriced["costSource"], "unpriced");
+    assert!(unpriced["costUsd"].is_null());
     // TTL: 1-hour comes ONLY from the enriched body; an OTEL row with no body is null, NOT
     // 5-minute — OTEL reports one undifferentiated write and cannot assert the tier.
     assert!(rows.iter().any(|r| r["cacheWriteTtl"] == "1-hour"));

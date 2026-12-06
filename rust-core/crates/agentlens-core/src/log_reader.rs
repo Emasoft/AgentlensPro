@@ -28,7 +28,7 @@ use indexmap::IndexMap;
 use rayon::prelude::*;
 use serde_json::{Map, Value};
 
-use crate::pricing::calc_token_cost_usd;
+use crate::pricing::PricingSnapshot;
 use crate::LockTimed;
 use crate::summarize::helpers;
 use crate::summarize::retention::{timeline_hot_age_ms, timeline_max_bytes, timeline_max_entries};
@@ -81,16 +81,30 @@ pub struct ScanStats {
 /// finishRustTranscript — the card(s) for one parsed transcript, as the TS wrapper would hand
 /// them to putLogSession. `state` is what the tailer records for the file (its bytes_read is
 /// the parse's own consumed length, as the TS wrapper seeds fileState from fileSizeBytes).
-pub fn finish_transcript(mut parsed: ParsedTranscript, now_ms: i64, state: FileState) -> ScannedFile {
+pub fn finish_transcript(parsed: ParsedTranscript, now_ms: i64, state: FileState) -> ScannedFile {
+    finish_transcript_with_pricing(parsed, now_ms, state, PricingSnapshot::load)
+}
+
+fn finish_transcript_with_pricing(
+    mut parsed: ParsedTranscript, now_ms: i64, state: FileState,
+    load_pricing: impl FnOnce() -> PricingSnapshot,
+) -> ScannedFile {
     let hot_age = timeline_hot_age_ms();
     let last = parsed.last_timestamp_ms;
     if last > 0 && now_ms - last > hot_age {
         parsed.card.strip_timeline();
     }
-    let blended = parsed.blend_turns.as_ref().map(|turns| {
-        turns
-            .iter()
-            .fold(0.0, |sum, t| sum + calc_token_cost_usd(t.input, t.cache_read, t.cache_create, t.output, &t.model, t.cache_create_1h, None, now_ms as f64))
+    let blended = parsed.blend_turns.as_ref().and_then(|turns| {
+        if turns.is_empty() {
+            return Some(0.0);
+        }
+        let pricing = load_pricing();
+        // A partial sum is not a blended estimate of the whole transcript.
+        turns.iter().try_fold(0.0, |sum, t| {
+            let cost = pricing.checked_token_cost_usd([t.input, t.cache_read, t.cache_create, t.output], &t.model, t.cache_create_1h, None, now_ms as f64)?;
+            let total = sum + cost;
+            total.is_finite().then_some(total)
+        })
     });
     let mut cards: Vec<Value> = Vec::with_capacity(1 + parsed.child_cards.len());
     let mut parent = card_value(&parsed.card);
@@ -110,6 +124,35 @@ pub fn finish_transcript(mut parsed: ParsedTranscript, now_ms: i64, state: FileS
         cards.push(card_value(child));
     }
     ScannedFile { file: parsed.file, file_size_bytes: parsed.file_size_bytes, state, cards }
+}
+
+#[cfg(test)]
+#[test]
+fn native_pricing_transcript_omits_incomplete_blend() {
+    use agentlens_logscan::BlendTurn;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let dir = std::env::temp_dir().join(format!("native-pricing-blend-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let dir = Scratch(dir);
+    std::fs::write(dir.0.join("models.json"), br#"{"models":[{"id":"lab/blend-fixture","official":{"input":2,"output":10}}]}"#).unwrap();
+    let finish = |read_tokens| {
+        let mut acc = ClaudeAccum::new(0, 0);
+        acc.first_timestamp = "2026-12-01T00:00:00Z".to_owned();
+        let mut parsed = agentlens_logscan::build_result("blend.jsonl", acc).unwrap();
+        let turn = |fast, cache_read| BlendTurn {
+            model: "lab/blend-fixture".to_owned(), fast, input: 1_000.0, output: 0.0,
+            cache_read, cache_create: 0.0, cache_create_1h: 0.0,
+        };
+        parsed.blend_turns = Some(vec![turn(false, 0.0), turn(true, read_tokens)]);
+        let state = FileState { bytes_read: 0, mtime_ms: 0.0, ino: 0, size: 0 };
+        finish_transcript_with_pricing(parsed, 0, state, || PricingSnapshot::from_dir(&dir.0))
+    };
+    assert_eq!(finish(0.0).cards[0]["speedBlendedCostUsd"], 0.004);
+    assert!(finish(1.0).cards[0].get("speedBlendedCostUsd").is_none());
 }
 
 /// The state a from-0 whole-file parse records: bytes_read = what the parse consumed.

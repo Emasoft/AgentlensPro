@@ -28,8 +28,25 @@ fn table() -> &'static Value {
 ///
 /// Failure policy matches the TypeScript loader: a missing, unreadable or unparseable file is
 /// ignored with one line on stderr and the shipped table stands. Pricing never fails a request.
-fn rates_map() -> serde_json::Map<String, Value> {
-    merge_over(shipped_rates_map().clone(), override_rates())
+fn local_pricing(dir: &std::path::Path) -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
+    let doc = override_document_from(&dir.join("pricing-overrides.json"));
+    let rates = doc.as_ref().and_then(|v| v["rates"].as_object()).cloned();
+    let mut map = merge_over(shipped_rates_map().clone(), rates);
+    let aliases = doc.as_ref().and_then(|v| v["aliases"].as_object()).into_iter().flatten()
+        .map(|(id, target)| (normalize_model_id(id), target.clone())).collect();
+    apply_aliases(&mut map, &aliases);
+    (map, aliases)
+}
+
+fn apply_aliases(map: &mut serde_json::Map<String, Value>, aliases: &serde_json::Map<String, Value>) {
+    // Resolve only exact local targets, one hop, and never replace an explicit local row.
+    let resolved: Vec<_> = aliases.iter().filter_map(|(id, target)| {
+        let id = normalize_model_id(id);
+        if id.is_empty() || map.contains_key(&id) { return None; }
+        let row = map.get(&normalize_model_id(target.as_str()?))?.clone();
+        Some((id, row))
+    }).collect();
+    map.extend(resolved);
 }
 
 /// Merge override rows over a table: a row wins only on the numeric fields it states, and keys
@@ -61,31 +78,39 @@ fn shipped_rates_map() -> &'static serde_json::Map<String, Value> {
     S.get_or_init(|| table().get("rates").and_then(Value::as_object).cloned().expect("pricing.json carries rates"))
 }
 
-/// Read `rates` from `<dataDir>/pricing-overrides.json`, if the file exists and parses.
-///
-/// Read on EVERY call, deliberately: Rust has no per-process cache to invalidate here, the file is
-/// a few hundred bytes, and the alternative (a OnceLock) would make an edited rate invisible until
-/// a restart, which is exactly the "quiet wrong number" the pricing module exists to prevent.
-fn override_rates() -> Option<serde_json::Map<String, Value>> {
-    // `$DATA_DIR` is the documented contract; `$AGENTLENS_DATA_DIR` is the namespaced one the TS
-    // resolver prefers. The default matches src/dataDir.ts: `~/.agentlens`.
-    let dir = std::env::var("AGENTLENS_DATA_DIR").ok().filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("DATA_DIR").ok().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| format!("{}/.agentlens", std::env::var("HOME").unwrap_or_default()));
-    override_rates_from(&std::path::Path::new(&dir).join("pricing-overrides.json"))
+static SERVE_DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
+
+/// Set once by alcore after it claims the actual serve data directory, before pricing any calls.
+pub fn configure_data_dir(dir: &std::path::Path) {
+    let _ = SERVE_DATA_DIR.set(dir.to_owned());
 }
 
-/// The file half of `override_rates`, taking the path so a test needs no process-global env var.
-fn override_rates_from(path: &std::path::Path) -> Option<serde_json::Map<String, Value>> {
+fn pricing_data_dir() -> std::path::PathBuf {
+    SERVE_DATA_DIR.get().cloned().unwrap_or_else(|| {
+        ["AGENTLENS_DATA_DIR", "DATA_DIR"].into_iter().find_map(|key| {
+            let value = std::env::var(key).ok()?;
+            let value = value.trim();
+            (!value.is_empty()).then(|| value.into())
+        }).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".agentlens"))
+    })
+}
+
+/// Read the user overrides on demand so their edits take effect without restarting.
+fn override_document_from(path: &std::path::Path) -> Option<Value> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
         Err(e) => { eprintln!("[pricing] {}: {e}, ignored", path.display()); return None; }
     };
     match serde_json::from_str::<Value>(&text) {
-        Ok(v) => v.get("rates").and_then(Value::as_object).cloned(),
+        Ok(v) => Some(v),
         Err(e) => { eprintln!("[pricing] {}: {e}, ignored", path.display()); None }
     }
+}
+
+#[cfg(test)]
+fn override_rates_from(path: &std::path::Path) -> Option<serde_json::Map<String, Value>> {
+    override_document_from(path)?.get("rates").and_then(Value::as_object).cloned()
 }
 
 pub fn pricing_last_updated() -> &'static str {
@@ -179,23 +204,102 @@ fn apply_scheduled_change(entry: &Value, at_iso: Option<&str>, now_ms: f64) -> M
     base
 }
 
-/// lookupRates — exact key, else the LONGEST key the normalized id starts with; None stays None.
+fn exact_rates(map: &serde_json::Map<String, Value>, normalized: &str, at_iso: Option<&str>, now_ms: f64) -> Option<ModelRates> {
+    map.get(normalized).map(|row| apply_scheduled_change(row, at_iso, now_ms))
+}
+
+fn prefix_rates(map: &serde_json::Map<String, Value>, normalized: &str, at_iso: Option<&str>, now_ms: f64) -> Option<ModelRates> {
+    let key = map.keys().filter(|key| !key.is_empty() && normalized.starts_with(key.as_str())).max_by_key(|key| key.len())?;
+    exact_rates(map, key, at_iso, now_ms)
+}
+
+/// The numeric legacy API stays local-only: a partial feed row cannot be represented here.
 pub fn lookup_rates(model_id: &str, at_iso: Option<&str>, now_ms: f64) -> Option<ModelRates> {
-    if model_id.is_empty() {
+    let normalized = normalize_model_id(model_id);
+    if normalized.is_empty() {
         return None;
     }
-    let normalized = normalize_model_id(model_id);
-    let map = rates_map();
-    if let Some(e) = map.get(&normalized) {
-        return Some(apply_scheduled_change(e, at_iso, now_ms));
+    let (map, _) = local_pricing(&pricing_data_dir());
+    exact_rates(&map, &normalized, at_iso, now_ms).or_else(|| prefix_rates(&map, &normalized, at_iso, now_ms))
+}
+
+use crate::pricing_feed::{model_snapshot, FeedLookup, FeedRates, ModelSnapshot};
+
+pub(crate) enum CheckedRates {
+    Local(ModelRates),
+    Feed(FeedRates),
+}
+
+/// Pin the local table and one feed identity for a ledger request or transcript blend.
+pub(crate) struct PricingSnapshot {
+    local: serde_json::Map<String, Value>,
+    aliases: serde_json::Map<String, Value>,
+    feed: Option<std::sync::Arc<ModelSnapshot>>,
+}
+
+impl PricingSnapshot {
+    pub(crate) fn load() -> Self {
+        Self::from_dir(&pricing_data_dir())
     }
-    let mut best: Option<&str> = None;
-    for key in map.keys() {
-        if normalized.starts_with(key.as_str()) && best.is_none_or(|b| key.len() > b.len()) {
-            best = Some(key);
+
+    pub(crate) fn from_dir(dir: &std::path::Path) -> Self {
+        let (local, aliases) = local_pricing(dir);
+        Self { local, aliases, feed: model_snapshot(dir) }
+    }
+
+    pub(crate) fn rates(&self, model_id: &str, at_iso: Option<&str>, now_ms: f64) -> Option<CheckedRates> {
+        let normalized = normalize_model_id(model_id);
+        if normalized.is_empty() {
+            return None;
+        }
+        if let Some(local) = exact_rates(&self.local, &normalized, at_iso, now_ms) {
+            return Some(CheckedRates::Local(local));
+        }
+        let feed = |id| self.feed.as_ref().map_or(FeedLookup::Missing, |snapshot| snapshot.lookup(id));
+        if let Some(target) = self.aliases.get(&normalized).and_then(Value::as_str) {
+            match feed(target) {
+                FeedLookup::Exact(rates) => return Some(CheckedRates::Feed(rates)),
+                FeedLookup::Ambiguous => return None,
+                FeedLookup::Missing => {}
+            }
+        }
+        // Feed ids are exact; a known conflict must not be hidden by a local family guess.
+        match feed(model_id) {
+            FeedLookup::Exact(rates) => Some(CheckedRates::Feed(rates)),
+            FeedLookup::Ambiguous => None,
+            FeedLookup::Missing => prefix_rates(&self.local, &normalized, at_iso, now_ms).map(CheckedRates::Local),
         }
     }
-    best.map(|k| apply_scheduled_change(&map[k], at_iso, now_ms))
+}
+
+impl CheckedRates {
+    pub(crate) fn input_rate(&self) -> f64 {
+        match self {
+            Self::Local(r) => r.input_per_mtok,
+            Self::Feed(r) => r.input,
+        }
+    }
+
+    pub(crate) fn cost(&self, tokens: [f64; 4], cache_write_1h: f64) -> Option<f64> {
+        if !tokens.iter().all(|n| n.is_finite() && *n >= 0.0) || !cache_write_1h.is_finite() {
+            return None;
+        }
+        let cost = match *self {
+            Self::Local(r) => calc_local_cost(tokens, cache_write_1h, r),
+            // Feed cacheWrite is a flat, explicit rate. Never infer a different TTL rate.
+            Self::Feed(r) => tokens.into_iter().zip([Some(r.input), r.cache_read, r.cache_write, Some(r.output)])
+                .try_fold(0.0, |sum, (n, rate)| if n == 0.0 { Some(sum) } else { Some(sum + n / 1_000_000.0 * rate?) })?,
+        };
+        (cost.is_finite() && cost >= 0.0).then_some(cost)
+    }
+}
+
+impl PricingSnapshot {
+    pub(crate) fn checked_token_cost_usd(
+        &self, tokens: [f64; 4], model_id: &str, cache_write_1h: f64, at_iso: Option<&str>, now_ms: f64,
+    ) -> Option<f64> {
+        self.rates(model_id, at_iso, now_ms)?.cost(tokens, cache_write_1h)
+    }
 }
 
 /// cacheWrite1hRate — explicit wins; else 2× input ONLY for the Anthropic 1.25× shape.
@@ -225,7 +329,16 @@ pub fn calc_token_cost_usd(
     at_iso: Option<&str>,
     now_ms: f64,
 ) -> f64 {
-    let Some(r) = lookup_rates(model_id, at_iso, now_ms) else { return 0.0 };
+    lookup_rates(model_id, at_iso, now_ms).map_or(0.0, |rates| {
+        calc_local_cost([input_tokens, cache_read_tokens, cache_write_tokens, output_tokens], cache_write_1h_tokens, rates)
+    })
+}
+
+fn calc_local_cost(
+    [input_tokens, cache_read_tokens, cache_write_tokens, output_tokens]: [f64; 4],
+    cache_write_1h_tokens: f64,
+    r: ModelRates,
+) -> f64 {
     let w1h = cache_write_1h_tokens.min(cache_write_tokens).max(0.0);
     let w5m = cache_write_tokens - w1h;
     let rate_1h = cache_write_1h_rate(&r);

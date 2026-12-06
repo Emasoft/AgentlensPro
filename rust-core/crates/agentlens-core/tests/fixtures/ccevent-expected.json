@@ -39,6 +39,7 @@
     "project": "-w-alpha",
     "projectResolvedFrom": "argument",
     "mode": "peak",
+    "unpricedCallsInWindow": 2,
     "timezone": "UTC",
     "rows": [
       {
@@ -155,9 +156,9 @@
         "querySource": "repl_main_thread",
         "cacheMissReason": null,
         "cacheMissedTokens": null,
-        "costSource": "computed",
+        "costSource": "unpriced",
         "weightedInputEquivalentTokens": null,
-        "costUsd": 0,
+        "costUsd": null,
         "writeScale": 1,
         "writeMarker": "🔥"
       },
@@ -189,7 +190,9 @@
       "cacheReadTokens": 735100,
       "outputTokens": 2117,
       "weightedInputEquivalentTokens": 1614110,
-      "costUsd": 4.3205
+      "unweightedEvents": 2,
+      "costUsd": 4.3205,
+      "unpricedEvents": 2
     },
     "excluded": {
       "calls": 1,
@@ -345,6 +348,7 @@
     "project": "-w-alpha",
     "projectResolvedFrom": "working directory",
     "mode": "peak",
+    "unpricedCallsInWindow": 2,
     "timezone": "UTC",
     "rows": [
       {
@@ -461,9 +465,9 @@
         "querySource": "repl_main_thread",
         "cacheMissReason": null,
         "cacheMissedTokens": null,
-        "costSource": "computed",
+        "costSource": "unpriced",
         "weightedInputEquivalentTokens": null,
-        "costUsd": 0,
+        "costUsd": null,
         "writeScale": 1,
         "writeMarker": "🔥"
       },
@@ -495,7 +499,9 @@
       "cacheReadTokens": 735100,
       "outputTokens": 2117,
       "weightedInputEquivalentTokens": 1614110,
-      "costUsd": 4.3205
+      "unweightedEvents": 2,
+      "costUsd": 4.3205,
+      "unpricedEvents": 2
     },
     "excluded": {
       "calls": 1,
@@ -704,9 +710,9 @@
         "querySource": "repl_main_thread",
         "cacheMissReason": null,
         "cacheMissedTokens": null,
-        "costSource": "computed",
+        "costSource": "unpriced",
         "weightedInputEquivalentTokens": null,
-        "costUsd": 0,
+        "costUsd": null,
         "writeScale": 1,
         "writeMarker": "🔥"
       },
@@ -738,7 +744,9 @@
       "cacheReadTokens": 735200,
       "outputTokens": 2122,
       "weightedInputEquivalentTokens": 1614310,
-      "costUsd": 4.3215
+      "unweightedEvents": 2,
+      "costUsd": 4.3215,
+      "unpricedEvents": 2
     },
     "excluded": {
       "calls": 1,
@@ -799,8 +807,10 @@
       "cacheWriteTokens": 20000,
       "cacheReadTokens": 60,
       "outputTokens": 4,
-      "weightedInputEquivalentTokens": 0,
-      "costUsd": 0
+      "weightedInputEquivalentTokens": null,
+      "unweightedEvents": 1,
+      "costUsd": null,
+      "unpricedEvents": 1
     },
     "excluded": {
       "calls": 1,
@@ -861,8 +871,10 @@
       "cacheWriteTokens": 20000,
       "cacheReadTokens": 60,
       "outputTokens": 4,
-      "weightedInputEquivalentTokens": 0,
-      "costUsd": 0
+      "weightedInputEquivalentTokens": null,
+      "unweightedEvents": 1,
+      "costUsd": null,
+      "unpricedEvents": 1
     },
     "excluded": {
       "calls": 1,
@@ -1030,9 +1042,9 @@
         "querySource": "repl_main_thread",
         "cacheMissReason": null,
         "cacheMissedTokens": null,
-        "costSource": "computed",
+        "costSource": "unpriced",
         "weightedInputEquivalentTokens": null,
-        "costUsd": 0,
+        "costUsd": null,
         "writeScale": 1,
         "writeMarker": "🔥"
       },
@@ -1064,7 +1076,9 @@
       "cacheReadTokens": 735200,
       "outputTokens": 2122,
       "weightedInputEquivalentTokens": 1614310,
-      "costUsd": 4.3215
+      "unweightedEvents": 2,
+      "costUsd": 4.3215,
+      "unpricedEvents": 2
     },
     "excluded": {
       "calls": 1,
@@ -1096,6 +1110,7 @@
     "project": "-w-alpha",
     "projectResolvedFrom": "argument",
     "mode": "peak",
+    "unpricedCallsInWindow": 2,
     "timezone": "UTC",
     "rows": [
       {
@@ -1158,6 +1173,7 @@
     "project": "-w-alpha",
     "projectResolvedFrom": "argument",
     "mode": "peak",
+    "unpricedCallsInWindow": 2,
     "timezone": "UTC",
     "rows": [
       {
@@ -1294,9 +1310,9 @@
         "querySource": "repl_main_thread",
         "cacheMissReason": null,
         "cacheMissedTokens": null,
-        "costSource": "computed",
+        "costSource": "unpriced",
         "weightedInputEquivalentTokens": null,
-        "costUsd": 0,
+        "costUsd": null,
         "writeScale": 1,
         "writeMarker": "🔥"
       },
@@ -1328,7 +1344,9 @@
       "cacheReadTokens": 735200,
       "outputTokens": 2122,
       "weightedInputEquivalentTokens": 1614310,
-      "costUsd": 4.3215
+      "unweightedEvents": 2,
+      "costUsd": 4.3215,
+      "unpricedEvents": 2
     },
     "excluded": {
       "calls": 1,
@@ -1360,6 +1378,7 @@
     "project": "-w-alpha",
     "projectResolvedFrom": "argument",
     "mode": "peak",
+    "unpricedCallsInWindow": 2,
     "timezone": "UTC",
     "rows": [
       {
@@ -1502,6 +1521,7 @@
     "project": "-w-alpha",
     "projectResolvedFrom": "argument",
     "mode": "peak",
+    "unpricedCallsInWindow": 2,
     "windowHours": 1,
     "timezone": "UTC",
     "rows": [
@@ -1619,9 +1639,9 @@
         "querySource": "repl_main_thread",
         "cacheMissReason": null,
         "cacheMissedTokens": null,
-        "costSource": "computed",
+        "costSource": "unpriced",
         "weightedInputEquivalentTokens": null,
-        "costUsd": 0,
+        "costUsd": null,
         "writeScale": 1,
         "writeMarker": "🔥"
       },
@@ -1653,7 +1673,9 @@
       "cacheReadTokens": 735100,
       "outputTokens": 2117,
       "weightedInputEquivalentTokens": 1614110,
-      "costUsd": 4.3205
+      "unweightedEvents": 2,
+      "costUsd": 4.3205,
+      "unpricedEvents": 2
     },
     "excluded": {
       "calls": 1,
@@ -1808,7 +1830,7 @@
   },
   "formatTable": {
     "format": "table",
-    "text": "Cache event ledger — costliest call in window, with surrounding calls\nproject -w-alpha (from argument) · source otel · cost reported by Claude Code (tier-aware) · times local (UTC)\n\n   Time           Query source  Input tokens  Cache write              Cache read  Output tokens  Cache write TTL        Cache miss reason   Weighted  Cost USD\n   11:30:00   repl_main_thread           100      150,000    🔥🔥🔥🔥      20,000            500           1-hour  system_changed (20,000)    250,000   $1.2500\n   11:35:00   repl_main_thread            50            0                 200,000            300                —                        —     24,000   $0.1200\n   11:40:00            compact            20       12,000        🔥🔥     210,000             90                —         messages_changed     60,000   $0.3000\n▶  11:45:00  agent:lean-worker            30      400,000  🔥🔥🔥🔥🔥       5,000          1,200                —            tools_changed  1,250,000   $2.5000\n   11:50:00   repl_main_thread            10            0                 300,000             20                —                        —     30,110   $0.1505\n   11:55:00   repl_main_thread             7          800          🔥          40              3                —                        —          —   $0.0000\n   11:56:00   repl_main_thread             9       20,000        🔥🔥          60              4                —                        —          —  unpriced\n   TOTAL                                 226      582,800                 735,100          2,117                                            1,614,110   $4.3205\n\n· Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).\n· Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.\n· Cache write TTL: 1-hour = a main-conversation turn on a subscription; 5-minute = a subagent, or a usage-credits session. A 5-minute write with zero cache read is a fresh subagent paying for a cold copy of its parent's context.\n· Never sourced from the session transcript: a compaction's own summarization call is a real API call that the .jsonl does not record, so read from there a compaction looks free.\n· Cost source: `harness` rows carry Claude Code's own cost_usd, which prices the cache-write TTL tiers separately (1-hour writes bill at 2x base input, 5-minute at 1.25x). `computed` rows were priced locally from the rate table.\n\n· 1 call(s) excluded as belonging to another project (the scoping boundary working as intended) and 0 as unattributable to any session. Source is the OTEL span store, whose api_request events carry session.id directly, so attribution is exact and even a compaction's own summarization call (query_source `compact`) is attributed — an unattributable count here means an event with no session.id. They are never guessed into a project by timing.",
+    "text": "Cache event ledger — costliest known call in window, with surrounding calls\nproject -w-alpha (from argument) · source otel · cost reported by Claude Code (tier-aware) · times local (UTC)\n\n   Time           Query source  Input tokens  Cache write              Cache read  Output tokens  Cache write TTL        Cache miss reason                    Weighted                  Cost USD\n   11:30:00   repl_main_thread           100      150,000    🔥🔥🔥🔥      20,000            500           1-hour  system_changed (20,000)                     250,000                   $1.2500\n   11:35:00   repl_main_thread            50            0                 200,000            300                —                        —                      24,000                   $0.1200\n   11:40:00            compact            20       12,000        🔥🔥     210,000             90                —         messages_changed                      60,000                   $0.3000\n▶  11:45:00  agent:lean-worker            30      400,000  🔥🔥🔥🔥🔥       5,000          1,200                —            tools_changed                   1,250,000                   $2.5000\n   11:50:00   repl_main_thread            10            0                 300,000             20                —                        —                      30,110                   $0.1505\n   11:55:00   repl_main_thread             7          800          🔥          40              3                —                        —                           —                  unpriced\n   11:56:00   repl_main_thread             9       20,000        🔥🔥          60              4                —                        —                           —                  unpriced\n   TOTAL                                 226      582,800                 735,100          2,117                                            1,614,110 (known subtotal)  $4.3205 (known subtotal)\n\n· Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).\n· Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.\n· Cache write TTL: 1-hour = a main-conversation turn on a subscription; 5-minute = a subagent, or a usage-credits session. A 5-minute write with zero cache read is a fresh subagent paying for a cold copy of its parent's context.\n· Never sourced from the session transcript: a compaction's own summarization call is a real API call that the .jsonl does not record, so read from there a compaction looks free.\n· Cost source: `harness` rows carry Claude Code's own cost_usd, which prices the cache-write TTL tiers separately (1-hour writes bill at 2x base input, 5-minute at 1.25x). `computed` rows were priced locally from the rate table.\n\n· 1 call(s) excluded as belonging to another project (the scoping boundary working as intended) and 0 as unattributable to any session. Source is the OTEL span store, whose api_request events carry session.id directly, so attribution is exact and even a compaction's own summarization call (query_source `compact`) is attributed — an unattributable count here means an event with no session.id. They are never guessed into a project by timing.",
     "coverage": {
       "bodiesDir": "<BODIES>",
       "dirExists": true,
@@ -1823,7 +1845,7 @@
   },
   "formatMarkdown": {
     "format": "markdown",
-    "text": "# Cache event ledger — costliest call in window, with surrounding calls\n\nproject -w-alpha (from argument) · source otel · cost reported by Claude Code (tier-aware) · times local (UTC)\n\n|  | Time | Query source | Input tokens | Cache write |  | Cache read | Output tokens | Cache write TTL | Cache miss reason | Weighted | Cost USD |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n|   | 11:30:00 | repl_main_thread | 100 | 150,000 | 🔥🔥🔥🔥 | 20,000 | 500 | 1-hour | system_changed (20,000) | 250,000 | $1.2500 |\n|   | 11:35:00 | repl_main_thread | 50 | 0 |  | 200,000 | 300 | — | — | 24,000 | $0.1200 |\n|   | 11:40:00 | compact | 20 | 12,000 | 🔥🔥 | 210,000 | 90 | — | messages_changed | 60,000 | $0.3000 |\n| ▶ | 11:45:00 | agent:lean-worker | 30 | 400,000 | 🔥🔥🔥🔥🔥 | 5,000 | 1,200 | — | tools_changed | 1,250,000 | $2.5000 |\n|   | 11:50:00 | repl_main_thread | 10 | 0 |  | 300,000 | 20 | — | — | 30,110 | $0.1505 |\n|   | 11:55:00 | repl_main_thread | 7 | 800 | 🔥 | 40 | 3 | — | — | — | $0.0000 |\n|   | 11:56:00 | repl_main_thread | 9 | 20,000 | 🔥🔥 | 60 | 4 | — | — | — | unpriced |\n|  | TOTAL |  | 226 | 582,800 |  | 735,100 | 2,117 |  |  | 1,614,110 | $4.3205 |\n\n· Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).\n· Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.\n· Cache write TTL: 1-hour = a main-conversation turn on a subscription; 5-minute = a subagent, or a usage-credits session. A 5-minute write with zero cache read is a fresh subagent paying for a cold copy of its parent's context.\n· Never sourced from the session transcript: a compaction's own summarization call is a real API call that the .jsonl does not record, so read from there a compaction looks free.\n· Cost source: `harness` rows carry Claude Code's own cost_usd, which prices the cache-write TTL tiers separately (1-hour writes bill at 2x base input, 5-minute at 1.25x). `computed` rows were priced locally from the rate table.\n\n· 1 call(s) excluded as belonging to another project (the scoping boundary working as intended) and 0 as unattributable to any session. Source is the OTEL span store, whose api_request events carry session.id directly, so attribution is exact and even a compaction's own summarization call (query_source `compact`) is attributed — an unattributable count here means an event with no session.id. They are never guessed into a project by timing.",
+    "text": "# Cache event ledger — costliest known call in window, with surrounding calls\n\nproject -w-alpha (from argument) · source otel · cost reported by Claude Code (tier-aware) · times local (UTC)\n\n|  | Time | Query source | Input tokens | Cache write |  | Cache read | Output tokens | Cache write TTL | Cache miss reason | Weighted | Cost USD |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n|   | 11:30:00 | repl_main_thread | 100 | 150,000 | 🔥🔥🔥🔥 | 20,000 | 500 | 1-hour | system_changed (20,000) | 250,000 | $1.2500 |\n|   | 11:35:00 | repl_main_thread | 50 | 0 |  | 200,000 | 300 | — | — | 24,000 | $0.1200 |\n|   | 11:40:00 | compact | 20 | 12,000 | 🔥🔥 | 210,000 | 90 | — | messages_changed | 60,000 | $0.3000 |\n| ▶ | 11:45:00 | agent:lean-worker | 30 | 400,000 | 🔥🔥🔥🔥🔥 | 5,000 | 1,200 | — | tools_changed | 1,250,000 | $2.5000 |\n|   | 11:50:00 | repl_main_thread | 10 | 0 |  | 300,000 | 20 | — | — | 30,110 | $0.1505 |\n|   | 11:55:00 | repl_main_thread | 7 | 800 | 🔥 | 40 | 3 | — | — | — | unpriced |\n|   | 11:56:00 | repl_main_thread | 9 | 20,000 | 🔥🔥 | 60 | 4 | — | — | — | unpriced |\n|  | TOTAL |  | 226 | 582,800 |  | 735,100 | 2,117 |  |  | 1,614,110 (known subtotal) | $4.3205 (known subtotal) |\n\n· Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).\n· Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.\n· Cache write TTL: 1-hour = a main-conversation turn on a subscription; 5-minute = a subagent, or a usage-credits session. A 5-minute write with zero cache read is a fresh subagent paying for a cold copy of its parent's context.\n· Never sourced from the session transcript: a compaction's own summarization call is a real API call that the .jsonl does not record, so read from there a compaction looks free.\n· Cost source: `harness` rows carry Claude Code's own cost_usd, which prices the cache-write TTL tiers separately (1-hour writes bill at 2x base input, 5-minute at 1.25x). `computed` rows were priced locally from the rate table.\n\n· 1 call(s) excluded as belonging to another project (the scoping boundary working as intended) and 0 as unattributable to any session. Source is the OTEL span store, whose api_request events carry session.id directly, so attribution is exact and even a compaction's own summarization call (query_source `compact`) is attributed — an unattributable count here means an event with no session.id. They are never guessed into a project by timing.",
     "coverage": {
       "bodiesDir": "<BODIES>",
       "dirExists": true,
@@ -1840,6 +1862,7 @@
     "project": "-w-alpha",
     "projectResolvedFrom": "argument",
     "mode": "peak",
+    "unpricedCallsInWindow": 2,
     "timezone": "UTC",
     "rows": [
       {
@@ -1956,9 +1979,9 @@
         "querySource": "repl_main_thread",
         "cacheMissReason": null,
         "cacheMissedTokens": null,
-        "costSource": "computed",
+        "costSource": "unpriced",
         "weightedInputEquivalentTokens": null,
-        "costUsd": 0,
+        "costUsd": null,
         "writeScale": 1,
         "writeMarker": "🔥"
       },
@@ -1990,7 +2013,9 @@
       "cacheReadTokens": 735100,
       "outputTokens": 2117,
       "weightedInputEquivalentTokens": 1614110,
-      "costUsd": 4.3205
+      "unweightedEvents": 2,
+      "costUsd": 4.3205,
+      "unpricedEvents": 2
     },
     "excluded": {
       "calls": 1,
@@ -2020,7 +2045,7 @@
   },
   "formatTableAll": {
     "format": "table",
-    "text": "Cache event ledger — 8 most recent call(s)\nproject -w-alpha (from argument) · source otel · cost reported by Claude Code (tier-aware) · times local (UTC)\n\n   Time           Query source  Input tokens  Cache write              Cache read  Output tokens  Cache write TTL        Cache miss reason   Weighted  Cost USD\n   00:00:00   repl_main_thread             5            0                     100              5                —                        —        200   $0.0010\n   11:30:00   repl_main_thread           100      150,000    🔥🔥🔥🔥      20,000            500           1-hour  system_changed (20,000)    250,000   $1.2500\n   11:35:00   repl_main_thread            50            0                 200,000            300                —                        —     24,000   $0.1200\n   11:40:00            compact            20       12,000        🔥🔥     210,000             90                —         messages_changed     60,000   $0.3000\n   11:45:00  agent:lean-worker            30      400,000  🔥🔥🔥🔥🔥       5,000          1,200                —            tools_changed  1,250,000   $2.5000\n   11:50:00   repl_main_thread            10            0                 300,000             20                —                        —     30,110   $0.1505\n   11:55:00   repl_main_thread             7          800          🔥          40              3                —                        —          —   $0.0000\n   11:56:00   repl_main_thread             9       20,000        🔥🔥          60              4                —                        —          —  unpriced\n   TOTAL                                 231      582,800                 735,200          2,122                                            1,614,310   $4.3215\n\n· Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).\n· Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.\n· Cache write TTL: 1-hour = a main-conversation turn on a subscription; 5-minute = a subagent, or a usage-credits session. A 5-minute write with zero cache read is a fresh subagent paying for a cold copy of its parent's context.\n· Never sourced from the session transcript: a compaction's own summarization call is a real API call that the .jsonl does not record, so read from there a compaction looks free.\n· Cost source: `harness` rows carry Claude Code's own cost_usd, which prices the cache-write TTL tiers separately (1-hour writes bill at 2x base input, 5-minute at 1.25x). `computed` rows were priced locally from the rate table.\n\n· 1 call(s) excluded as belonging to another project (the scoping boundary working as intended) and 0 as unattributable to any session. Source is the OTEL span store, whose api_request events carry session.id directly, so attribution is exact and even a compaction's own summarization call (query_source `compact`) is attributed — an unattributable count here means an event with no session.id. They are never guessed into a project by timing.",
+    "text": "Cache event ledger — 8 most recent call(s)\nproject -w-alpha (from argument) · source otel · cost reported by Claude Code (tier-aware) · times local (UTC)\n\n   Time           Query source  Input tokens  Cache write              Cache read  Output tokens  Cache write TTL        Cache miss reason                    Weighted                  Cost USD\n   00:00:00   repl_main_thread             5            0                     100              5                —                        —                         200                   $0.0010\n   11:30:00   repl_main_thread           100      150,000    🔥🔥🔥🔥      20,000            500           1-hour  system_changed (20,000)                     250,000                   $1.2500\n   11:35:00   repl_main_thread            50            0                 200,000            300                —                        —                      24,000                   $0.1200\n   11:40:00            compact            20       12,000        🔥🔥     210,000             90                —         messages_changed                      60,000                   $0.3000\n   11:45:00  agent:lean-worker            30      400,000  🔥🔥🔥🔥🔥       5,000          1,200                —            tools_changed                   1,250,000                   $2.5000\n   11:50:00   repl_main_thread            10            0                 300,000             20                —                        —                      30,110                   $0.1505\n   11:55:00   repl_main_thread             7          800          🔥          40              3                —                        —                           —                  unpriced\n   11:56:00   repl_main_thread             9       20,000        🔥🔥          60              4                —                        —                           —                  unpriced\n   TOTAL                                 231      582,800                 735,200          2,122                                            1,614,310 (known subtotal)  $4.3215 (known subtotal)\n\n· Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).\n· Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.\n· Cache write TTL: 1-hour = a main-conversation turn on a subscription; 5-minute = a subagent, or a usage-credits session. A 5-minute write with zero cache read is a fresh subagent paying for a cold copy of its parent's context.\n· Never sourced from the session transcript: a compaction's own summarization call is a real API call that the .jsonl does not record, so read from there a compaction looks free.\n· Cost source: `harness` rows carry Claude Code's own cost_usd, which prices the cache-write TTL tiers separately (1-hour writes bill at 2x base input, 5-minute at 1.25x). `computed` rows were priced locally from the rate table.\n\n· 1 call(s) excluded as belonging to another project (the scoping boundary working as intended) and 0 as unattributable to any session. Source is the OTEL span store, whose api_request events carry session.id directly, so attribution is exact and even a compaction's own summarization call (query_source `compact`) is attributed — an unattributable count here means an event with no session.id. They are never guessed into a project by timing.",
     "coverage": {
       "bodiesDir": "<BODIES>",
       "dirExists": true,
@@ -2035,7 +2060,7 @@
   },
   "formatTableEmpty": {
     "format": "table",
-    "text": "Cache event ledger — costliest call in window, with no surrounding calls\nproject -w-nope (from argument) · source otel · cost computed locally · times local (UTC)\n\n  Time   Query source  Input tokens  Cache write    Cache read  Output tokens  Cache write TTL  Cache miss reason  Weighted  Cost USD\n  TOTAL                           0            0             0              0                                             0   $0.0000\n\n· Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).\n· Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.\n· Cache write TTL: 1-hour = a main-conversation turn on a subscription; 5-minute = a subagent, or a usage-credits session. A 5-minute write with zero cache read is a fresh subagent paying for a cold copy of its parent's context.\n· Never sourced from the session transcript: a compaction's own summarization call is a real API call that the .jsonl does not record, so read from there a compaction looks free.\n· Cost source: `harness` rows carry Claude Code's own cost_usd, which prices the cache-write TTL tiers separately (1-hour writes bill at 2x base input, 5-minute at 1.25x). `computed` rows were priced locally from the rate table.\n\n· 9 call(s) excluded as belonging to another project (the scoping boundary working as intended) and 0 as unattributable to any session. Source is the OTEL span store, whose api_request events carry session.id directly, so attribution is exact and even a compaction's own summarization call (query_source `compact`) is attributed — an unattributable count here means an event with no session.id. They are never guessed into a project by timing.",
+    "text": "Cache event ledger — no priced calls in window\nproject -w-nope (from argument) · source otel · no reported or computable cost · times local (UTC)\n\n  Time   Query source  Input tokens  Cache write    Cache read  Output tokens  Cache write TTL  Cache miss reason  Weighted  Cost USD\n  TOTAL                           0            0             0              0                                             0   $0.0000\n\n· Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).\n· Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.\n· Cache write TTL: 1-hour = a main-conversation turn on a subscription; 5-minute = a subagent, or a usage-credits session. A 5-minute write with zero cache read is a fresh subagent paying for a cold copy of its parent's context.\n· Never sourced from the session transcript: a compaction's own summarization call is a real API call that the .jsonl does not record, so read from there a compaction looks free.\n· Cost source: `harness` rows carry Claude Code's own cost_usd, which prices the cache-write TTL tiers separately (1-hour writes bill at 2x base input, 5-minute at 1.25x). `computed` rows were priced locally from the rate table.\n\n· 9 call(s) excluded as belonging to another project (the scoping boundary working as intended) and 0 as unattributable to any session. Source is the OTEL span store, whose api_request events carry session.id directly, so attribution is exact and even a compaction's own summarization call (query_source `compact`) is attributed — an unattributable count here means an event with no session.id. They are never guessed into a project by timing.",
     "coverage": {
       "bodiesDir": "<BODIES>",
       "dirExists": true,

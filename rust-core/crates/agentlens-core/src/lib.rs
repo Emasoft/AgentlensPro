@@ -78,6 +78,7 @@ pub mod mcp;
 pub mod mcp_tools;
 pub mod pid_lock;
 pub mod pricing;
+pub mod pricing_feed;
 pub mod rate_limit_report;
 pub mod raw_body_context;
 pub mod request_log;
@@ -1742,7 +1743,7 @@ impl LockTimed for Mutex<CoreState> {
         // panic; a test binary without the hook panics here by design.
         let guard = match result {
             Ok(guard) => guard,
-            Err(_) => panic!("CoreState lock poisoned"),
+            Err(_) => panic!("CoreState lock poisoned"), // ubs:ignore intended: a poisoned CoreState lock must stop the process, never serve half-written state
         };
         HOLDER_SITE.store(site as *const _ as *mut _, Ordering::Release);
         HOLDER_SINCE_NS.store(now_ns(), Ordering::Release);

@@ -97,6 +97,7 @@ fn usage(msg: &str) -> ! {
     eprintln!("{} alcore: {msg}", agentlens_core::log_ts());
     eprintln!("usage: alcore serve --data-dir DIR --media-dir DIR [--otlp-port N] [--ui-port N] [--mcp-port N] [--bind HOST] [--no-log-scan] [--no-collection] [--ingest-manifest PATH --aldigest-bin PATH [--ingest-sources LIST]]");
     eprintln!("       alcore statusline-seal --data-dir DIR");
+    eprintln!("       alcore pricing-sync --data-dir DIR [--dry-run]");
     eprintln!("       alcore version");
     exit(64);
 }
@@ -157,6 +158,36 @@ fn statusline_seal(args: &[String]) -> ! {
     println!("{line}");
     exit(0);
 }
+fn pricing_sync_usage(error: &str) -> ! {
+    println!("{}", serde_json::json!({
+        "ok": false,
+        "error": error,
+        "usage": "alcore pricing-sync --data-dir DIR [--dry-run]",
+    }));
+    exit(64);
+}
+
+fn pricing_sync(mut args: impl Iterator<Item = std::ffi::OsString>) -> ! {
+    let mut data_dir = None;
+    let mut dry_run = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--data-dir") if data_dir.is_none() => {
+                data_dir = Some(args.next()
+                    .filter(|dir| !dir.is_empty() && !dir.as_encoded_bytes().starts_with(b"--"))
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| pricing_sync_usage("--data-dir requires a directory")));
+            }
+            Some("--dry-run") if !dry_run => dry_run = true,
+            _ => pricing_sync_usage(&format!("unknown or repeated argument: {}", arg.to_string_lossy())),
+        }
+    }
+    let data_dir = data_dir.unwrap_or_else(|| pricing_sync_usage("--data-dir is required"));
+    let result = agentlens_core::pricing_feed::sync_once(&data_dir, dry_run);
+    println!("{result}");
+    exit(if result["ok"] == true { 0 } else { 1 });
+}
+
 fn main() {
     // TRDD-YL3EWT6N item 10: `alcore version` prints the build's package.json version and exits. It is the FIRST statement, ahead of
     // install_exit_on_panic and log_boot_phase, because those write to stderr: the CLI's post-verb version check (src/cli/versionRestart.ts)
@@ -164,6 +195,10 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("version") {
         println!("{}", agentlens_core::server_stats::package_version());
         exit(0);
+    }
+    // The standalone refresh emits JSON and never boots the collector or claims its pidfile.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("pricing-sync")) {
+        pricing_sync(std::env::args_os().skip(2));
     }
     install_exit_on_panic();
     // TRDD-2HRA270Y: permanent boot diagnostic — the probe slot logs mimalloc commit at each open_store phase;
@@ -390,6 +425,8 @@ fn main() {
             exit(1);
         }
     }
+    // The serve argument owns pricing too; inherited env may name another collector.
+    agentlens_core::pricing::configure_data_dir(std::path::Path::new(&data_dir));
     // The shared embed key (embedAuth.ts / AgentlensPro#4 §B1), loaded BEFORE anything listens.
     // An unusable key file is a REFUSAL TO BOOT, not a warning: a mode wider than 0600 means
     // another local account can read the shared secret and mint `maestro` assertions, and corrupt
@@ -601,6 +638,7 @@ fn main() {
     // flush, heartbeat, hook-drain tick) stay on the normal-priority `rt`; heavy housekeeping goes
     // to `bg_rt`. All chores on `bg_rt` made tests/shutdown_flush.rs fail under CPU load.
     agentlens_core::chores::spawn_all(&rt, &bg_rt, state.clone());
+    let pricing_refresh = agentlens_core::pricing_feed::RefreshWorker::spawn(&bg_rt, std::path::PathBuf::from(&data_dir));
     let ui_addr: std::net::SocketAddr = format!("{bind}:{ui_port}").parse().unwrap_or_else(|_| usage("bad bind/ui-port"));
     let serve = agentlens_core::serve_otlp(addr, state.clone(), |bound| {
         println!("{} alcore: OTLP listening on http://{bound}", agentlens_core::log_ts());
@@ -640,7 +678,7 @@ fn main() {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 let _guard = trigger_state.lock_timed();
-                panic!("alcore: --panic-after-ready test trigger");
+                panic!("alcore: --panic-after-ready test trigger"); // ubs:ignore intended: the --panic-after-ready flag exists to test the exit-on-panic path
             })
             .expect("panic-trigger thread spawns");
     }
@@ -683,6 +721,7 @@ fn main() {
             _ = terminate_signal() => {}
         }
     });
+    pricing_refresh.stop();
     // TRDD-ER88PXNB: WHY this line: mi_peak_commit on it is the highest mimalloc commit over the whole run (reads and
     // family builds included), which the boot-phase lines before the reads cannot show. The isolated run reads it to
     // check the headroom under the 2048 MB cap. Logged before the flush so a slow flush cannot hide it.
@@ -776,5 +815,11 @@ fn main() {
     // Released LAST, after the runtime (and everything it was running) has actually stopped —
     // releasing it any earlier reopens the double-owner window `pid_lock::claim` guards against:
     // a second server could claim this data dir as "free" while this process is still finishing.
-    agentlens_core::pid_lock::release(std::path::Path::new(&data_dir));
+    if pricing_refresh.can_release_ownership() {
+        agentlens_core::pid_lock::release(std::path::Path::new(&data_dir));
+    } else {
+        // Tokio can time out while a blocking file write is still in flight. Leave the live PID
+        // lock in place until process exit; the next collector can reclaim the dead owner.
+        eprintln!("{} alcore: pricing feed publication still holds the gate; leaving the pid lock for stale-owner recovery", agentlens_core::log_ts());
+    }
 }

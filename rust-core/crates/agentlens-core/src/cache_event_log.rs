@@ -30,7 +30,7 @@ use serde_json::{Map, Value};
 use crate::cache_creation_forensics::{
     read_json_bounded, scan_cache_creation_events, CacheCreationEvent, ScanOptions, MAX_RESPONSE_BYTES,
 };
-use crate::pricing::{calc_token_cost_usd, lookup_rates};
+use crate::pricing::PricingSnapshot;
 use crate::summarize::helpers::{iso_from_ms, js_math_round, js_to_fixed_num, js_to_fixed_str, num, to_locale_en};
 
 pub const WRITE_SCALE_EMOJI: &str = "🔥";
@@ -291,18 +291,23 @@ struct Row {
     cost_usd: Option<f64>,
 }
 
-fn row_of(call: &NormalizedCall, role: &str, zone: &DisplayZone, now_ms: f64) -> Row {
-    let rates = call.model.as_deref().filter(|m| !m.is_empty()).and_then(|m| lookup_rates(m, None, now_ms));
-    // Prefer the harness's own figure: Claude Code prices the cache-write TTL tiers separately (a
-    // 1-hour write bills at 2x base input, a 5-minute write at 1.25x), so recomputing locally can
-    // only MATCH it — and silently under-reports whenever the tier is unknown. Recompute ONLY when
-    // the harness reported nothing, and then feed the 1h portion through so the tier is honored.
-    let cost_usd = match call.cost_usd {
-        Some(c) => Some(c),
-        None => call.model.as_deref().filter(|m| !m.is_empty()).map(|m| {
-            calc_token_cost_usd(call.input, call.cache_read, call.cache_create, call.output, m, call.cache_create_1h, None, now_ms)
-        }),
-    };
+#[derive(Clone, Copy)]
+struct CallPrice {
+    cost_usd: Option<f64>,
+    input_rate: Option<f64>,
+}
+
+fn price_call(call: &NormalizedCall, pricing: &PricingSnapshot, now_ms: f64) -> CallPrice {
+    let rates = call.model.as_deref().and_then(|model| pricing.rates(model, None, now_ms));
+    // Harness cost wins: it knows the actual write TTL, not just the available token split.
+    let cost_usd = call.cost_usd.or_else(|| {
+        rates.as_ref()?.cost([call.input, call.cache_read, call.cache_create, call.output], call.cache_create_1h)
+    });
+    CallPrice { cost_usd, input_rate: rates.as_ref().map(|rates| rates.input_rate()) }
+}
+
+fn row_of(call: &NormalizedCall, role: &str, zone: &DisplayZone, price: CallPrice) -> Row {
+    let CallPrice { cost_usd, input_rate } = price;
     let cost_source = if call.cost_usd.is_some() {
         "harness"
     } else if cost_usd.is_some() {
@@ -324,8 +329,8 @@ fn row_of(call: &NormalizedCall, role: &str, zone: &DisplayZone, now_ms: f64) ->
     // Divide the real dollar cost by the model's own base input rate. Doing it this way (rather
     // than hardcoding 0.1x/1.25x/5x) keeps the weighting correct for any model whose multipliers
     // differ from the Claude family — the ratios are READ from the rate table, never assumed.
-    let weighted = match (cost_usd, &rates) {
-        (Some(c), Some(r)) if r.input_per_mtok > 0.0 => Some(js_math_round(c / (r.input_per_mtok / 1_000_000.0))),
+    let weighted = match (cost_usd, input_rate) {
+        (Some(c), Some(r)) if r > 0.0 => Some(js_math_round(c / (r / 1_000_000.0))).filter(|n| n.is_finite()),
         _ => None,
     };
     let scale = write_scale_of(call.cache_create);
@@ -366,6 +371,56 @@ fn row_of(call: &NormalizedCall, role: &str, zone: &DisplayZone, now_ms: f64) ->
     }
 }
 
+fn select_rows(
+    calls: &[NormalizedCall], mode: &str, context: usize, limit: usize,
+    zone: &DisplayZone, now_ms: f64, pricing: &PricingSnapshot,
+) -> (Vec<Row>, usize) {
+    let mut unpriced = 0;
+    if mode == "peak" {
+        // Rank the unrounded known costs once, then reuse the same facts in context rows.
+        let priced: Vec<_> = calls.iter().map(|call| price_call(call, pricing, now_ms)).collect();
+        unpriced = priced.iter().filter(|price| price.cost_usd.is_none()).count();
+        // max_by returns the last on ties; calls are in ascending timestamp order.
+        let peak = priced.iter().enumerate().filter_map(|(i, price)| price.cost_usd.map(|cost| (i, cost)))
+            .max_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
+        if let Some(peak) = peak {
+            let from = peak.saturating_sub(context);
+            let to = (peak + context + 1).min(calls.len());
+            let rows = (from..to).map(|i| {
+                let role = if i == peak { "peak" } else if i < peak { "before" } else { "after" };
+                row_of(&calls[i], role, zone, priced[i])
+            }).collect();
+            return (rows, unpriced);
+        }
+        let start = calls.len().saturating_sub(limit);
+        return ((start..calls.len()).map(|i| row_of(&calls[i], "recent", zone, priced[i])).collect(), unpriced);
+    }
+    let start = calls.len().saturating_sub(limit);
+    (calls[start..].iter().map(|call| row_of(call, "recent", zone, price_call(call, pricing, now_ms))).collect(), unpriced)
+}
+
+fn row_totals(rows: &[Row]) -> Map<String, Value> {
+    let mut totals = Map::new();
+    let sum = |f: fn(&Row) -> f64| -> f64 { rows.iter().map(f).sum() };
+    totals.insert("events".into(), num(rows.len() as f64));
+    totals.insert("inputTokens".into(), num(sum(|r| r.input)));
+    totals.insert("cacheWriteTokens".into(), num(sum(|r| r.cache_write)));
+    totals.insert("cacheReadTokens".into(), num(sum(|r| r.cache_read)));
+    totals.insert("outputTokens".into(), num(sum(|r| r.output)));
+    for (field, missing, get, round) in [
+        ("weightedInputEquivalentTokens", "unweightedEvents", (|r: &Row| r.weighted) as fn(&Row) -> Option<f64>, false),
+        ("costUsd", "unpricedEvents", (|r: &Row| r.cost_usd) as fn(&Row) -> Option<f64>, true),
+    ] {
+        let (known, subtotal) = rows.iter().filter_map(get).fold((0, 0.0), |(n, sum), cost| (n + 1, sum + cost));
+        let subtotal = if round { js_to_fixed_num(subtotal, 4) } else { subtotal };
+        totals.insert(field.into(), if known == 0 && !rows.is_empty() { Value::Null } else { num(subtotal) });
+        if known < rows.len() {
+            // Preserve the wire keys for complete totals; identify any known-only subtotal.
+            totals.insert(missing.into(), num((rows.len() - known) as f64));
+        }
+    }
+    totals
+}
 const LEGEND: [&str; 5] = [
     "Cache write marker: 🔥 1+ tokens · 🔥🔥 10,000+ · 🔥🔥🔥 50,000+ · 🔥🔥🔥🔥 150,000+ · 🔥🔥🔥🔥🔥 400,000+ (order-of-magnitude steps).",
     "Weighted input-equivalents = the call's dollar cost expressed in plain-input tokens. The rate-limit windows are metered by COST, so raw token counts are not comparable across buckets.",
@@ -476,54 +531,9 @@ pub fn build_cache_event_log(opts: &CacheEventLogOptions, env: &LedgerEnv) -> Va
     }
     mine.sort_by(|a, b| a.ts.partial_cmp(&b.ts).unwrap_or(std::cmp::Ordering::Equal));
 
-    let mut rows: Vec<Row> = Vec::new();
-    if !mine.is_empty() && mode == "peak" {
-        // COST, not cache-write size: the costliest call is sometimes an OUTPUT spike (billed ~5x),
-        // and a ledger that only ever points at the biggest write would never show it. Ties go to
-        // the MOST RECENT (`>=`), so "the peak" means the one the user just watched happen.
-        let cost_of = |e: &NormalizedCall| -> f64 {
-            match e.cost_usd {
-                Some(c) => c,
-                None => e.model.as_deref().filter(|m| !m.is_empty()).map_or(0.0, |m| {
-                    calc_token_cost_usd(e.input, e.cache_read, e.cache_create, e.output, m, e.cache_create_1h, None, env.now_ms)
-                }),
-            }
-        };
-        let mut peak = 0usize;
-        for i in 1..mine.len() {
-            if cost_of(&mine[i]) >= cost_of(&mine[peak]) {
-                peak = i;
-            }
-        }
-        let ctx = context_events as usize;
-        let from = peak.saturating_sub(ctx);
-        let to = (peak + ctx).min(mine.len() - 1);
-        for (i, call) in mine.iter().enumerate().take(to + 1).skip(from) {
-            let role = if i == peak {
-                "peak"
-            } else if i < peak {
-                "before"
-            } else {
-                "after"
-            };
-            rows.push(row_of(call, role, env.zone, env.now_ms));
-        }
-    } else {
-        let start = mine.len().saturating_sub(limit as usize);
-        for call in &mine[start..] {
-            rows.push(row_of(call, "recent", env.zone, env.now_ms));
-        }
-    }
-
-    let mut totals = Map::new();
-    let sum = |f: &dyn Fn(&Row) -> f64| -> f64 { rows.iter().map(f).sum() };
-    totals.insert("events".into(), num(rows.len() as f64));
-    totals.insert("inputTokens".into(), num(sum(&|r| r.input)));
-    totals.insert("cacheWriteTokens".into(), num(sum(&|r| r.cache_write)));
-    totals.insert("cacheReadTokens".into(), num(sum(&|r| r.cache_read)));
-    totals.insert("outputTokens".into(), num(sum(&|r| r.output)));
-    totals.insert("weightedInputEquivalentTokens".into(), num(sum(&|r| r.weighted.unwrap_or(0.0))));
-    totals.insert("costUsd".into(), num(js_to_fixed_num(sum(&|r| r.cost_usd.unwrap_or(0.0)), 4)));
+    let pricing = PricingSnapshot::load();
+    let (rows, unpriced_calls_in_window) = select_rows(&mine, mode, context_events as usize, limit as usize, env.zone, env.now_ms, &pricing);
+    let totals = row_totals(&rows);
 
     let mut excluded = Map::new();
     excluded.insert("calls".into(), num(other_project + unattributable));
@@ -543,6 +553,9 @@ pub fn build_cache_event_log(opts: &CacheEventLogOptions, env: &LedgerEnv) -> Va
     out.insert("project".into(), Value::String(project));
     out.insert("projectResolvedFrom".into(), Value::String(resolved_from.to_owned()));
     out.insert("mode".into(), Value::String(mode.to_owned()));
+    if unpriced_calls_in_window > 0 {
+        out.insert("unpricedCallsInWindow".into(), num(unpriced_calls_in_window as f64));
+    }
     if let Some(w) = opts.window_hours {
         out.insert("windowHours".into(), num(w));
     }
@@ -628,7 +641,9 @@ pub fn format_cache_event_log(log: &Value, format: &str) -> Value {
         })
         .collect();
 
-    let t = |k: &str| log.pointer(&format!("/totals/{k}")).and_then(Value::as_f64).unwrap_or(0.0);
+    let opt_total = |k: &str| log.pointer(&format!("/totals/{k}")).and_then(Value::as_f64);
+    let t = |k: &str| opt_total(k).unwrap_or(0.0);
+    let partial = |k: &str| log.pointer(&format!("/totals/{k}")).is_some();
     let total_row: Vec<String> = vec![
         String::new(),
         "TOTAL".to_owned(),
@@ -640,23 +655,32 @@ pub fn format_cache_event_log(log: &Value, format: &str) -> Value {
         to_locale_en(t("outputTokens")),
         String::new(),
         String::new(),
-        to_locale_en(t("weightedInputEquivalentTokens")),
-        format!("${}", js_to_fixed_str(t("costUsd"), 4)),
+        opt_total("weightedInputEquivalentTokens").map_or("—".to_owned(), |value| {
+            format!("{}{}", to_locale_en(value), if partial("unweightedEvents") { " (known subtotal)" } else { "" })
+        }),
+        opt_total("costUsd").map_or("unpriced".to_owned(), |value| {
+            format!("${}{}", js_to_fixed_str(value, 4), if partial("unpricedEvents") { " (known subtotal)" } else { "" })
+        }),
     ];
 
     let mode = log.get("mode").and_then(Value::as_str).unwrap_or("");
     let title = if mode == "peak" {
-        format!(
-            "Cache event ledger — costliest call in window, with {} calls",
-            if (rows.len() as f64 - 1.0) / 2.0 >= 1.0 { "surrounding" } else { "no surrounding" }
-        )
+        if rows.iter().any(|r| r["role"] == "peak") {
+            let known = if log.get("unpricedCallsInWindow").is_some() { " known" } else { "" };
+            format!("Cache event ledger — costliest{known} call in window, with {} calls",
+                if (rows.len() as f64 - 1.0) / 2.0 >= 1.0 { "surrounding" } else { "no surrounding" })
+        } else {
+            "Cache event ledger — no priced calls in window".to_owned()
+        }
     } else {
         format!("Cache event ledger — {} most recent call(s)", rows.len())
     };
     let cost_note = if rows.iter().any(|r| r.get("costSource").and_then(Value::as_str) == Some("harness")) {
         "cost reported by Claude Code (tier-aware)"
-    } else {
+    } else if rows.iter().any(|r| r.get("costUsd").and_then(Value::as_f64).is_some()) {
         "cost computed locally"
+    } else {
+        "no reported or computable cost"
     };
     let scope = format!(
         "project {} (from {}) · source {} · {cost_note} · times local ({})",
@@ -720,6 +744,49 @@ pub fn format_cache_event_log(log: &Value, format: &str) -> Value {
 
 #[cfg(test)]
 mod qs_step1_tests {
+
+#[test]
+fn native_pricing_sol_rows_keep_known_zero_separate_from_unpriced() {
+    use super::*;
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let dir = std::env::temp_dir().join(format!("native-pricing-ledger-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let dir = Scratch(dir);
+    std::fs::write(dir.0.join("models.json"), br#"{"models":[
+        {"id":"openai/gpt-6.2-sol","official":{"input":2,"output":10,"cacheRead":0.1},"reference":{"input":1,"output":1,"cacheWrite":9}},
+        {"id":"other/explicit-free","official":{"input":0,"output":0,"cacheWrite":0}},
+        {"id":"one/claude-opus-5-custom","official":{"input":1,"output":2}},
+        {"id":"two/claude-opus-5-custom","official":{"input":2,"output":2}}
+    ]}"#).unwrap();
+    std::fs::write(dir.0.join("pricing-overrides.json"), br#"{"aliases":{"sol-alias":"openai/gpt-6.2-sol","local-alias":"claude-opus-5"}}"#).unwrap();
+    let pricing = PricingSnapshot::from_dir(&dir.0);
+    let zone = DisplayZone::system();
+    let sol = NormalizedCall { model: Some("SOL-ALIAS".into()), input: 1_000.0, output: 100.0, cache_read: 1_000.0, ..Default::default() };
+    let missing = NormalizedCall { cache_create: 1.0, ..sol.clone() };
+    let free = NormalizedCall { model: Some("explicit-free".into()), cache_create: 2.0, cache_create_1h: 2.0, ..Default::default() };
+    let ambiguous = NormalizedCall { model: Some("claude-opus-5-custom".into()), input: 1_000.0, ..Default::default() };
+    let (rows, unpriced) = select_rows(&[sol, free, missing.clone(), ambiguous.clone()], "peak", 3, 10, &zone, 0.0, &pricing);
+    assert_eq!(unpriced, 2);
+    assert_eq!(rows[0].value["role"], "peak");
+    assert_eq!(rows[0].value["costUsd"], 0.0031);
+    assert_eq!(rows[0].value["weightedInputEquivalentTokens"], 1550.0);
+    assert_eq!(rows[1].value["costUsd"], 0.0);
+    assert_eq!(rows[2].value["costSource"], "unpriced");
+    assert!(rows[2].value["costUsd"].is_null());
+    assert!(rows[3].value["costUsd"].is_null());
+    let totals = row_totals(&rows);
+    assert_eq!(totals["costUsd"], 0.0031);
+    assert_eq!(totals["unpricedEvents"], 2.0);
+
+    let (unknown, _) = select_rows(&[missing, ambiguous], "peak", 2, 10, &zone, 0.0, &pricing);
+    assert!(unknown.iter().all(|row| row.value["role"] != "peak"));
+    assert!(row_totals(&unknown)["costUsd"].is_null());
+    assert_eq!(pricing.checked_token_cost_usd([0.0, 0.0, 1_000_000.0, 0.0], "local-alias", 1_000_000.0, None, 0.0), Some(10.0));
+}
 
 #[test]
 fn enrich_prefers_the_durable_store_row_when_bodies_are_gone() {
