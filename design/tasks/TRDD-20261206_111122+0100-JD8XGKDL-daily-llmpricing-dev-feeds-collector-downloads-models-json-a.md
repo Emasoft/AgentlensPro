@@ -4,7 +4,7 @@ title: Daily llmpricing.dev feeds - collector downloads models.json and provider
 column: testing
 status: tasked
 created: 2026-12-06T11:11:22+0100
-updated: 2026-12-06T11:11:22+0100
+updated: 2026-12-06T12:14:48+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -46,6 +46,13 @@ The review-mod usage banner printed an unpriced call on gpt-6.2-sol. Release 2.3
 - A binary copied by hand to <dataDir>/bin/alcore still wins over the packaged one (documented developer opt-in); an old one there has no daily refresh, and pricing-sync says to update it.
 - src/shared/pricing.ts and the Rust table re-derive the 1-hour cache-write price from an overridden input price; the banner keeps the bundled 1-hour price. Follow-up needed for the shared code.
 - Not exercised: two publishers contending for the lock, a publisher dying mid-write, stop-before-rename on a live collector.
+- The parity fixture rust-core/crates/agentlens-core/tests/fixtures/ccevent-expected.json expects costSource unpriced and costUsd null for the unknown model, while its TypeScript generator still yields computed 0: a regeneration must re-apply that adjustment and must not restore the zero.
+- A feed row may carry no cacheWrite price (openai/gpt-6.2-sol has none): a call that creates cache on such a model is shown as unpriced.
+- Banner: a manual-only override row without cache prices no longer gets guessed ones (0.1x and 1.25x input); calls with cache tokens on it are unpriced.
+- The refresher logs one line on a failed download and nothing on success.
+- Not run: an old binary staged at <dataDir>/bin/alcore. Only the AGENTLENS_ALCORE case was run (the 2.36.0 binary was refused with an update message).
+- History: aa4b7290 (CLI) was committed before 1037b4bc (collector) and does not stand alone; 53ad6ae8 is the banner mod, 480af3dd the 2.37.0 bump.
+- Banner versus ledger, not aligned: in the banner an explicit alias keyed on a bundled model id replaces the bundled row; the Rust lookup tries the exact local row before any alias, and mergeRateOverrides skips an alias whose key already has a row. The two were compared only for a conflicting and a missing alias target, where they agree.
 
 ## Approval log
 
