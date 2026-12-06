@@ -58,6 +58,7 @@ import copy
 import errno
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -153,16 +154,33 @@ def verify_diff(original_tree, new_tree, ops):
     # Each op must have done exactly what it declared. `op_index` is needed because a
     # postcondition may legitimately be undone by a LATER op in the same transaction
     # (see remove_by_substring below), so an op can only be judged against the ops after it.
+    inserted = 0
     for op_index, op in enumerate(ops):
         kind = op["op"]
-        if kind == "set":
+        if kind in ("set", "set_if_absent"):
+            path = op["path"]
+            expected = op["value"]
+            if kind == "set_if_absent":
+                original = original_tree
+                for seg in path[:-1]:
+                    original = original.get(seg) if isinstance(original, dict) else None
+                found = conditional_leaf(original, path[-1], op)
+                if found is None:
+                    inserted += 1
+                else:
+                    expected = original[found]
+                    if found != path[-1]:
+                        # Reusing a stored spelling must not create another spelling of the alias.
+                        if path[-1] in new_tree.get("aliases", {}):
+                            raise VerifyFailed(f"set_if_absent duplicated an equivalent alias at {path}")
+                        path = [*path[:-1], found]
             node = new_tree
-            for seg in op["path"]:
+            for seg in path:
                 if not isinstance(node, dict) or seg not in node:
-                    raise VerifyFailed(f"set op path {op['path']} missing after apply")
+                    raise VerifyFailed(f"{kind} op path {path} missing after apply")
                 node = node[seg]
-            if json.dumps(node, sort_keys=True) != json.dumps(op["value"], sort_keys=True):
-                raise VerifyFailed(f"set op path {op['path']} holds a different value after apply")
+            if json.dumps(node, sort_keys=True) != json.dumps(expected, sort_keys=True):
+                raise VerifyFailed(f"{kind} op path {path} holds a different value after apply")
         elif kind == "delete":
             node = new_tree
             present = True
@@ -222,21 +240,75 @@ def verify_diff(original_tree, new_tree, ops):
                         f"remove_by_substring at {op['path']}: "
                         f"{needle!r} still present after apply"
                     )
+    return inserted
 
+
+def pricing_alias_key(key):
+    # Mirror normalizeModelId: lower, remove the two ASCII date suffixes in order, then JS trim.
+    key = re.sub(r"-[0-9]{4}-[0-9]{2}-[0-9]{2}\Z", "", key.lower())
+    key = re.sub(r"-[0-9]{8}\Z", "", key)
+    return key.strip("\t\n\v\f\r                  　﻿")
+
+
+def conditional_leaf(parent, leaf, op):
+    if not isinstance(parent, dict):
+        return None
+    if leaf in parent:
+        return leaf
+    if op.get("key_normalization") == "pricing_alias":
+        key = pricing_alias_key(leaf)
+        return next((candidate for candidate in parent if pricing_alias_key(candidate) == key), None)
+    return None
+
+
+def validate_conditional_ops(ops):
+    if not any(op.get("op") == "set_if_absent" or "key_normalization" in op for op in ops):
+        return
+    paths = []
+    alias_counts = {}
+    normalized = set()
+    for index, op in enumerate(ops):
+        path = op.get("path")
+        conditional = op.get("op") == "set_if_absent"
+        if conditional and not isinstance(op.get("value"), str):
+            raise BadSpec("set_if_absent value must be a string")
+        if not isinstance(path, list) or not path or not all(isinstance(seg, str) for seg in path):
+            raise BadSpec("conditional JSON transactions require nonempty string paths")
+        if "key_normalization" in op:
+            if not conditional or op["key_normalization"] != "pricing_alias" or len(path) != 2 or path[0] != "aliases":
+                raise BadSpec("pricing_alias normalization requires set_if_absent at aliases.<key>")
+            normalized.add(pricing_alias_key(path[1]))
+        if len(path) >= 2 and path[0] == "aliases":
+            key = pricing_alias_key(path[1])
+            alias_counts[key] = alias_counts.get(key, 0) + 1
+        paths.append((tuple(path), index, conditional))
+
+    if any(alias_counts[key] > 1 for key in normalized):
+        raise BadSpec("set_if_absent overlaps another op at an equivalent pricing alias")
+    # Equal paths and descendants sort together. Reject overlaps involving a conditional so its
+    # postcondition always refers to the locked pre-image, never to the effect of another op.
+    ancestors = []
+    for path, _, conditional in sorted(paths):
+        while ancestors and path[:len(ancestors[-1][0])] != ancestors[-1][0]:
+            ancestors.pop()
+        if ancestors and (conditional or ancestors[-1][1]):
+            raise BadSpec(f"set_if_absent overlaps another op at {list(path)}")
+        ancestors.append((path, conditional))
 
 # ---------------------------------------------------------------------------
 # Op application (deep copy in, mutated copy out — original never touched)
 # ---------------------------------------------------------------------------
 def apply_ops(tree, ops):
+    validate_conditional_ops(ops)
     new_tree = copy.deepcopy(tree)
     changed = False
     for op in ops:
         kind = op.get("op")
-        if kind == "set":
+        if kind in ("set", "set_if_absent"):
             node = new_tree
             for seg in op["path"][:-1]:
                 nxt = node.get(seg)
-                if nxt is None:
+                if nxt is None and (kind == "set" or seg not in node):
                     nxt = {}
                     node[seg] = nxt
                 if not isinstance(nxt, dict):
@@ -245,6 +317,8 @@ def apply_ops(tree, ops):
                     )
                 node = nxt
             leaf = op["path"][-1]
+            if kind == "set_if_absent" and conditional_leaf(node, leaf, op) is not None:
+                continue
             if json.dumps(node.get(leaf), sort_keys=True) != json.dumps(op["value"], sort_keys=True):
                 node[leaf] = op["value"]
                 changed = True
@@ -528,7 +602,7 @@ def transact_json(target, ops, create_if_missing, do_backup, logical=None):
     redo_safe = not has_container_op(tree, ops)
     new_tree, changed = apply_ops(tree, ops)
     if not changed:
-        return {"changed": False, "backupPath": None}
+        return {"changed": False, "backupPath": None, "inserted": 0}
 
     verify_diff(tree, new_tree, ops)  # gate 1: intent verification (in memory)
 
@@ -590,7 +664,7 @@ def transact_json(target, ops, create_if_missing, do_backup, logical=None):
         raise ConcurrentModification(f"{target} was replaced by another process right after the commit", redo_safe)
     committed = json.loads(committed_raw)
     try:
-        verify_diff(tree, committed, ops)
+        inserted = verify_diff(tree, committed, ops)
     except VerifyFailed:
         if backup:
             # Restore from the in-memory snapshot via a temp beside the RESOLVED file: the backup may sit
@@ -610,7 +684,7 @@ def transact_json(target, ops, create_if_missing, do_backup, logical=None):
 
     if backup:
         prune_backups(logical)  # only now: the transaction is committed AND audited, and we hold the lock
-    return {"changed": True, "backupPath": backup}
+    return {"changed": True, "backupPath": backup, "inserted": inserted}
 
 
 # ---------------------------------------------------------------------------

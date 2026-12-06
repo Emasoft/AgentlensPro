@@ -19,6 +19,7 @@ import * as path from 'path'
 
 export type SafeEditOp =
   | { op: 'set'; path: string[]; value: unknown }
+  | { op: 'set_if_absent'; path: string[]; value: string; key_normalization?: 'pricing_alias' }
   | { op: 'delete'; path: string[] }
   | { op: 'append_unique'; path: string[]; value: unknown; unique_by_substring: string }
   /** The counterpart of append_unique, and it exists for the same reason: a caller that REMOVES
@@ -35,6 +36,8 @@ export interface SafeEditResult {
   changed: boolean
   backupPath: string | null
   attempts: number
+  /** Number of conditional inserts committed (JSON transactions only). */
+  inserted?: number
 }
 
 export class SafeEditError extends Error {

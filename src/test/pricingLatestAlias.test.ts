@@ -1,7 +1,98 @@
 import * as assert from 'assert'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { lookupRates, mergeRateOverrides, resolveLatestAlias, type ModelRates } from '../shared/pricing'
-import { syncAliasesFromProviderPage, syncPricingOverridesFromFeed } from '../pricingOverrides'
+import { loadPricingFeedRates, lookupPricingFeedRate, syncAliasesFromProviderPage, syncPricingOverridesFromFeed } from '../pricingOverrides'
 import type { RateOverrides } from '../shared/pricing'
+
+suite('pricing: daily pricing feed', () => {
+  test('imports exact qualified targets in both grammars and rejects ambiguous or partial matches', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'daily-pricing-feed-'))
+    try {
+      writeFileSync(join(dir, 'models.json'), JSON.stringify({ models: [
+        { id: 'Lab-A/shared-20261205', official: { input: 1, output: 2 } },
+        { id: 'Lab-B/shared-20261205', official: { input: 3, output: 4 } },
+      ] }))
+      const feed = loadPricingFeedRates({ AGENTLENS_DATA_DIR: dir })
+      assert.ok(feed)
+      assert.ok(feed.ambiguous.has('shared-20261205'))
+      const known = new Set(feed.rates.keys())
+      const page = [
+        "- Model ID: `LAB-A/shared-20261205`",
+        "- Alias: `listed-alias`",
+        "- Model ID: `lab-a/shared broken`",
+        "- Alias: `stale-line-separator`",
+        "- Model ID: `LAB-A/shared-20261205`",
+        "- Model ID: `lab-a/shared broken`",
+        "- Alias: `stale-paragraph-separator`",
+        "| `arrow-alias` -> `lab-b/shared-20261205` |",
+        "- Model ID: `shared-20261205`",
+        "- Alias: `listed-ambiguous`",
+        "arrow-ambiguous -> shared-20261205",
+        "bad-suffix -> !lab-b/shared-20261205",
+        "bad-prefix -> lab-b/shared-20261205/",
+        "- Model ID: `lab-a/shared-20261205`suffix",
+        "- Alias: `listed-malformed`",
+        "bad-pipe -> lab-b/shared-20261205|junk",
+        "- Model ID: `gateway-20261205`",
+        "- Alias: `listed-local`",
+        "arrow-local -> gateway-2026-12-05",
+      ].join('\n')
+      const local = new Set(["gateway", "shared"])
+      assert.deepStrictEqual(syncAliasesFromProviderPage(page, null, known, local, feed.ambiguous), {
+        'listed-alias': 'lab-a/shared-20261205',
+        'arrow-alias': 'lab-b/shared-20261205',
+        'listed-local': 'gateway',
+        'arrow-local': 'gateway',
+      })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('reports a damaged snapshot again on a cache hit, but not a missing file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'daily-pricing-feed-'))
+    try {
+      const env = { AGENTLENS_DATA_DIR: dir }
+      const diagnostics: string[] = []
+      const report = (message: string) => diagnostics.push(message)
+      assert.strictEqual(loadPricingFeedRates(env, report), null)
+      assert.deepStrictEqual(diagnostics, [])
+      writeFileSync(join(dir, 'models.json'), '{')
+      assert.strictEqual(loadPricingFeedRates(env, report), null)
+      assert.strictEqual(loadPricingFeedRates(env, report), null)
+      assert.strictEqual(diagnostics.length, 2)
+      assert.match(diagnostics[0], /invalid UTF-8 or JSON/)
+      assert.strictEqual(diagnostics[0], diagnostics[1])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  test('retains qualified cache-write rates and rejects malformed rows before checking collisions', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'daily-pricing-feed-'))
+    try {
+      const row = (id: string, cacheWrite: number) => ({ id, official: { input: 1, output: 2, cacheRead: 0.1, cacheWrite } })
+      writeFileSync(join(dir, 'models.json'), JSON.stringify({ models: [
+        row('Lab-A/shared', 3), row('Lab-B/shared', 4),
+        row('lab/padded', 5), row(' lab/padded ', 9),
+        row('lab/newline', 6), row('lab/newline\n', 9),
+        row('lab/kelvin', 7), row('lab/Kelvin', 9),
+      ] }))
+      const feed = loadPricingFeedRates({ AGENTLENS_DATA_DIR: dir })
+      assert.ok(feed)
+      assert.strictEqual(lookupPricingFeedRate(' LAB-A/SHARED ', feed)?.cacheWritePerMTok, 3)
+      assert.strictEqual(lookupPricingFeedRate('lab-b/shared', feed)?.cacheWritePerMTok, 4)
+      assert.strictEqual(lookupPricingFeedRate('shared', feed), null)
+      assert.deepStrictEqual([...feed.ambiguous], ['shared'])
+      assert.strictEqual(lookupPricingFeedRate('padded', feed)?.cacheWritePerMTok, 5)
+      assert.strictEqual(lookupPricingFeedRate('newline', feed)?.cacheWritePerMTok, 6)
+      assert.strictEqual(lookupPricingFeedRate('kelvin', feed)?.cacheWritePerMTok, 7)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 // A gateway advertises `-latest` so a client never pins a version, while the override file carries rates
 // PER VERSION. A prefix match cannot bridge `-latest` to `-1.4`, so without this resolution the newest
