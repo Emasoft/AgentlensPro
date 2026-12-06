@@ -33,9 +33,11 @@ agentlenspro last-compact [--seconds]            # how long ago THIS project com
                                                  # EMPTY (never "0", the opposite claim)
 agentlenspro verify-commit <ref> [--tests GREP]   # does this commit stand alone? Isolated worktree, real install,
                                                  # build + tsc + tests, each stage classified HARNESS vs COMMIT
-agentlenspro pricing-sync [--url URL] [--dry-run]  # refresh <dataDir>/pricing-overrides.json from the llmpricing.dev feed:
-                                                 # a local entry wins, the feed only adds missing models
-                                                 # (official, else reference). Disk+network, no server
+agentlenspro pricing-sync [--dry-run] [--json]   # download the two llmpricing.dev feeds into <dataDir>/models.json and
+                                                 # providers.json now (the collector does it by itself at least once a
+                                                 # day); `--provider-page URL` adds explicit aliases to
+                                                 # pricing-overrides.json, `--url URL` only previews a custom feed.
+                                                 # Disk+network, runs alcore (the binary the server would start), no server needed
 agentlenspro cache-expired [-q]                  # has THIS project's main conversation outlived its
                                                  # cache TTL? one word, `true`/`false` (-q: exit
                                                  # 0=expired 1=fresh 2=cannot answer). Never prints
