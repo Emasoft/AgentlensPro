@@ -4,7 +4,7 @@ title: Daily llmpricing.dev feeds - collector downloads models.json and provider
 column: testing
 status: tasked
 created: 2026-12-06T11:11:22+0100
-updated: 2026-12-06T12:14:48+0100
+updated: 2026-12-08T11:17:04+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -39,6 +39,8 @@ The review-mod usage banner printed an unpriced call on gpt-6.2-sol. Release 2.3
 ## Evidence
 - reports_dev/pricing-feeds/20261206_105946+0100-standalone-smoke.txt (isolated data directory, real feed: both files written, dry run wrote nothing, 2.36.0 binary refused with an update message).
 - reports_dev/pricing-feeds/20261206_033434+0100-alias-namespace-green.txt (banner fixture, 17 pass).
+Release 2.37.0 published 2026-12-08: main pushed at b0e43ced with 11 older commits, tag v2.37.0, npm trusted-publisher provenance, 16 executable binaries in the tarball, registry tarball byte-identical to the attested release tarball by sha512. The workflow's own registry-verify step timed out on CDN 404s while the tarball propagated; checked by hand. Not yet done: install and the live banner check on gpt-6.2-sol.
+Pre-push 2026-12-08: compile ok, unit suite 3977 passing 31 pending 0 failing, Rust suite 173 of 173 test binaries ok including the watcher test file (8 of 8 runs on a quiet machine; earlier failures came at load 40 to 180, cause unproven).
 
 ## Known limits
 - Numeric legacy cost paths (burn, forensics, statusline history) still price from the bundled table and manual overrides only.
