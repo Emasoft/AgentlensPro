@@ -6,7 +6,7 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
-## [2.37.0] - 2026-12-06
+## [2.37.0] - 2026-12-08
 
 ### Added
 
@@ -16,6 +16,11 @@ All notable changes to AgentlensPro are documented here.
 ### Fixed
 
 - **review-mod:** Usage banner prices from the saved feed and never guesses (TRDD-JD8XGKDL) (53ad6ae8)
+
+### Documentation
+
+- **review-mod:** README entry for 0.8.1 (TRDD-JD8XGKDL) (513baff3)
+- **changelog:** Generate 2.37.0 with git-cliff (TRDD-JD8XGKDL) (49bae6e4)
 
 ### Maintenance
 
