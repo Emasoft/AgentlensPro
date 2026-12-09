@@ -1,0 +1,50 @@
+---
+trdd-id: 8PBKEEBC
+title: Goal 2026-12-09 - drain the board and the 16 open issues then release
+column: dev
+status: tasked
+created: 2026-12-09T05:30:04+0100
+updated: 2026-12-09T05:30:04+0100
+current-owner: main-agent@agentlenspro
+created-by: main-agent@agentlenspro
+task-type: feature
+min-approval-requirement: none
+scope: project
+project-id: agentlenspro
+assignee: main-agent@agentlenspro
+mandate: true
+mandated-by: none
+approved: true
+approval-judge: main-agent@agentlenspro
+approval-datetime: 2026-12-09T05:30:04+0100
+---
+
+# Goal 2026-12-09 - drain the board and the 16 open issues then release
+
+## STATE - READ THIS FIRST ON RESUME (authoritative) - 2026-12-09
+
+USER goal (verbatim, /goal 2026-12-09): complete all TRDD tasks, and fix all the open issues on github. then test and publish/install the new version of AgentlensPro.
+
+### Buckets (per-card judgement, never a column sweep)
+- Mine to finish: dev 16, testing 9, ai_review 3, publish 2, deploy 3, plan 1, todo 137.
+- User-gated, never self-close: human_review 15, approval 4, proposals (incl. janitor CRED-002), blocked needing a decision (TRDD-81BW1CS9).
+- Backburner 86: deferred by design, last.
+
+### Order
+1. Install 2.37.0 (covered by the original publish-and-install order); push ecc7d5bb with it; JD8XGKDL leaves testing only after install is verified.
+2. Close-out pass on the 34 in-flight cards: read STATE, compare with commits, close what is done.
+3. Issues: review-gate/review-mod cluster (#21 #25 #27 #35 #36 #37 #38 #39 #43 #44 #45 #46 #48 #49), plus #47 safety guard, #51 cards.duckdb.tmp. Search the board for each number before minting a card. Review-mod work goes to the mods expert agent; test in a probe session before reload. JX7DI01O (registry tarball check) must land before the next tag.
+4. Then todo in trddgrep next rank.
+
+### Constraints
+- Host load 56-74 on 14 cores: max 2-3 parallel workers, one cargo target dir, df -h / before any build; rerun load-sensitive tests on a quiet host before blaming code.
+- Cost the first three cards, then give the user a projected scale in a status line.
+- One release at the end: full suite once, one tag.
+- Not mine whatever the goal says: rotating the three keys, killing other sessions' tldr processes, approving janitor proposals, moving human_review/approval cards to complete, closing an issue without a landed fix.
+
+### End state
+When only user-gated work remains, say so plainly and list the cards. The Stop hook may not be satisfied by closing unfinished work.
+
+## Approval log
+
+- 2026-12-09T05:30:04+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
