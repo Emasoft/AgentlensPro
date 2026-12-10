@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-09T05:30:04+0100
+updated: 2026-12-09T09:40:04+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -48,3 +48,4 @@ When only user-gated work remains, say so plainly and list the cards. The Stop h
 ## Approval log
 
 - 2026-12-09T05:30:04+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+2026-12-09 09:5x - FINDING (main agent read reports_dev/cheap-worker/20261209_092452+0100-collector-timeline.md): the live collector self-exits on its RSS HARD CAP (mimalloc commit above 2048 MB, log lines 1045029 and 1045244) and hook-revive restarts it 29-75 s later; no external stop line. Card 2HRA270Y records the owner decision of 2026-11-15, verbatim label 'Fix memory first (Recommended)': keep the collector stopped and disabled, fix memory (7YPQWKPG cards fix, then 2HRA270Y), redeploy only after a clean run with real headroom. The running collector therefore contradicts that decision until the memory fix lands. Capture STALLED line is a status false alarm while DISABLED is armed; its predicate (serverControl.ts:685) also fires with collection on. Survey classes unverified; no card closed from it.
