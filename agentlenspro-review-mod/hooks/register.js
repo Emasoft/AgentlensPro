@@ -151,6 +151,10 @@ let vetoBlockFor = null
 // stop goes through until turn.complete resets the count, so a prompt id that changed on every stop cannot loop.
 const VETO_BLOCK_MAX = 2
 let vetoBlocks = 0
+// TRDD-3NSOOE3F: the main Stop in flight, for the .catch of classic.Stop (caughtStop): { turnKey, quiet, decided, mine }. Set
+// synchronously at the start of the hook, `decided` and `mine` once reviewAtStop returned the block text of this stop (or
+// null), cleared when the hook returns. A hook that fails after deciding lost an answer it had: the catch hands it back.
+let stopInFlight = null
 // Consecutive main stops of this turn with no main-loop tool call between them (TRDD-IB3SE3R5 spec 4): set to 0 by a
 // main turn.step whose response asks for a tool, by turn.complete and by a Stop of another prompt id; raised by every
 // main classic.Stop, janitor turns too (Claude Code counts every stop-hook continuation). A stop that finds it at
@@ -1517,6 +1521,16 @@ function selfReviewBlock(why, storeErr) {
   return `[agentlenspro-review-mod] The review could not run (${why}; ${storeErr}), so the latest work of this turn has NO harness review from this mod. The agentlenspro review gate runs for this turn instead: end your turn again, and if the gate then asks for a review fork, spawn that one fork as it says; spawn no other. This mod does not block this turn again for a failed review, and it does not review this turn later: no deferred review follows.`
 }
 
+// The once-per-turn bound of the no-harness-review block, shared by the failed review (reviewAtStop) and the failed hook
+// (caughtStop, TRDD-3NSOOE3F), so that the block text's promise holds for both: this mod does not block the turn again for a
+// failure. Synchronous: it decides and records in one step. True = block now.
+function takeVetoBlock(turnKey) {
+  if (vetoBlockFor === turnKey || vetoBlocks >= VETO_BLOCK_MAX) return false
+  vetoBlockFor = turnKey
+  vetoBlocks++
+  return true
+}
+
 // One main-thread, non-janitor Stop: scan, measure (every reviewed turn since 0.8.0, item M), review. Returns the block text of the mod, or null
 // to let the stop through. Every user-only row (reports, BLOCK ones included, usage, failures) goes to `sink`; the returned
 // block text keeps the RAW report, because it reaches the model. `ctl` comes from classic.Stop: { budget, signal, quiet,
@@ -1552,12 +1566,10 @@ async function reviewAtStop($, e, sink, ctl) {
       await tellModel($, notReviewedNote("your previous turn", `${why}; ${retry}; the turn was ended by the continuation limit`))
       return null
     }
-    if (vetoBlockFor === turnKey || vetoBlocks >= VETO_BLOCK_MAX) {
+    if (!takeVetoBlock(turnKey)) {
       say(`NOT REVIEWED by the harness, stop let through: ${why} (${retry}); this turn already got the no-harness-review block, so an agentlenspro with the veto (TRDD-BFF6P9Z3) runs its gate for it`)
       return null
     }
-    vetoBlockFor = turnKey
-    vetoBlocks++
     say(`NOT REVIEWED by the harness, stop blocked once: ${why} (${retry}). The block text makes an agentlenspro with the veto (TRDD-BFF6P9Z3) run its gate for this turn, which may ask for one review fork; this mod lets the later stops of this turn through.`)
     return selfReviewBlock(why, retry)
   }
@@ -1733,13 +1745,14 @@ const FIRST_PROMPT_MAX = 16000
 // The janitor's agents (`ai-maestro-janitor:*`, or the bare `janitor-*` form some sessions list): their writes are the
 // janitor's actions (owner order 2026-09-15, same exclusion as review-gate's JANITOR_AGENT_RE).
 const JANITOR_AGENT = /^(?:ai-maestro-janitor:|janitor-)/
-// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, display }. It never touches the main
+// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, display, decided, mine, caught } (the last three
+// for caughtSubagentStop, TRDD-3NSOOE3F: this stop decided and its block text, and the one failure block taken). It never touches the main
 // thread's roundsThisTurn, reviewedMark or debt; an entry goes at that agent's turn.complete (after its SubagentStop).
 const agentState = new Map()
 function agentStateOf(id) {
   let st = agentState.get(id)
   if (!st) {
-    st = { rounds: 0, seen: null, blocked: false, denied: false, quiet: false, display: [] }
+    st = { rounds: 0, seen: null, blocked: false, denied: false, quiet: false, display: [], decided: false, mine: null, caught: false }
     agentState.set(id, st)
   }
   return st
@@ -2130,6 +2143,137 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
   }
 }
 
+// ── FAIL CLOSED WHEN A GATE HOOK FAILS (TRDD-3NSOOE3F) ───────────────────────────────────────────
+// The types of Claude Code 2.1.333 (ClassicEventOf, EngineEventOf): "A hook that blocks and fails is skipped and the hooks
+// beneath decide, unless its `.catch` (CatchHandler) answers in its place." Up to 0.8.1 none of the three gates chained a
+// catch, so a throw or an overrun of the 10 s hook budget let the stop, or the handback, through unreviewed (CPV rule
+// MOD-CAP-GATE-FAILS-OPEN). These handlers answer in their place. Their rules:
+// - Only a failure (next.error.kind "throw" or "timeout") is refused; any other kind is passed on untouched.
+// - The cheap synchronous scope guards of the hook run again first, so a failure never refuses what the hook itself lets
+//   through (review forks, internal and janitor agents, reports handed back).
+// - A decision the hook had already made for this stop (stopInFlight, st.decided) is handed back as it was: the hook failed
+//   after deciding, and a guess here could block a stop the review passed, or drop a BLOCK report.
+// - Otherwise the stop is refused ONCE per turn, and the bound is recorded synchronously before any await: a handler that
+//   throws or outlasts its 1 s grace leaves the hook absent again, which is fail-open, so every $ call and the next(e) a
+//   block is merged with are wrapped.
+function failureWhy(hook, failure) {
+  const message = failure && typeof failure.message === "string" && failure.message.trim() !== "" ? `: ${failure.message}` : ""
+  return `the ${hook} hook of this mod failed (${failure.kind}${message})`.replace(CONTROL, "").replace(/\s+/g, " ").slice(0, 400)
+}
+const isFailure = (failure) => !!failure && (failure.kind === "throw" || failure.kind === "timeout")
+
+// classic.Stop. The no-harness-review block of a failed review (selfReviewBlock, its veto keys and its once-per-turn bound
+// takeVetoBlock): the turn has no review from this mod, so an agentlenspro gate with the veto runs for it.
+async function caughtStop($, e, next) {
+  const failure = next.error
+  if (!isFailure(failure) || !e || e.agent_id) return next(e)
+  const turnKey = typeof e.prompt_id === "string" && e.prompt_id !== "" ? e.prompt_id : NO_PROMPT_ID
+  const flight = stopInFlight && stopInFlight.turnKey === turnKey ? stopInFlight : null
+  stopInFlight = null
+  const why = failureWhy("Stop", failure)
+  let block = null
+  let line
+  let tell = null
+  if (flight && flight.decided) {
+    block = flight.mine ? `${flight.mine}\n\n[agentlenspro-review-mod] ${why} after it had decided this stop; the text above is that decision.` : null
+    line = `${why} after it had decided this stop; ${block ? "its block stands" : "the stop goes through as it decided"}`
+  } else if (isJanitorPrompt(turnPrompt)) {
+    line = `${why}; a janitor turn is never reviewed, so the stop goes through`
+  } else if ((flight ? flight.quiet : 0) >= CONTINUATION_LIMIT) {
+    line = `NOT REVIEWED by the harness: ${why}; the continuation limit (${CONTINUATION_LIMIT} stops in a row with no tool call) is reached, so the stop goes through with no block`
+    tell = notReviewedNote("your previous turn", `${why}; the turn was ended by the continuation limit`)
+  } else if (takeVetoBlock(turnKey)) {
+    block = selfReviewBlock(why, "its .catch handler blocked this stop once")
+    line = `NOT REVIEWED by the harness, stop blocked once: ${why}; this mod lets the later stops of this turn through`
+  } else {
+    line = `NOT REVIEWED by the harness, stop let through: ${why}; this turn already got the no-harness-review block`
+  }
+  try { $.ui.status(`review: ${line}`) } catch { /* the display or the block still says it */ }
+  if (tell) await tellModel($, tell)
+  // Before next(e), so hooks/show.py prints this row and not a display an earlier Stop left behind. Not when the hook had
+  // called next: show.py has run then.
+  if (!next.called) {
+    try { await writeDisplay($, e.cwd, e.session_id, [paint("yellow", `[review-mod] ${line}`)]) } catch { /* show.py prints nothing new */ }
+  }
+  if (!block) return next(e)
+  let r = null
+  try { r = await next(e) } catch { r = null }
+  return { ...(r || {}), block: [r && r.block, block].filter(Boolean).join("\n\n") }
+}
+
+// classic.SubagentStop. Blocks the agent ONCE per turn of that agent (st.caught; st.blocked keeps the entry across a
+// turn.complete that might come before the continuation, as for any block of this gate): a harness failure is nothing the
+// agent can fix, so the text says to stop again, and the stop after it goes through with a note to the parent
+// (skipSubagent). Until 0.8.1 a failure of this gate was never a block; now one block names it, so it cannot pass unseen.
+async function caughtSubagentStop($, e, next) {
+  const failure = next.error
+  if (!isFailure(failure) || subagentOutOfScope(e) || isReportText(e.last_assistant_message)) return next(e)
+  const st = agentStateOf(e.agent_id)
+  const decided = st.decided
+  const mine = st.mine
+  st.decided = false
+  st.mine = null
+  const tag = subagentTag(e)
+  const why = failureWhy("SubagentStop", failure)
+  let block = null
+  let line
+  let skip = false
+  if (decided) {
+    block = mine ? `${mine}\n\n[agentlenspro-review-mod] ${why} after it had decided this stop; the text above is that decision.` : null
+    line = `${why} after it had decided this stop; ${block ? "its block stands" : "the stop goes through as it decided"}`
+  } else if (!st.caught) {
+    st.caught = true
+    st.blocked = true
+    block = `[agentlenspro-review-mod] The harness review of your turn could not run: ${why}. Nothing in your work needs fixing for this: stop again; this mod does not block that stop for a failure again. Do not spawn a review fork.`
+    line = `NOT REVIEWED by the harness, ${tag} blocked once: ${why}`
+  } else {
+    skip = true
+    line = `NOT REVIEWED by the harness, ${tag} let through: ${why}; it was already blocked once for this`
+  }
+  // Guard (b) of the hook, for a stop the hook had not decided: while a review calls the model, a loop $.agent.list() does not
+  // name passes untouched (listedAgent never throws). The bound taken above is given back.
+  if (!decided && reviewDepth > 0 && !(await listedAgent($, e.agent_id))) {
+    if (block) { st.caught = false; st.blocked = false }
+    return next(e)
+  }
+  const sink = displaySink()
+  sink.add(st.display.splice(0))
+  if (skip) {
+    try { await skipSubagent($, sink, tag, why) } catch { /* the display row below may still say it */ }
+  }
+  else {
+    try { note($, sink, "yellow", `[review-mod] ${line}`); $.ui.status(`review: ${line}`) } catch { /* the block still says it */ }
+  }
+  if (!next.called) {
+    try { await writeDisplay($, e.cwd, e.session_id, sink.lines, e.agent_id) } catch { /* show.py prints nothing new */ }
+  }
+  if (!block) return next(e)
+  let r = null
+  try { r = await next(e) } catch { r = null }
+  return { ...(r || {}), block: [r && r.block, block].filter(Boolean).join("\n\n") }
+}
+
+// tool.call SubagentHandback. Refuses the call ONCE per agent turn: the bound is the hook's own st.denied (one refusal per
+// agent turn, the retried handback goes through), and past the round cap the call goes through as in the hook. When the hook
+// had called next the tool has run: that result stands. The SubagentStop that follows reviews the turn or tells the parent.
+async function caughtHandback($, e, next) {
+  const failure = next.error
+  if (next.called || !isFailure(failure) || !e || typeof e.agentId !== "string" || e.agentId === "" || isReportText(e.message)) return next(e)
+  const info = await listedAgent($, e.agentId)
+  if (!info || subagentOutOfScope({ agent_id: e.agentId, agent_type: info.type })) return next(e)
+  const st = agentStateOf(e.agentId)
+  if (st.denied || st.rounds >= SUBAGENT_MAX_ROUNDS) return next(e)
+  st.denied = true
+  const tag = subagentTag({ agent_type: info.type, agent_id: e.agentId })
+  const why = failureWhy("SubagentHandback", failure)
+  try {
+    // Shown in the display of this agent's SubagentStop, as a review run here would be.
+    st.display.push(paint("yellow", `[review-mod] NOT REVIEWED by the harness, ${tag}: SubagentHandback refused once: ${why}`.replace(CONTROL, "")))
+    $.ui.status(`review: ${tag} handback refused once — ${why}`)
+  } catch { /* the deny text still says it */ }
+  return { deny: `[agentlenspro-review-mod] The harness review of your turn could not run (${why}), so this SubagentHandback was refused once. Nothing in your work needs fixing for this: call SubagentHandback again (that call is accepted). Do not spawn a review fork.` }
+}
+
 export const register = (on, options) => {
   // The FIRST statement (TRDD-RGF48XSW): false until the last one, so a register() that throws part way leaves no line.
   engineRegistered = false
@@ -2247,9 +2391,16 @@ export const register = (on, options) => {
     if (turnKey !== lastStopTurnKey) { quietStops = 0; lastStopTurnKey = turnKey }
     const quiet = quietStops
     quietStops++
+    // TRDD-3NSOOE3F: set before the first await, so caughtStop always finds this stop's turn key and quiet count.
+    const flight = { turnKey, quiet, decided: false, mine: null }
+    stopInFlight = flight
     // next.budget and next.signal decide whether a failed review may be retried on this stop (spec 1, RETRY_MIN_MS).
     const legacyPrompt = turnPrompt
     const mine = await reviewAtStop($, e, sink, { budget: next.budget, signal: next.signal, quiet, turnKey, legacyPrompt })
+    // TRDD-3NSOOE3F: this stop is decided (a report, the no-harness-review block, or null); a failure from here on leaves that
+    // decision to caughtStop, which hands it back instead of guessing.
+    flight.decided = true
+    flight.mine = mine
     // Interrupted turns reviewed since the last main-thread Stop (heldAtom; owner complaint 2026-11-15: their boxes printed as
     // many $.ui.log rows with the host prefix, no colour). Put here, oldest first and ahead of this turn's own rows, on the next
     // Stop of ANY kind (a janitor turn writes the display too), and taken from the session state in ONE update, so each box is
@@ -2278,8 +2429,9 @@ export const register = (on, options) => {
       if (sink.lines.length > 0) logLines($, [`[review-mod] display file not written (${errText(err)}); plain copy follows`, ...sink.lines.filter((l) => l !== HELD_END).map((l) => l.replace(ANSI_SGR, ""))].join("\n"))
     }
     const r = await next(e)
+    if (stopInFlight === flight) stopInFlight = null
     return mine ? { ...r, block: [r.block, mine].filter(Boolean).join("\n\n") } : r
-  })
+  }).catch(caughtStop) // TRDD-3NSOOE3F: a Stop gate that fails blocks the stop once instead of letting it through
 
   // THE SUBAGENT GATE (0.6.0, owner 2026-11-14: "subagents must have their fork adversarial review and measure report too
   // at the end of each turn, so they too must print the systemMessage"). Reviews the subagent's own turn with
@@ -2300,6 +2452,9 @@ export const register = (on, options) => {
     const st = agentStateOf(e.agent_id)
     // A stop of this agent means the continuation a block asked for has run (or this is its first stop): that block is spent.
     st.blocked = false
+    // TRDD-3NSOOE3F: nothing is decided for this stop yet (caughtSubagentStop reads these two).
+    st.decided = false
+    st.mine = null
     const sink = displaySink()
     // A review run at this agent's SubagentHandback call left its coloured copy in st.display: it is shown in this stop's file.
     sink.add(st.display.splice(0))
@@ -2314,13 +2469,19 @@ export const register = (on, options) => {
     } else {
       mine = await gateSubagentTurn($, { agentId: e.agent_id, cwd: e.cwd, sessionId: e.session_id, eventMessage: nonEmptyText(e.last_assistant_message), handback: null }, sink, st, tag)
     }
+    // TRDD-3NSOOE3F: this stop is decided; a failure from here on (the display fallback, a rejected next) leaves the decision to
+    // caughtSubagentStop, which hands it back instead of guessing.
+    st.decided = true
+    st.mine = mine
     // Written for every typed agent's stop, empty when the sink is, so a leftover is overwritten before show.py reads it.
     try { await writeDisplay($, e.cwd, e.session_id, sink.lines, e.agent_id) } catch (err) {
       if (sink.lines.length > 0) logLines($, [`[review-mod] display file not written (${errText(err)}); plain copy follows`, ...sink.lines.map((l) => l.replace(ANSI_SGR, ""))].join("\n"))
     }
     const r = await next(e)
+    st.decided = false
+    st.mine = null
     return mine ? { ...r, block: [r && r.block, mine].filter(Boolean).join("\n\n") } : r
-  })
+  }).catch(caughtSubagentStop) // TRDD-3NSOOE3F: a SubagentStop gate that fails blocks the agent once instead of letting it through
 
   // THE HANDBACK GATE (0.6.0 round 2). An agent that reports with SubagentHandback ends its run on a tool result, and the
   // engine discards a SubagentStop block after such a turn (measured live, run 1: "[end-turn] Stop hook block discarded
@@ -2356,7 +2517,7 @@ export const register = (on, options) => {
     if (!denial) return next(e)
     st.denied = true
     return { deny: denial }
-  })
+  }).catch(caughtHandback) // TRDD-3NSOOE3F: a handback gate that fails refuses the call once instead of letting it through
 
   // The LAST statement (TRDD-RGF48XSW): every hook above is registered, so prompt.submit may now tell the gate a review runs.
   engineRegistered = true
