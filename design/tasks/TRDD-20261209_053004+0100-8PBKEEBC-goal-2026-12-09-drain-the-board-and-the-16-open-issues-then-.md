@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-10T19:44:12+0100
+updated: 2026-12-10T20:16:02+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -50,3 +50,4 @@ When only user-gated work remains, say so plainly and list the cards. The Stop h
 - 2026-12-09T05:30:04+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 2026-12-09 09:5x - FINDING (main agent read reports_dev/cheap-worker/20261209_092452+0100-collector-timeline.md): the live collector self-exits on its RSS HARD CAP (mimalloc commit above 2048 MB, log lines 1045029 and 1045244) and hook-revive restarts it 29-75 s later; no external stop line. Card 2HRA270Y records the owner decision of 2026-11-15, verbatim label 'Fix memory first (Recommended)': keep the collector stopped and disabled, fix memory (7YPQWKPG cards fix, then 2HRA270Y), redeploy only after a clean run with real headroom. The running collector therefore contradicts that decision until the memory fix lands. Capture STALLED line is a status false alarm while DISABLED is armed; its predicate (serverControl.ts:685) also fires with collection on. Survey classes unverified; no card closed from it.
 2026-12-10 - Memory loop, by sonnet-worker report reports_dev/sonnet-worker/20261210_165911+0100-collector-memory-next-fix.md (not re-verified by main): of 25 exits on 12-10, 19 were cap exits, 5 died silently mid boot restore, 1 followed a stop request (sender unknown). Proposed next fix, unbuilt, saving about 0.7-0.8 GB inferred, effect on exits unknown - keep parsed card trees only for the 14-day window. Cause of issue 51 unknown. Unmerged step 9a throttles instead of exiting by design, untested on HEAD.
+2026-12-10 - Carried across compaction - unfinished separate work owed by this session: the review-mod one-fork lifecycle redesign, and TRDD-OC3ET5M5 (transcript SQL view plus docs). Standing user order - do not switch the main model. Release limits - no local npm publish, no token or registry-url in the workflow, no moved tag. User-gated - key rotation, killing other sessions' tldr processes. Heartbeat cron 9dad6c1e (session-only). Issue 49 says the owner asked for it (issue text, not a message in this session).
