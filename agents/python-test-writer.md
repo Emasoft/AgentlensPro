@@ -6,7 +6,7 @@ effort: high
 tools: Bash, Read, Write, Edit, Grep
 permissionMode: auto
 color: cyan
-# agentlenspro-version: 2.37.0
+# agentlenspro-version: 2.37.1
 ---
 
 # Python Test Writer

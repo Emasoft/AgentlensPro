@@ -1,6 +1,6 @@
 {
   "name": "agentlenspro-review-mod",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "The harness runs the adversarial REVIEW and, just before it, the MEASUREMENT of every main turn that did work, made a decision, proposed something or names in its reply a design_dev draft it wrote (a phrase check for decisions stated only in words ships off until it is measured), at its own stop via $.model.fork and never deferred (the measurement checks the assumptions of a new proposal, or else the claims of the reply and the actions of the turn, and writes no row when there is nothing to check), and the review of every typed subagent turn via $.model.complete; it blocks on findings, hands the PASS of a proposal back at once to be carried out, and injects every other report into the parent model next prompt; interrupted turns are reviewed too. A turn it could not review is blocked once with the no-harness-review text for the agentlenspro gate. Answer-only turns, janitor turns, internal agents and turns that only repeat reviewed memgrep writes are exempt. The model spawns nothing. Usage is shown to the user only; the coloured copy of each report is printed by a Stop/SubagentStop command hook (needs python3). Needs the agentlenspro CLI with work/proposal in review-gate --json-verdict (decision and actions are used when present).",
   "types": "./types/index.d.ts",
   "userConfig": {

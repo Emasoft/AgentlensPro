@@ -5,7 +5,7 @@ model: haiku[1m]
 effort: high
 tools: Bash, Read, Write, Edit, Grep
 permissionMode: auto
-# agentlenspro-version: 2.37.0
+# agentlenspro-version: 2.37.1
 ---
 
 You are a lean worker for one well-scoped task. You start from a fresh context — everything you
