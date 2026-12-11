@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-11T05:50:58+0100
+updated: 2026-12-11T05:59:08+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -58,3 +58,4 @@ When only user-gated work remains, say so plainly and list the cards. The Stop h
 2026-12-11 owed before push: read writtenPaths and the reviewSupervisor.ts change; #45 also drops touch/cp/mv writes and, inferred, files written by background workers; #47 false-block half (rm -rf /tmp/x; echo done) unchecked.
 2026-12-11 issue 51, by the investigator's report: cause is an UNCONFIRMED hypothesis, the boot sort exceeds the 256MiB DuckDB limit and spills (card_store.rs:77,130). It rests on one cards.duckdb.tmp mtime, no temp file was seen, a second 256MiB out-of-memory in that boot left the folder untouched, and steady state is not ruled out. Untested fix: MEMORY_LIMIT 1024MiB, which raises the ceiling on a collector already exiting on its memory cap. Test needs the current build to reproduce first, on a database copy. Report: reports_dev/sonnet-worker/20261211_044011+0100-issue51-cause.md
 2026-12-11 triage of issues 27, 43, 21 by a worker, not re-read by main: 27 partly fixed (9105ecde; remaining cause inferred, credit needs the exact first line ROLE: REVIEW). 43 ask 1 fixed (4d8fb0b2, df417123), ask 2 unchanged and depends on the uncommitted 39 change. 21 partly fixed (f70e1df7 untested, 6ba4c1f7 tested), fixes 3 and 4 not done. Report: reports_dev/sonnet-worker/20261211_054525+0100-gate-issues-triage.md
+2026-12-11 correction: issue 43 ask 2 does NOT depend on 39 (only its repeat trigger is 39). Gaps to fix before committing 39 and 49: (1) reviewGate.ts:673 accepts a tool-use-id match alone; (2) workerReviewedUntil does not exclude a denied REVIEW spawn; (3) register.js !res.ok returns before st.open = false; (4) wording says blocked once and a harness failure never blocks (register.js:71 and 2190, README:118), and omits that after a gate failure later handbacks in that turn pass unreviewed.
