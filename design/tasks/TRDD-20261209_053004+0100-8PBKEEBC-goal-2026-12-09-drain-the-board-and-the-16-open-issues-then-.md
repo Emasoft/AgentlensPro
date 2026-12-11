@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-11T02:29:01+0100
+updated: 2026-12-11T04:43:52+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -56,3 +56,4 @@ When only user-gated work remains, say so plainly and list the cards. The Stop h
 2026-12-11 #45 committed; issue not closed. Still sent by design: a design_dev draft named in a proposal reply, written or not (draftCandidates). New bug found by reading code: draftCandidates and draftsNamed accept a.target only as a string, but the CLI emits { path } (reviewGateTriggers.ts:1293), so draft actions from the real CLI are probably never picked up; not tested live. When fixing it, require absolute targets there too.
 2026-12-11 owed: rewrite the draft test in tests/untracked-scope.test.ts as a proposal turn (it never runs the draft section), after the issue 49 agent is done with the mod. Paste the tool contract verbatim into later worker prompts. Full suite must pass before any push.
 2026-12-11 owed before push: read writtenPaths and the reviewSupervisor.ts change; #45 also drops touch/cp/mv writes and, inferred, files written by background workers; #47 false-block half (rm -rf /tmp/x; echo done) unchecked.
+2026-12-11 issue 51, by the investigator's report: cause is an UNCONFIRMED hypothesis, the boot sort exceeds the 256MiB DuckDB limit and spills (card_store.rs:77,130). It rests on one cards.duckdb.tmp mtime, no temp file was seen, a second 256MiB out-of-memory in that boot left the folder untouched, and steady state is not ruled out. Untested fix: MEMORY_LIMIT 1024MiB, which raises the ceiling on a collector already exiting on its memory cap. Test needs the current build to reproduce first, on a database copy. Report: reports_dev/sonnet-worker/20261211_044011+0100-issue51-cause.md
