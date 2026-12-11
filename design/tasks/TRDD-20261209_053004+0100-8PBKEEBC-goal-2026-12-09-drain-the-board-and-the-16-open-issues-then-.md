@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-11T02:06:41+0100
+updated: 2026-12-11T02:07:53+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -53,3 +53,4 @@ When only user-gated work remains, say so plainly and list the cards. The Stop h
 2026-12-10 - Carried across compaction - unfinished separate work owed by this session: the review-mod one-fork lifecycle redesign, and TRDD-OC3ET5M5 (transcript SQL view plus docs). Standing user order - do not switch the main model. Release limits - no local npm publish, no token or registry-url in the workflow, no moved tag. User-gated - key rotation, killing other sessions' tldr processes. Heartbeat cron 9dad6c1e (session-only). Issue 49 says the owner asked for it (issue text, not a message in this session).
 2026-12-10 #52/#48 supervisor fix committed, both issues stay open: 4 MiB transcript lookback limit; live Stop prompt_id == summary promptId only inferred; #48 cause unconfirmed, it may not be fixed; #52 exit-line repeat not verified; top-level *_dev writes are already exempt (reviewGateTriggers.ts:189), other nested *_dev folders not verified; gate and supervisor still judge only the post-compaction part of a turn.
 2026-12-10 #45 follow-up: only absolute targets will select an untracked file, so a file written through a relative Bash path is no longer reviewed. To restore it, the CLI must resolve targets against the command directory. Draft code may read a.target only as a string (unverified).
+2026-12-11 #45 committed; issue not closed. Still sent by design: a design_dev draft named in a proposal reply, written or not (draftCandidates). New bug found by reading code: draftCandidates and draftsNamed accept a.target only as a string, but the CLI emits { path } (reviewGateTriggers.ts:1293), so draft actions from the real CLI are probably never picked up; not tested live. When fixing it, require absolute targets there too.
