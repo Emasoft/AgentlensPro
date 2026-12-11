@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-11T02:18:02+0100
+updated: 2026-12-11T02:29:01+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -55,3 +55,4 @@ When only user-gated work remains, say so plainly and list the cards. The Stop h
 2026-12-10 #45 follow-up: only absolute targets will select an untracked file, so a file written through a relative Bash path is no longer reviewed. To restore it, the CLI must resolve targets against the command directory. Draft code may read a.target only as a string (unverified).
 2026-12-11 #45 committed; issue not closed. Still sent by design: a design_dev draft named in a proposal reply, written or not (draftCandidates). New bug found by reading code: draftCandidates and draftsNamed accept a.target only as a string, but the CLI emits { path } (reviewGateTriggers.ts:1293), so draft actions from the real CLI are probably never picked up; not tested live. When fixing it, require absolute targets there too.
 2026-12-11 owed: rewrite the draft test in tests/untracked-scope.test.ts as a proposal turn (it never runs the draft section), after the issue 49 agent is done with the mod. Paste the tool contract verbatim into later worker prompts. Full suite must pass before any push.
+2026-12-11 owed before push: read writtenPaths and the reviewSupervisor.ts change; #45 also drops touch/cp/mv writes and, inferred, files written by background workers; #47 false-block half (rm -rf /tmp/x; echo done) unchecked.
