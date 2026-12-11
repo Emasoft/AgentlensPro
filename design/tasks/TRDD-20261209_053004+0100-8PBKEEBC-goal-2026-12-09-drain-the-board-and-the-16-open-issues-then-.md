@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-11T09:04:22+0100
+updated: 2026-12-11T09:44:14+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -63,3 +63,4 @@ When only user-gated work remains, say so plainly and list the cards. The Stop h
 - 2026-12-11 USER (mid-turn): "check the github repo for issues.. many are reporting that the agents are not doing the review because they think the mod will spawn the fork agent, but the mod doesn't do that. fix." Asked how; USER chose "Agent forks on failure (Recommended)" = mod keeps reviewing itself and says so; when it cannot review a turn it orders the agent to spawn the review fork. Dispatched to the 49 mod worker together with its gaps; 39 gaps dispatched to a sonnet worker.
 - 2026-12-11 USER (mid-turn): "but why you need to wait for the caller agent to fork the review agent from itself? doesn't the claude code harness allows to fork an agent from a command/tool? and the mods can execute all tools directly, so it can handle the whole procedure programmatically. why trusting an agent to fork itself? just do it with the mod programmatically and ensure that the fork is made at every turn (except those that are exempted) and that the fork is of the called agent, so the cache will be preserved since the fork will reuse the exact context (plus the prompt). Or I'm missing something? ask the mods-expert and the advisor on this matter." The earlier choice 'Agent forks on failure' is ON HOLD pending the research.
 - 2026-12-11 Fork research returned (reports/mods-expert-developer-agent/20261211_083805+0100-mod-spawned-fork.md): main turns are already forked by the mod with $.model.fork. A probe's $.agent.call(Agent) was refused by the auto-mode classifier as Auto-Mode Bypass; the same probe hook then launched the same fork with $.agent.spawn, which nothing stopped. That route must not be used without an owner decision. Untested option for subagent turns: $.model.complete({from:{agentId}}).
+- 2026-12-11 issue 39 fix committed locally (check-types 0, new tests 14 pass, reviewGate 234 pass, ubs 0 critical). Owed: scanTranscriptLines still credits a refused REVIEW spawn; the returning sidecar unreadable at the earlier return is still covered.
