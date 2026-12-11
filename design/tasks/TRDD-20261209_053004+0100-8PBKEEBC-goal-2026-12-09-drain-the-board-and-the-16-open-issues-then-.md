@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-11T10:02:45+0100
+updated: 2026-12-11T10:31:46+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -44,6 +44,7 @@ USER goal (verbatim, /goal 2026-12-09): complete all TRDD tasks, and fix all the
 
 ### End state
 When only user-gated work remains, say so plainly and list the cards. The Stop hook may not be satisfied by closing unfinished work.
+Resume note 2026-12-11: USER ordered release, publish, install, then a test run. Release 2.37.1 (review mod 0.8.2): bump committed 2adae8a5; gates running; publish.yml verify step (JX7DI01O) being fixed by a worker; then git-cliff changelog, one push of main, one tag. Committed fixes: #39 daec0e6a (two holes: unreadable returning sidecar; main gate credits a refused REVIEW spawn), #49 7a24fadb (6-stop limit kept; timeout may let a retry through), #45, #52/#48 partial. Ships unread: the writtenPaths and reviewSupervisor changes. Open question to USER: drop the real-fork-agent idea and 'Agent forks on failure'? Spawning via $.agent.spawn is not allowed without a USER decision. No issue closed yet.
 
 ## Approval log
 
