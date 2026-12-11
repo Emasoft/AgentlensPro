@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-11T10:31:46+0100
+updated: 2026-12-11T23:04:34+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -67,3 +67,4 @@ Resume note 2026-12-11: USER ordered release, publish, install, then a test run.
 - 2026-12-11 issue 39 fix committed locally (check-types 0, new tests 14 pass, reviewGate 234 pass, ubs 0 critical). Owed: scanTranscriptLines still credits a refused REVIEW spawn; the returning sidecar unreadable at the earlier return is still covered.
 - 2026-12-11 issue 49 fix committed locally (46 mod tests in 5 files pass, validate 0, ubs 0 critical; full suite not run). Owed: a gate timeout with the review still running may let an identical handback retry through (inferred); tsc error in tests/pricing-overrides.test.ts line 344 reported by the worker.
 - 2026-12-11 USER (mid-turn): "then relase, publish and install the new version with the fixes, so you can do a test run of the real updated agentlenspro"
+- 2026-12-11 owed-checks worker (report reports_dev/sonnet-worker/20261211_224754+0100-owed-checks.md, not re-verified by main except line 1272): (1) DEFECT, small: fastedit create --content-file SRC DST sends the text of the untracked SRC (reviewGateTriggers.ts:1272 takes the first non-dash arg after the verb). cp/mv/touch/tee, relative-path and worker-written untracked files are listed by name only (the cost of the 45 fix). draftsNamed/draftCandidates take only string targets (register.js:1087,1100), pre-existing. (2) UNCLEAR: the supervisor stand-down is silent whenever the mod hook ran but did not review (continuation limit, repeat or not-significant skip, janitor turn); a stale summary promptId on UserPromptSubmit unmeasured. (3) 47: the guard blocks the reproducer; separate DEFECT in the user-level guard (outside the repo): (rm -rf ...), { rm -rf ...; }, sudo rm -rf, bash -c and $(rm -rf ...) are allowed (guard line 505). Release 2.37.1: second full unit run failed 5 tests at host load about 490 (cliDispatch, ingestEndToEnd, testDataCap timeouts and 2 unread), first run 2 timing failures that passed alone; no clean full run yet.
