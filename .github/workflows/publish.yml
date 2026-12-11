@@ -454,11 +454,46 @@ jobs:
           fi
           want="sha512-$(openssl dgst -sha512 -binary "${tgz[0]}" | openssl base64 -A)"
           got=""
+          # SHOW WHY A LOOKUP FAILED, AND KEEP READING dist.integrity (TRDD-JX7DI01O).
+          #
+          # The 2.37.0 publish: every `npm view` returned nothing for about 6.5 minutes, so the
+          # 5 × 15 s window below gave up, then the tarball URL answered 404 until the 10 minute budget
+          # ran out, and the step went red on a publish that had succeeded (the registry serves that
+          # integrity today). `2>/dev/null` had also discarded the one line saying why each lookup
+          # failed. So npm's stderr goes to a file whose error lines are printed, and the 10 minute
+          # tarball loop below reads dist.integrity again on every pass while it is still empty.
+          npm_err=$(mktemp)
+          trap 'rm -f -- "$npm_err"' EXIT
+          # One bounded read of dist.integrity into $got ($1 = timeout in seconds); returns 1 and
+          # leaves $got empty when it is not readable yet. npm's own exit status is taken before the
+          # emptiness test, so an exit 0 with no output and a timeout (124) are told apart in the log.
+          read_integrity() {
+            local rc=0 why
+            got=$(timeout -k 1s "${1}s" npm view "$SPEC" dist.integrity "${view_args[@]}" 2>"$npm_err") || rc=$?
+            if [[ "$rc" -ne 0 || -z "$got" ]]; then
+              got=""
+              # The FIRST two non-empty lines, not the last: measured with npm 11.20.0 on a missing
+              # version, stderr was 8 lines and the last was "npm error A complete log of this run can be
+              # found in: <path>", which says nothing about the cause; the first two are the error code
+              # and its reason ("npm error code E404" / "npm error 404 No match found for version ...").
+              why=$(awk 'NF && !/A complete log of this run/ { s = s (n++ ? " | " : "") $0; if (n == 2) exit } END { print s }' "$npm_err")
+              # npm's text sits mid-line after a prefix, so it can never start a line with "::" (a workflow command).
+              echo "npm view dist.integrity: exit $rc, npm error: ${why:-(no stderr)}"
+              return 1
+            fi
+          }
+          # Compare a non-empty $got with $want; a mismatch fails the step at once, wherever it was read.
+          check_integrity() {
+            if [ "$got" != "$want" ]; then
+              echo "::error::registry integrity mismatch for $SPEC: registry integrity did not match the verified local tarball"
+              exit 1
+            fi
+            echo "registry integrity OK: $SPEC dist.integrity matches the verified local tarball"
+          }
           for i in 1 2 3 4 5; do
-            if got=$(timeout -k 1s 10s npm view "$SPEC" dist.integrity "${view_args[@]}" 2>/dev/null) && [[ -n "$got" ]]; then
+            if read_integrity 10; then
               break
             fi
-            got=""
             echo "dist.integrity not readable yet (attempt $i/5) — registry propagation"
             if [[ "$i" -lt 5 ]]; then sleep 15; fi
           done
@@ -467,12 +502,9 @@ jobs:
             # step goes red only if the CDN download below also fails, i.e. when nothing at all is
             # proven (a re-run dies on cannot-republish). A downloaded-file sha512 below still proves
             # the bytes if the CDN serves them.
-            echo "::warning::$SPEC dist.integrity was not readable after 5 attempts — registry integrity NOT verified from metadata; the downloaded tarball is still hash-checked below if the CDN serves it"
-          elif [ "$got" != "$want" ]; then
-            echo "::error::registry integrity mismatch for $SPEC: registry integrity did not match the verified local tarball"
-            exit 1
+            echo "::warning::$SPEC dist.integrity was not readable after 5 attempts — registry integrity NOT verified from metadata yet; it is read again on every pass of the tarball loop below, and the downloaded tarball is still hash-checked below if the CDN serves it"
           else
-            echo "registry integrity OK: $SPEC dist.integrity matches the verified local tarball"
+            check_integrity
           fi
           # Allow 600 seconds to start and complete retries, plus up to 1s for npm's kill grace.
           # v2.33.1 (2026-09-01) measured the old 10 × 20 s budget as too short: the tarball returned
@@ -483,12 +515,25 @@ jobs:
           # reaction that IS destructive (a re-run that dies on cannot-republish).
           tmpdir=$(mktemp -d)
           published="$tmpdir/published.tgz"
-          trap 'rm -f -- "$published"; rmdir -- "$tmpdir"' EXIT
+          # This trap replaces the one above, so it removes $npm_err too.
+          trap 'rm -f -- "$published" "$npm_err"; rmdir -- "$tmpdir"' EXIT
           url=""
           deadline=$((SECONDS + 600))
           for ((i = 1; i <= 30; i++)); do
             left=$((deadline - SECONDS))
             if [[ "$left" -le 0 ]]; then break; fi
+            # Read dist.integrity again on every pass while it is still empty (the 2.37.0 run above):
+            # metadata that appears after the 5-attempt window still proves the bytes, and a wrong
+            # value fails at once. It runs whether or not the URL is known, because the tail of that
+            # run was a known URL answering 404.
+            if [[ -z "$got" ]]; then
+              lookup=$((left < 10 ? left : 10))
+              if read_integrity "$lookup"; then
+                check_integrity
+              fi
+              left=$((deadline - SECONDS))
+              if [[ "$left" -le 0 ]]; then break; fi
+            fi
             if [[ -z "$url" ]]; then
               lookup=$((left < 10 ? left : 10))
               if ! url=$(timeout -k 1s "${lookup}s" npm view "$SPEC" dist.tarball "${view_args[@]}" 2>/dev/null) || [[ "$url" != "$expected_url" ]]; then
