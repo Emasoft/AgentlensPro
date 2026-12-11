@@ -4,7 +4,7 @@ title: Goal 2026-12-09 - drain the board and the 16 open issues then release
 column: dev
 status: tasked
 created: 2026-12-09T05:30:04+0100
-updated: 2026-12-11T07:48:22+0100
+updated: 2026-12-11T07:59:18+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -61,3 +61,4 @@ When only user-gated work remains, say so plainly and list the cards. The Stop h
 2026-12-11 correction: issue 43 ask 2 does NOT depend on 39 (only its repeat trigger is 39). Gaps to fix before committing 39 and 49: (1) reviewGate.ts:673 accepts a tool-use-id match alone; (2) workerReviewedUntil does not exclude a denied REVIEW spawn; (3) register.js !res.ok returns before st.open = false; (4) wording says blocked once and a harness failure never blocks (register.js:71 and 2190, README:118), and omits that after a gate failure later handbacks in that turn pass unreviewed.
 - 2026-12-11 USER answered the question 'resume the goal (fix 39/49, test, validate, commit locally, continue; nothing pushed)?' with: "Resume, drop rule (Recommended)" (drop = README rule 'A correction is not a new approval').
 - 2026-12-11 USER (mid-turn): "check the github repo for issues.. many are reporting that the agents are not doing the review because they think the mod will spawn the fork agent, but the mod doesn't do that. fix." Asked how; USER chose "Agent forks on failure (Recommended)" = mod keeps reviewing itself and says so; when it cannot review a turn it orders the agent to spawn the review fork. Dispatched to the 49 mod worker together with its gaps; 39 gaps dispatched to a sonnet worker.
+- 2026-12-11 USER (mid-turn): "but why you need to wait for the caller agent to fork the review agent from itself? doesn't the claude code harness allows to fork an agent from a command/tool? and the mods can execute all tools directly, so it can handle the whole procedure programmatically. why trusting an agent to fork itself? just do it with the mod programmatically and ensure that the fork is made at every turn (except those that are exempted) and that the fork is of the called agent, so the cache will be preserved since the fork will reuse the exact context (plus the prompt). Or I'm missing something? ask the mods-expert and the advisor on this matter." The earlier choice 'Agent forks on failure' is ON HOLD pending the research.
