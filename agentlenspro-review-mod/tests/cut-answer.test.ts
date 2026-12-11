@@ -12,7 +12,7 @@ import type { Rig } from './rig'
 const CAP = 10000
 const LINE = `[review answer cut at the output limit of ${CAP} tokens; findings after the cut are missing]`
 const INTERRUPTED = '[AGENTLENSPRO-REVIEW-REPORT] (run by the harness, interrupted turn)\n'
-const BLOCKED = 'subagent worker agent-7: the subagent was blocked once with these findings (verdict BLOCK))\n'
+const BLOCKED = 'subagent worker agent-7: the subagent was blocked with these findings (verdict BLOCK); its revised stop is reviewed again)\n'
 const blockOf = (r: unknown) => (r as { block?: string } | undefined)?.block
 const AGENT_STOP = { ...ENVELOPE, stop_hook_active: false, agent_id: 'agent-7', agent_type: 'worker', agent_transcript_path: `${CWD}/agent-7.jsonl`, last_assistant_message: 'done' }
 

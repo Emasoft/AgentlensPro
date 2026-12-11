@@ -118,7 +118,7 @@ test('#37: a PASS with PARENT-VERIFY and SHOULD-FIX holds with both findings', a
   seen.completeAnswer = { text: report, outputTokens: 100 }
   const r = await $.classic.SubagentStop(AGENT_STOP)
   const block = (r as { block?: string } | undefined)?.block ?? ''
-  expect(block).toContain('the subagent was held once to answer these findings (verdict PASS)')
+  expect(block).toContain('the subagent was held to answer these findings (verdict PASS); its revised stop is reviewed again')
   expect(block).toContain(report)
 })
 
@@ -129,7 +129,7 @@ test('#37: a BLOCK verdict holds even without a holding finding', async ($, on) 
   seen.completeAnswer = { text: report, outputTokens: 100 }
   const r = await $.classic.SubagentStop(AGENT_STOP)
   const block = (r as { block?: string } | undefined)?.block ?? ''
-  expect(block).toContain('the subagent was blocked once with these findings (verdict BLOCK)')
+  expect(block).toContain('the subagent was blocked with these findings (verdict BLOCK); its revised stop is reviewed again')
   expect(block).toContain(report)
 })
 

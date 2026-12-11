@@ -108,13 +108,18 @@ that tool (the usual end of an interactive background agent).
    characters; a long tool result keeps its head and its tail) and the git context. Not `$.model.fork`: a fork repeats
    the main thread's request. When that copy leaves messages out or cuts a part, the review prompt says what, and
    forbids stating as fact what the copy does not show (issue #21).
-3. A report with a BLOCKER or SHOULD-FIX holds the agent once so it can correct itself; a report with NITs only goes to the parent and does not hold it. An agent that ends with text is
-   held once and reads the report as `Stop hook feedback`. An agent that reports with `SubagentHandback` has
-   that call refused once: it reads the report as the tool's error, fixes or rejects each finding, and calls
-   `SubagentHandback` again, which goes through (a SubagentStop block would come too late for it: Claude Code
-   discards a block after a turn that ended on a tool result, measured on 2.1.325). Its SubagentStop is reviewed
-   again only if it did something new after the refusal, and that review is not blocking. A clean PASS does not
-   block. A harness failure never blocks the subagent.
+3. A report with a BLOCKER or SHOULD-FIX holds the agent so it can correct itself; a report with NITs only goes to the parent and does not hold it. An agent that ends with text is
+   held and reads the report as `Stop hook feedback`. An agent that reports with `SubagentHandback` has
+   that call refused: it reads the report as the tool's error, fixes or rejects each finding, and calls
+   `SubagentHandback` again (a SubagentStop block would come too late for it: Claude Code discards a block after a
+   turn that ended on a tool result, measured on 2.1.325). Every revised stop or handback is reviewed again and held
+   or refused while such a finding remains, with no round cap (issue #49, see Limits); one with nothing new since its
+   last review goes through unreviewed, and the parent is told once when that review had held it. The SubagentStop after a handback is reviewed again only if the agent did
+   something new, and that review is not blocking. A clean PASS does not block. A review that cannot run (a failed
+   model call, messages that cannot be read, no review slot) never blocks the subagent: the parent is told the turn
+   was NOT reviewed. A failure of the gate hook itself (a throw or an overrun of its time budget, TRDD-3NSOOE3F) blocks
+   the stop once, or refuses the `SubagentHandback` once, per agent turn; the handback called again after that refusal
+   is reviewed as usual, and only a second failure of the gate in that turn lets it through.
 4. Every report, and a note for every subagent turn the harness did not review, is injected into the parent's
    next prompt, tagged `subagent <type> <id>`. The usage table is shown to the user only.
 5. The coloured copy is written to `<cwd>/.claude/tmp/agentlenspro-review-mod/<session_id>__<agent_id>.txt`, and
@@ -126,16 +131,24 @@ mod's own main-review forks included, and internal agents) or of a janitor agent
 `$.agent.list()` does not name, pass untouched. (b) While any review is calling the model, a SubagentStop of a loop
 that `$.agent.list()` does not name passes untouched; real agents, siblings of a fan-out included, are listed and
 reviewed. (c) A last message that opens with a review or measure report heading or with `VERDICT:`, or an agent
-whose first prompt is `ROLE: REVIEW` or `ROLE: MEASURE`, is not reviewed. (d) At most 2 reviews per agent turn, and
-at most 2 subagent reviews in flight: the others wait their turn in arrival order, and a turn that waits more than
-10 minutes is handed to the parent to review. Reviews themselves are completions, which fire no SubagentStop, so a
-review cannot start another; guards (a), (b) and (c) each alone keep a main review's own fork from being reviewed,
-and (d) alone bounds it to 2 reviews.
+whose first prompt is `ROLE: REVIEW` or `ROLE: MEASURE`, is not reviewed. (d) At most 2 subagent reviews in flight:
+the others wait their turn in arrival order, and a turn that waits more than 10 minutes is handed to the parent to
+review. Reviews themselves are completions, which fire no SubagentStop, so a review cannot start another; guards (a),
+(b) and (c) each alone keep a main review's own fork from being reviewed. Up to 0.8.1, (d) also capped a subagent
+turn at 2 reviews, which alone bounded that case too; issue #49 removed the cap.
 ## Limits
 
 - No round cap on a main turn (0.8.0, owner 2026-11-29: "Review again, no cap"): every stop with new output gets its
-  own immediate review, however many rounds. Subagent turns keep their cap of 2 reviews. Rounds that call tools are
-  bounded by nothing: each is a paid review (owner, "Keep no cap").
+  own immediate review, however many rounds. No round cap on a subagent turn either (issue #49, owner: "none of such
+  limits should exist"; up to 0.8.1 a subagent turn got 2 reviews and then "cap of 2 review rounds reached"): every
+  new state of its turn is reviewed, and held or refused while a BLOCKER or SHOULD-FIX remains. The cycle ends on a
+  report with neither (a PASS with only NITs or PARENT-VERIFY items included); on a stop or handback with nothing new
+  since its last review (no new tool use, the same final message or report), which goes through, and when that review
+  held the agent the parent is told once that its findings stay open; on a review that cannot run (a review whose
+  model call failed is not retried until the turn changes, and a turn whose review slot wait ran out gets no more reviews), which the
+  parent is told as NOT reviewed; or when the user or the parent stops the agent. Rounds that call tools are bounded
+  by nothing: each is a paid review (owner, "Keep no cap"), so a subagent and its reviewer that keep disagreeing loop
+  until one of those happens; an unattended background agent has only the first three.
 - Nothing is deferred (0.8.0, owner 2026-11-29: "no deferred adversarial reviews must be allowed. either is done or not
   done"): a review deferred to a later stop forks after the next turn changed the context and writes the whole of it
   into the cache again. A review that cannot run (no transcript path, a failed scan, a failed fork, an exception) is
@@ -237,6 +250,10 @@ The mod is to ship inside the agentlenspro npm package and load through `CLAUDE_
 setup is to write.
 
 ## Changes
+
+### Unreleased (issue #49)
+
+No round cap on a subagent turn (owner: "none of such limits should exist"). `SUBAGENT_MAX_ROUNDS` (2) is gone: a subagent turn past its second review is no longer let through with "cap of 2 review rounds reached", and a refused `SubagentHandback` no longer lets the next handback through unreviewed. Every new state of the turn is reviewed and held or refused while a BLOCKER or SHOULD-FIX remains; a stop or handback with nothing new since its last review is not reviewed again, and when that review had held the agent the parent is told once that its findings stay open; a subagent review whose model call failed is not retried until the turn changes (the cap had bounded those retries too; a failed scan or a thrown error is still retried at the next stop). The once-per-turn failure blocks (TRDD-3NSOOE3F), the no-harness-review bound (`VETO_BLOCK_MAX`) and the continuation limit of a main turn (Claude Code itself overrides the ninth stop-hook block in a row) are unchanged; past that limit a BLOCK report is told at the next prompt but not enforced at the next stop, as before. Two fixes found in its review: a subagent review whose model call failed now clears the hold of the review before it, so the parent is no longer told that an agent which did change "went on with nothing new" (the NOT REVIEWED note says instead that the earlier findings were not checked again); and a `SubagentHandback` refused once for a failure of the gate hook no longer lets every later handback of that agent turn through unreviewed: the refusal forgets the state its review may already have recorded, the handback called again is reviewed as usual, and only a second failure of the gate in that turn is let through. The subagent report headers no longer say "blocked once" or "held once". New tests: `tests/subagent-rounds.test.ts`, and in `tests/gate-catch.test.ts` one handback test rewritten and two added.
 
 ### 0.8.1
 

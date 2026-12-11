@@ -21,7 +21,7 @@ import { expect, test } from "claude-code/testing"
 import type { Engine } from "claude-code/testing"
 // @ts-expect-error -- the hooks module is plain JavaScript, with no declarations for the type-check to read
 import { register } from "../hooks/register.js"
-import { CWD, SESSION } from "./rig"
+import { BLOCK_REPORT, CWD, SESSION } from "./rig"
 
 type Failure = { kind: "throw" | "timeout"; message?: string; budget: number }
 type Next = ((e: unknown) => Promise<unknown>) & { error?: Failure; called?: boolean }
@@ -69,6 +69,24 @@ function fakeApi(opts: { uiThrows?: boolean; agents?: string[] } = {}): Api {
     session: { messages: async () => [], cwd: async () => CWD, id: async () => SESSION },
   }
   return { api, writes, statuses }
+}
+// A $ on which the handback gate runs a whole subagent review (issue #49 review finding): the agent is listed, its messages
+// are one prompt, the scanner finds no work or proposal, git reports no work tree, the review completion answers a BLOCK
+// report, and the session state takes the stored report. `completions` holds the prompt of every completion.
+function reviewApi(agentId: string, opts: { logThrows?: boolean } = {}): { api: unknown; completions: string[] } {
+  const completions: string[] = []
+  const usage = { input_tokens: 100, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  const verdict = JSON.stringify({ scan: { readable: true }, work: null, proposal: false, proposalIndex: -1, reasons: [] })
+  const api = {
+    ui: { log: () => { if (opts.logThrows) throw new Error("log gone (test)") }, status: () => {} },
+    fs: { exists: async () => true, write: async () => {}, read: async () => "", stat: async () => ({ kind: "other", size: 0, mtimeMs: 0, isLink: false }) },
+    agent: { list: async () => [{ id: agentId, description: "a worker", type: "general-purpose", status: "running" }] },
+    session: { messages: async () => [{ role: "user", text: "fix src/b.ts", toolUses: [] }], cwd: async () => CWD, id: async () => SESSION, model: async () => "claude-opus-5" },
+    process: { run: async (argv: string[]) => ({ exitCode: argv[0] === "agentlenspro" ? 0 : 1, stdout: argv[0] === "agentlenspro" ? verdict : "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false }) },
+    model: { complete: async (req: { prompt: unknown }) => { completions.push(String(req.prompt)); return { isAnswered: true, text: BLOCK_REPORT, usage } } },
+    state: { get: async () => ({ value: undefined, version: 0 }), set: async () => ({ isSet: true, version: 1 }) },
+  }
+  return { api, completions }
 }
 const throwing = new Proxy({}, { get: () => { throw new Error("engine gone (test)") } })
 const pending = (): unknown => new Proxy(function () {}, { get: () => pending(), apply: () => new Promise(() => {}) })
@@ -170,7 +188,7 @@ test("SubagentStop, an untyped agent (a review fork) or a report is never blocke
   expect(blockOf(await caught("classic.SubagentStop")(ok.api, { ...subagentStopEvent("rep-1"), last_assistant_message: "VERDICT: PASS" }, nextOf(failed("x"), false)))).toBe(null)
 })
 
-test("SubagentHandback, failure before the hook decided: refused once naming the error, then accepted", async () => {
+test("SubagentHandback, failure before the hook decided: refused once naming the error; the call made again runs the hook, and a second failure is let through", async () => {
   const { hook, caught } = hooksOf()
   const e = handbackEvent("agent-hb")
   const ok = fakeApi({ agents: ["agent-hb", "agent-hb-t"] })
@@ -178,14 +196,52 @@ test("SubagentHandback, failure before the hook decided: refused once naming the
   expect(message).toBe("ui gone (test)")
   const deny = denyOf(await caught("tool.call")(ok.api, e, nextOf(failed(message), false))) ?? ""
   expect(deny).toContain("could not run (the SubagentHandback hook of this mod failed (throw: ui gone (test)))")
-  expect(denyOf(await caught("tool.call")(ok.api, e, nextOf(failed("again (test)"), false)))).toBe(null)
-  // The retried handback passes the hook before anything that can fail.
-  expect(denyOf(await hook("tool.call")(fakeApi({ uiThrows: true, agents: ["agent-hb"] }).api, e, nextOf()))).toBe(null)
+  expect(deny).toContain("The harness reviews that call as usual")
+  // Issue #49 review finding: the handback called again runs the hook as usual (up to the fix the hook returned at once on
+  // the failure bound, st.denied, before anything that can fail). Here the gate fails on it again, and the catch lets it
+  // through: one failure refusal per agent turn.
+  const again = await failureOf(hook("tool.call")(fakeApi({ uiThrows: true, agents: ["agent-hb"] }).api, e, nextOf()))
+  expect(again).toBe("ui gone (test)")
+  expect(denyOf(await caught("tool.call")(ok.api, e, nextOf(failed(again), false)))).toBe(null)
   // An overrun of another agent: refused the same way. An agent $.agent.list() does not name is never refused.
   const t = handbackEvent("agent-hb-t")
   void hook("tool.call")(hanging, t, nextOf())
   expect(denyOf(await caught("tool.call")(ok.api, t, nextOf(failed("", "timeout"), false))) ?? "").toContain("the SubagentHandback hook of this mod failed (timeout)")
   expect(denyOf(await caught("tool.call")(ok.api, handbackEvent("not-listed"), nextOf(failed("x"), false)))).toBe(null)
+})
+
+// Issue #49 review finding: after the one failure refusal, the handback called again is REVIEWED, and refused for the
+// findings of that review. Up to the fix the hook returned at once on st.denied, so this call (and every later handback of
+// the turn) went through with no review: no completion ran and no deny came. reviewApi carries every $ call such a review makes.
+test("SubagentHandback, after a failure refusal: the handback called again is reviewed and refused for its BLOCKER", async () => {
+  const { hook, caught } = hooksOf()
+  const e = handbackEvent("agent-hb-retry")
+  const ok = fakeApi({ agents: ["agent-hb-retry"] })
+  const message = await failureOf(hook("tool.call")(fakeApi({ uiThrows: true, agents: ["agent-hb-retry"] }).api, e, nextOf()))
+  expect(denyOf(await caught("tool.call")(ok.api, e, nextOf(failed(message), false))) ?? "").toContain("was refused once")
+  const review = reviewApi("agent-hb-retry")
+  const deny = denyOf(await hook("tool.call")(review.api, e, nextOf())) ?? ""
+  expect(review.completions.length).toBe(1)
+  expect(deny).toContain("The review of your turn has findings, BLOCKERS among them")
+  expect(deny).toContain(BLOCK_REPORT)
+})
+
+// Issue #49 review finding, the late case: the gate fails AFTER its review ran and recorded the state as seen (here every
+// $.ui.log throws, the first one after the verdict, so the report never reaches the agent). The handback called again with
+// the same report must still be reviewed, as the deny text says. Up to that fix it matched the seen state and went through
+// with no review: one completion in all and no deny.
+test("SubagentHandback, a failure after the review ran: the handback called again is still reviewed", async () => {
+  const { hook, caught } = hooksOf()
+  const e = handbackEvent("agent-hb-late")
+  const ok = fakeApi({ agents: ["agent-hb-late"] })
+  const late = reviewApi("agent-hb-late", { logThrows: true })
+  const message = await failureOf(hook("tool.call")(late.api, e, nextOf()))
+  expect(late.completions.length).toBe(1)
+  expect(denyOf(await caught("tool.call")(ok.api, e, nextOf(failed(message), false))) ?? "").toContain("was refused once")
+  const review = reviewApi("agent-hb-late")
+  const deny = denyOf(await hook("tool.call")(review.api, e, nextOf())) ?? ""
+  expect(review.completions.length).toBe(1)
+  expect(deny).toContain("The review of your turn has findings, BLOCKERS among them")
 })
 
 test("SubagentHandback, failure after the hook called next: the tool result stands", async () => {

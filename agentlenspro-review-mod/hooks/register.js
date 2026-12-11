@@ -32,7 +32,7 @@
 // prompt, and re-checked by the next Stop: an unaddressed BLOCK blocks there.
 // (`$.prompt.submit` is not used: after an abort with no user input it is dropped, probe E6.)
 //
-// LIMITS (0.8.0, TRDD-IB3SE3R5). No round cap on a main turn and NO deferral: a turn is reviewed at its own stop or
+// LIMITS (0.8.0, TRDD-IB3SE3R5; issue #49). No round cap on a main turn or a subagent turn, and NO deferral: a turn is reviewed at its own stop or
 // marked NOT REVIEWED. A review that fails is retried once on the same stop when the hook budget leaves room (a fork
 // already retries an API error once); a turn still not reviewed is blocked ONCE with the no-harness-review text, which
 // lets an agentlenspro gate with the veto (TRDD-BFF6P9Z3) run for it. After CONTINUATION_LIMIT stops in a row with no
@@ -62,28 +62,33 @@
 // subagent turn stop. that would become an infinite recursion of reviews. be careful."; "once it is been printed on
 // screen, it can be deleted."). A typed subagent's turn (Agent-tool forks included) is reviewed with $.model.complete on
 // the pinned COMPLETION_MODEL over that agent's own messages, measuring when its last message carries the proposal line.
-// An agent that ends with text is reviewed at classic.SubagentStop: a report with a BLOCKER or SHOULD-FIX holds it once (it continues
+// An agent that ends with text is reviewed at classic.SubagentStop: a report with a BLOCKER or SHOULD-FIX holds it (it continues
 // and reads "Stop hook feedback"). An agent that reports with SubagentHandback is reviewed at that tool call (tool.call):
-// a report with a BLOCKER or SHOULD-FIX refuses the call once, the agent reads it as the tool's error and can fix or reject each finding,
-// and its retried handback goes through (the engine discards a SubagentStop block after a turn that ended on a tool
-// result, measured live, so the stop is too late for it). A clean PASS or a NIT-only PASS does not hold it (TRDD-U38HC114); a harness failure never blocks.
+// a report with a BLOCKER or SHOULD-FIX refuses the call, the agent reads it as the tool's error and can fix or reject each finding,
+// and its revised handback is reviewed again (the engine discards a SubagentStop block after a turn that ended on a tool
+// result, measured live, so the stop is too late for it). Every new state of the turn is reviewed and held or refused while
+// such a finding remains: no round cap (issue #49); a state with nothing new since its last review is not reviewed again.
+// A clean PASS or a NIT-only PASS does not hold it (TRDD-U38HC114). A review that cannot run (a failed model call, messages
+// that cannot be read, no review slot) never holds it: the parent is told the turn was NOT reviewed. A failure of the gate
+// hook itself (a throw or an overrun, TRDD-3NSOOE3F) blocks the stop once or refuses the handback once per agent turn, and
+// the handback called again after that refusal is reviewed as usual.
 // Every report, and a note for every turn it did not review, also goes to the parent's next prompt.submit. The coloured
 // copy goes to <cwd>/.claude/tmp/agentlenspro-review-mod/<session_id>__<agent_id>.txt, which show.py, registered on
 // SubagentStop too, prints in that subagent's view and deletes. Reviews are completions, which fire no SubagentStop, so a
 // review cannot start another. Four recursion guards keep a main review's own fork from being reviewed (measured each
 // alone, test061/alone.mjs: (a) and (c) alone stop it; (b) alone stops it while the fork call is open, which is when its
-// SubagentStop fires; (d) alone bounds it to SUBAGENT_MAX_ROUNDS reviews): (a) no agent
+// SubagentStop fires; (d), a per-agent round cap until issue #49 removed it, alone bounded it to 2 reviews): (a) no agent
 // id, agent_type "" (every $.model.fork), a loop $.agent.list() does not name (at a handback) or a janitor agent;
 // (b) reentrancy: a stop of an unlisted loop while any review calls the model; (c) a report-shaped last message or
-// a ROLE: REVIEW/MEASURE prompt; (d) SUBAGENT_MAX_ROUNDS reviews per agent turn, and MAX_CONCURRENT_SUBAGENT_REVIEWS review slots
+// a ROLE: REVIEW/MEASURE prompt; (d) MAX_CONCURRENT_SUBAGENT_REVIEWS review slots
 // (a FIFO wait, handed to the parent after SLOT_WAIT_MS). See SUBAGENT REVIEW.
 
 import { atom, read, update } from "claude-code"
 
 // TRDD-IB3SE3R5 (owner 2026-11-29: "Review again, no cap"): a MAIN turn has no round cap; every stop that needs a review gets
 // its own immediate fork review, because a review deferred to a later stop loses the warm cache the fork reads ("either is
-// done or not done"). The cap stays for subagent turns: SUBAGENT_MAX_ROUNDS reviews of one agent turn.
-const SUBAGENT_MAX_ROUNDS = 2
+// done or not done"). Issue #49 (owner: "none of such limits should exist") removed the subagent cap too (SUBAGENT_MAX_ROUNDS
+// = 2 up to 0.8.1): every new state of a subagent's turn is reviewed (gateSubagentTurn).
 // TRDD-IB3SE3R5 spec (4): Claude Code ends a run of stop-hook continuations at 8 in a row (every stop hook counts; a tool
 // call resets the count). After 6 consecutive main stops with no tool call between (margin 2) this mod hands nothing back:
 // the report waits for the next prompt and the user is told (quietStops, classic.Stop, turn.step). Measured live 2026-11-29 on
@@ -120,7 +125,7 @@ const MAX_ASSUMPTIONS = 8
 const pendingAtom = atom({ plugin: "agentlenspro-review-mod", key: "pendingReview" }, null)
 // The head of that injection: the agent must know it is the harness review of its own previous turn, and what to do.
 // 0.6.0: the same store also carries the reviews of SUBAGENT turns, each tagged "subagent <type> <id>" in its report header.
-const REVIEW_HEAD = "[agentlenspro-review-mod] A harness adversarial review follows (the user sees it too): untagged reviews your PREVIOUS turn (\"interrupted turn\" = the user cut it short), \"subagent <type> <id>\" reviews that subagent's turn (its header says if it was blocked or held once, or its handback refused once), and a note says when a turn was not reviewed. Address every BLOCKER first, apply each finding or state why you reject it, and do not spawn a review fork."
+const REVIEW_HEAD = "[agentlenspro-review-mod] A harness adversarial review follows (the user sees it too): untagged reviews your PREVIOUS turn (\"interrupted turn\" = the user cut it short), \"subagent <type> <id>\" reviews that subagent's turn (its header says whether the subagent was blocked or held, or its handback refused, with those findings; a subagent is reviewed again at each revised stop or handback), and a note says when a turn was not reviewed. Address every BLOCKER first, apply each finding or state why you reject it, and do not spawn a review fork."
 // TRDD-RGF48XSW, increment 3b: the agentlenspro review-gate and review-supervisor settings hooks stand down for a turn only
 // when the main transcript shows, after that turn's prompt entry, the context this mod's prompt.submit added, known by a
 // string of it that starts with "[agentlenspro-review-mod]". So EVERY prompt.submit adds context (queued prompts too: they
@@ -1789,14 +1794,19 @@ const FIRST_PROMPT_MAX = 16000
 // The janitor's agents (`ai-maestro-janitor:*`, or the bare `janitor-*` form some sessions list): their writes are the
 // janitor's actions (owner order 2026-09-15, same exclusion as review-gate's JANITOR_AGENT_RE).
 const JANITOR_AGENT = /^(?:ai-maestro-janitor:|janitor-)/
-// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, display, decided, mine, caught } (the last three
-// for caughtSubagentStop, TRDD-3NSOOE3F: this stop decided and its block text, and the one failure block taken). It never touches the main
-// thread's roundsThisTurn, reviewedMark or debt; an entry goes at that agent's turn.complete (after its SubagentStop).
+// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, open, display, decided, mine, caught } (the last three
+// for caughtSubagentStop, TRDD-3NSOOE3F: this stop decided and its block text, and the one failure block taken). rounds is a
+// label for the review prompt and the status line, never a cap (issue #49); seen the fingerprint of the last state reviewed
+// (or whose review failed); denied the one failure refusal of the handback (read and set by caughtHandback only, never by
+// the handback hook, so a handback after that refusal is still reviewed); quiet: the slot wait ran out, so this turn's
+// reviews ended; open: the review of the state in `seen` held the agent and the parent was not yet told that its findings
+// stay open (cleared whenever `seen` changes, and once the parent is told). It never touches
+// the main thread's roundsThisTurn, reviewedMark or debt; an entry goes at that agent's turn.complete (after its SubagentStop).
 const agentState = new Map()
 function agentStateOf(id) {
   let st = agentState.get(id)
   if (!st) {
-    st = { rounds: 0, seen: null, blocked: false, denied: false, quiet: false, display: [], decided: false, mine: null, caught: false }
+    st = { rounds: 0, seen: null, blocked: false, denied: false, quiet: false, open: false, display: [], decided: false, mine: null, caught: false }
     agentState.set(id, st)
   }
   return st
@@ -2036,7 +2046,8 @@ function syntheticTranscript(rows) {
 }
 
 // A subagent stop the harness does not review: shown to the user, and the parent is told with its next prompt. Never a
-// block: a harness failure, a cap or a skip is not something the subagent can act on.
+// block: a review that could not run, or a skip, is not something the subagent can act on. (A failure of the gate hook
+// itself is caughtSubagentStop's and caughtHandback's, which block or refuse once per agent turn.)
 async function skipSubagent($, sink, tag, why) {
   note($, sink, "yellow", `[${tag}] NOT REVIEWED by the harness (the subagent was not blocked; the parent is told): ${why}`)
   $.ui.status(`review: ${tag} not reviewed — ${why}`)
@@ -2084,13 +2095,24 @@ async function gateSubagentTurn($, ctx, sink, st, tag) {
   if (turn === null) return null
   if (turn.why) { await skipSubagent($, sink, tag, turn.why); return null }
   // `seen` is null until this agent's turn was reviewed once: an agent with no work and no final message is still reviewed.
-  if (st.seen !== null && turn.seen === st.seen) return null
-  if (st.rounds >= SUBAGENT_MAX_ROUNDS) {
-    // Guard (d), per-agent half: at most SUBAGENT_MAX_ROUNDS reviews of one agent's turn. Noted once per new state of the turn.
-    st.seen = turn.seen
-    if (!st.quiet) await skipSubagent($, sink, tag, `cap of ${SUBAGENT_MAX_ROUNDS} review rounds reached for this agent's turn`)
+  // Nothing new since the last review: not reviewed again (no spinning on unchanged input, issue #49). When that review held
+  // the agent (st.open), its BLOCKER or SHOULD-FIX findings were neither fixed nor answered, so the parent is told once that
+  // the turn went on with them open, never silently (issue #49 review finding).
+  if (st.seen !== null && turn.seen === st.seen) {
+    if (st.open) {
+      st.open = false
+      await skipSubagent($, sink, tag, "it went on with nothing new after its last review held it, so the BLOCKER or SHOULD-FIX findings of that report are still open")
+    }
     return null
   }
+  // No round cap (issue #49, owner: "none of such limits should exist"; up to 0.8.1 SUBAGENT_MAX_ROUNDS = 2 ended the reviews
+  // of one agent turn and told the parent "cap of 2 review rounds reached"): every new state of the turn is reviewed. What
+  // ends the cycle: a report with no BLOCKER or SHOULD-FIX, a turn with nothing new since its last review (above), a review
+  // whose model call failed (reviewSubagent marks that state seen and tells the parent), the slot wait below (st.quiet), or
+  // a stop of the agent.
+  // A turn whose slot wait ran out or could not be set up: its reviews ended there and the parent was told once; its later
+  // stops pass untouched, so an unreachable reviewer is not waited on at every stop.
+  if (st.quiet) return null
   // Guard (d), slots: at most MAX_CONCURRENT_SUBAGENT_REVIEWS reviews in flight; the others wait in arrival order. A wait
   // past SLOT_WAIT_MS hands this turn to the parent instead (never a silent drop), and ends this turn's reviews.
   // A wait that cannot be set up (its timer refused) is handed to the parent the same way (TRDD-RGF48XSW): up to 0.7.13 that
@@ -2098,13 +2120,11 @@ async function gateSubagentTurn($, ctx, sink, st, tag) {
   let slot
   try { slot = await acquireSlot($, SLOT_WAIT_MS) } catch (err) {
     // The same state as a wait that ran out: this turn's reviews end here, and the parent is told once, not at every stop.
-    st.rounds = SUBAGENT_MAX_ROUNDS
     st.quiet = true
     await skipSubagent($, sink, tag, `its wait for a review slot could not be set up (${errText(err)}), so its review is queued to you: review its handback yourself`)
     return null
   }
   if (!slot) {
-    st.rounds = SUBAGENT_MAX_ROUNDS
     st.quiet = true
     await skipSubagent($, sink, tag, `no review slot freed within ${SLOT_WAIT_MS / 60000} min (${MAX_CONCURRENT_SUBAGENT_REVIEWS} subagent reviews run at a time), so its review is queued to you: review its handback yourself`)
     return null
@@ -2150,10 +2170,24 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     if (measured) calls.push(...measured.calls)
     const res = await runReview($, { interrupted: false, lastMessage, scan, measure: measured ? measured.text : null, pending: null, git, round: st.rounds, subject }, "review (subagent)")
     calls.push(...res.calls)
-    if (!res.ok) return await notReviewed(`the review failed (${res.why})`)
+    // Issue #49: st.seen and st.open describe ONE state, the last one this gate took up, so they change together, before the
+    // verdict is read. Until this fix a failed review advanced st.seen and left st.open as the review BEFORE it had set it,
+    // so the re-fired stop of the failed state read as "nothing new since a review that held it" and the parent was told
+    // the agent went on with nothing new, about a state that was new and that no review had seen.
+    const wasOpen = st.open
     st.seen = turn.seen
+    st.open = false
+    if (!res.ok) {
+      // Issue #49: with no round cap, nothing else would stop a stop re-fired on an unchanged turn from calling a reviewer that
+      // just failed, again and again (each call may wait SUBAGENT_TIMEOUT_MS). The failed state counts as seen: it is reviewed
+      // again only once the agent's turn changes, and the parent is told now, once. When the review before it had held the
+      // agent, the note also says that the findings of that review were not checked again.
+      return await notReviewed(`the review failed (${res.why}); it is not retried until this agent's turn changes${wasOpen ? "; the BLOCKER or SHOULD-FIX findings of the review before it were not checked again" : ""}`)
+    }
     const findings = res.block || hasFindings(res.text)
     const hold = res.block || hasHoldFindings(res.text)
+    // Issue #49: st.open, cleared above, is set again below only when this review holds the agent (at the deny or the
+    // block); gateSubagentTurn reads it when the agent goes on with nothing new, to tell the parent the findings stay open.
     // At a SubagentStop, an agent that ended with a SubagentHandback call has no final text (the event's message is ""),
     // and the engine DISCARDS a SubagentStop block after a turn that ended on a tool result: measured live 2026-11-14 on
     // 2.1.325, debug log "[end-turn] Stop hook block discarded (turn ended by tool result, no model re-invoke)", no "Stop
@@ -2162,10 +2196,12 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     const handedBack = !atHandback && ctx.eventMessage === null && lastMessage !== null
     const outcome = !findings ? "it passed with no findings"
       : !hold ? "it passed with non-holding findings: these findings are for its parent"
-      : atHandback ? "its SubagentHandback was refused once with these findings; it can fix each one or state why it rejects it, then hand back again"
+      : atHandback ? "its SubagentHandback was refused with these findings; it can fix each one or state why it rejects it, then hand back again, and the revised handback is reviewed again"
       : handedBack ? "it ended with SubagentHandback, which ends its run, so it was not blocked: these findings are for its parent"
-      : res.block ? "the subagent was blocked once with these findings (verdict BLOCK)"
-      : "the subagent was held once to answer these findings (verdict PASS)"
+      // Issue #49: no "once" here: with no round cap a report holds the agent each time a revised stop still has a BLOCKER or
+      // SHOULD-FIX, and a stop with nothing new is not reviewed again (the parent is told its findings stay open).
+      : res.block ? "the subagent was blocked with these findings (verdict BLOCK); its revised stop is reviewed again"
+      : "the subagent was held to answer these findings (verdict PASS); its revised stop is reviewed again"
     const report = `${measured ? measured.text + "\n\n" : ""}[AGENTLENSPRO-REVIEW-REPORT] (run by the harness, ${tag}: ${outcome})\n${res.text}`
     sink.add(plainReport(report))
     logLines($, plainReport(report).join("\n"), { to: "debug" })
@@ -2174,11 +2210,13 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     if (!hold) { $.ui.status(`review: ${tag} PASS with non-holding findings; they go to the parent`); return null }
     if (handedBack) { $.ui.status(`review: ${tag} has findings; it handed back, so they go to the parent`); return null }
     if (atHandback) {
-      $.ui.status(`review: ${tag} handback refused once (round ${st.rounds}/${SUBAGENT_MAX_ROUNDS})`)
-      return `[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state in your report why you reject it, then call SubagentHandback again (that call is accepted). Do not spawn a review fork.\n\n${report}`
+      st.open = true
+      $.ui.status(`review: ${tag} handback refused (round ${st.rounds})`)
+      return `[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state in your report why you reject it, then call SubagentHandback again: the harness reviews the revised handback. Do not spawn a review fork.\n\n${report}`
     }
     st.blocked = true
-    $.ui.status(`review: ${tag} ${res.block ? "blocked" : "held"} once (round ${st.rounds}/${SUBAGENT_MAX_ROUNDS})`)
+    st.open = true
+    $.ui.status(`review: ${tag} ${res.block ? "blocked" : "held"} (round ${st.rounds})`)
     return `[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state why you reject it, then finish. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`
   } catch (err) {
     return await notReviewed(errText(err))
@@ -2297,17 +2335,26 @@ async function caughtSubagentStop($, e, next) {
   return { ...(r || {}), block: [r && r.block, block].filter(Boolean).join("\n\n") }
 }
 
-// tool.call SubagentHandback. Refuses the call ONCE per agent turn: the bound is the hook's own st.denied (one refusal per
-// agent turn, the retried handback goes through), and past the round cap the call goes through as in the hook. When the hook
-// had called next the tool has run: that result stands. The SubagentStop that follows reviews the turn or tells the parent.
+// tool.call SubagentHandback. Refuses the call ONCE per agent turn for a failure: the bound is st.denied, which only this
+// handler reads and sets. The hook does not read it (issue #49 review finding): up to that fix the hook let every handback
+// after a failure refusal through unreviewed for the rest of the turn, whatever it carried. Now the retried handback is
+// reviewed by the hook as usual (and refused while a BLOCKER or SHOULD-FIX remains, issue #49, no round cap); only a second
+// FAILURE of the gate in the same turn is let through here, so a gate that always fails refuses at most once. After a review
+// slot wait ran out (st.quiet) the call goes through as in the hook. When the hook had called next the tool has run: that
+// result stands. The SubagentStop that follows reviews the turn or tells the parent.
 async function caughtHandback($, e, next) {
   const failure = next.error
   if (next.called || !isFailure(failure) || !e || typeof e.agentId !== "string" || e.agentId === "" || isReportText(e.message)) return next(e)
   const info = await listedAgent($, e.agentId)
   if (!info || subagentOutOfScope({ agent_id: e.agentId, agent_type: info.type })) return next(e)
   const st = agentStateOf(e.agentId)
-  if (st.denied || st.rounds >= SUBAGENT_MAX_ROUNDS) return next(e)
+  if (st.denied || st.quiet) return next(e)
   st.denied = true
+  // Issue #49 review finding: the hook may have failed AFTER its review recorded this state as seen (reviewSubagent sets
+  // st.seen before it delivers the verdict), and the retry with the same message would then match st.seen and go through
+  // with no review, against the deny text below. Forgetting the seen state makes the handback called again reviewed: at
+  // most one review call more, and only after a failure of the gate.
+  st.seen = null
   const tag = subagentTag({ agent_type: info.type, agent_id: e.agentId })
   const why = failureWhy("SubagentHandback", failure)
   try {
@@ -2315,7 +2362,7 @@ async function caughtHandback($, e, next) {
     st.display.push(paint("yellow", `[review-mod] NOT REVIEWED by the harness, ${tag}: SubagentHandback refused once: ${why}`.replace(CONTROL, "")))
     $.ui.status(`review: ${tag} handback refused once — ${why}`)
   } catch { /* the deny text still says it */ }
-  return { deny: `[agentlenspro-review-mod] The harness review of your turn could not run (${why}), so this SubagentHandback was refused once. Nothing in your work needs fixing for this: call SubagentHandback again (that call is accepted). Do not spawn a review fork.` }
+  return { deny: `[agentlenspro-review-mod] The harness review of your turn could not run (${why}), so this SubagentHandback was refused once. Nothing in your work needs fixing for this: call SubagentHandback again. The harness reviews that call as usual, and does not refuse it again for a failure of its own. Do not spawn a review fork.` }
 }
 
 export const register = (on, options) => {
@@ -2361,8 +2408,9 @@ export const register = (on, options) => {
   })
 
   on("classic.UserPromptSubmit", async ($, e, next) => {
-    // The round cap is NOT reset here: UserPromptSubmit also fires for hand-backs (probe M5) and maybe for a
-    // Stop-block continuation, which would reset the cap and loop. It resets at turn.complete only.
+    // The round count (a label, no cap) and the once-per-turn bounds are NOT reset here: UserPromptSubmit also fires for
+    // hand-backs (probe M5) and maybe for a Stop-block continuation, which would reset the no-harness-review bound and loop.
+    // They reset at turn.complete only.
     // Main-thread prompts only: a subagent prompt must not overwrite the turn's prompt.
     if (e && !e.agent_id) turnPrompt = typeof e.prompt === "string" ? e.prompt : null
     try { await rememberSession($, e) } catch (err) { $.ui.status(`review: session not remembered — ${errText(err)}`) }
@@ -2414,8 +2462,8 @@ export const register = (on, options) => {
     stepUsage.delete(e && e.agentId ? e.agentId : "main")
     if (e && e.isAborted && !e.agentId) { const prompt = turnPrompt; $.clock.after(1500, () => reviewInterrupted($, prompt, mark, reviewedUsage)) }
     // A subagent's turn is over: its per-agent state goes, unless a block of ours is still waiting for its continuation
-    // (whether turn.complete fires between a SubagentStop block and the continuation is not measured, so this cannot reset
-    // the round cap mid-loop either way).
+    // (whether turn.complete fires between a SubagentStop block and the continuation is not measured, so this cannot drop
+    // the agent's last reviewed state or its failure bound mid-loop either way).
     if (e && e.agentId) { const st = agentState.get(e.agentId); if (st && !st.blocked) agentState.delete(e.agentId) }
     return next(e)
   })
@@ -2485,8 +2533,9 @@ export const register = (on, options) => {
   // RECURSION (owner: "you don't want the subagent stop adversarial review to be triggered on the very adversarial review
   // subagent turn stop. that would become an infinite recursion of reviews. be careful."): reviews are completions (no
   // SubagentStop of their own), and four guards keep a review's fork out: (a) out of scope, (b) reentrancy for agents
-  // $.agent.list() does not name, (c) report-shaped or roled agent, (d) the per-agent round cap and the review slots (at
-  // most two in flight; a third waits its turn). (a), (b) and (c) each alone stop a main review's fork; (d) alone bounds it.
+  // $.agent.list() does not name, (c) report-shaped or roled agent, (d) the review slots (at most two in flight; a third
+  // waits its turn). (a), (b) and (c) each alone stop a main review's fork. Until issue #49, (d) also held a per-agent
+  // round cap that alone bounded it; that cap is gone (owner: "none of such limits should exist"), so (a)-(c) keep it out.
   on("classic.SubagentStop", async ($, e, next) => {
     // Guard (a), before anything is read or written: no agent id; agent_type "" (EVERY $.model.fork, the main review's own
     // forks included, plus internal agents such as prompt suggestions and /btw; measured, probe-060 A1/A4); a janitor agent.
@@ -2530,9 +2579,11 @@ export const register = (on, options) => {
   // THE HANDBACK GATE (0.6.0 round 2). An agent that reports with SubagentHandback ends its run on a tool result, and the
   // engine discards a SubagentStop block after such a turn (measured live, run 1: "[end-turn] Stop hook block discarded
   // (turn ended by tool result, no model re-invoke)"). Its turn is reviewed HERE instead, before the handback runs: a
-  // report with findings refuses the call ONCE ({ deny }: the agent reads it as the tool's error), so the agent can fix or
-  // reject each finding and hand back again; the retried handback goes through unreviewed, and the SubagentStop that
-  // follows reviews again only if the agent did something new (no new tool use, same message: nothing new). Measured
+  // report with a BLOCKER or SHOULD-FIX refuses the call ({ deny }: the agent reads it as the tool's error), so the agent can
+  // fix or reject each finding and hand back again. Every revised handback is reviewed again and refused while such a
+  // finding remains, with no round cap (issue #49, owner: "none of such limits should exist"); a handback with nothing new
+  // since the last review (no new tool use, same message) goes through unreviewed, and the SubagentStop that follows
+  // reviews again only if the agent did something new. Measured
   // 2026-11-15 (probe-061, 2.1.325): tool.call fires for SubagentHandback with agentId and the input's `message`; a deny
   // reached the agent as a tool_use_error, the agent answered it ("...conflicts with your instruction..., so I'm ignoring
   // it") and called SubagentHandback again 3 s later; classic.PreToolUse carries no agentId, so it cannot be used here.
@@ -2545,9 +2596,11 @@ export const register = (on, options) => {
     // Guard (c), message half: a report handed back is a reviewer's or a measurer's.
     if (isReportText(e.message)) return next(e)
     const st = agentStateOf(e.agentId)
-    // One refusal per agent turn: the retried handback goes through. Past the round cap it goes through too; the
-    // SubagentStop that follows tells the parent.
-    if (st.denied || st.rounds >= SUBAGENT_MAX_ROUNDS) return next(e)
+    // st.quiet: this turn's review got no slot, so its reviews ended and the parent was told (gateSubagentTurn). Not st.denied,
+    // the one failure refusal of caughtHandback (TRDD-3NSOOE3F): up to the issue #49 review fix this check read it too, so every
+    // handback after a failure refusal went through unreviewed for the rest of the turn. The retried handback is reviewed
+    // here as usual; a review refusal sets no bound either (issue #49, no round cap).
+    if (st.quiet) return next(e)
     let cwd
     let sessionId
     try { cwd = await $.session.cwd(); sessionId = await $.session.id() } catch (err) {
@@ -2558,9 +2611,9 @@ export const register = (on, options) => {
     // This review's coloured copy waits in st.display for the agent's SubagentStop, whose file show.py prints.
     const sink = { lines: st.display, add: (rows) => { st.display.push(...rows) } }
     const denial = await gateSubagentTurn($, { agentId: e.agentId, cwd, sessionId, eventMessage: null, handback: typeof e.message === "string" ? e.message : "" }, sink, st, tag)
-    if (!denial) return next(e)
-    st.denied = true
-    return { deny: denial }
+    // Issue #49: a review refusal sets no bound. The revised handback is reviewed again and refused while a BLOCKER or
+    // SHOULD-FIX remains; one with nothing new since the last review goes through (gateSubagentTurn, st.seen).
+    return denial ? { deny: denial } : next(e)
   }).catch(caughtHandback) // TRDD-3NSOOE3F: a handback gate that fails refuses the call once instead of letting it through
 
   // The LAST statement (TRDD-RGF48XSW): every hook above is registered, so prompt.submit may now tell the gate a review runs.
