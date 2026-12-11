@@ -987,7 +987,38 @@ async function scanTurn($, session, ignoreInterruptFloor) {
 }
 
 // The working tree as git sees it, read by the harness so the review sees worker writes too.
-async function gitContext($, cwd) {
+// Issue #45: the paths, relative to cwd, of the files the reviewed turn wrote, from the actions of its scan (the target of an
+// Edit, Write, NotebookEdit, fastedit write or redirect, of a write-class action; argv words are never used); null when the
+// scan carries no actions array. A target may come as a string or as { path } (the GateAction of the CLI).
+function writtenPaths(scan, cwd) {
+  if (!scan || !Array.isArray(scan.actions)) return null
+  const root = typeof cwd === "string" ? cwd.replace(/[\\/]+$/, "") : ""
+  // ABSOLUTE targets under cwd only (coordinator decision 2026-12-10, review of the #45 fix): a relative target is resolved
+  // against the directory the command ran in, which may not be cwd (`cd sub && echo x > config.json` writes sub/config.json),
+  // so resolving it against cwd could select an unrelated untracked file and send its text. A relative target, or one with
+  // a `..` or `.` segment left, selects nothing: its file is listed as not shown.
+  const rel = (p) => {
+    if (typeof p !== "string" || root === "") return null
+    const s = p.trim()
+    if (!s.startsWith(`${root}/`)) return null
+    const r = s.slice(root.length + 1)
+    if (r === "" || r.split("/").some((seg) => seg === ".." || seg === "." || seg === "")) return null
+    return r
+  }
+  const out = new Set()
+  const add = (p) => { const r = rel(p); if (r !== null) out.add(r) }
+  for (const a of scan.actions) {
+    // Only the write classes carry a target the turn wrote to; a decision or a destructive action may only name a file.
+    if (!a || typeof a !== "object" || (a.class !== "work" && a.class !== "design" && a.class !== "draft")) continue
+    if (typeof a.target === "string") add(a.target)
+    else if (a.target && typeof a.target === "object") add(a.target.path)
+    // Argv words are NOT used: a cp source, a `git add` or any command that merely names a file would select it (review of the
+    // fix, 2026-12-10). A write with no target (touch, cp, mv) is therefore not identified, and its file is listed as not shown.
+  }
+  return out
+}
+
+async function gitContext($, cwd, written = null) {
   if (!cwd) return "(no cwd known: no git context)"
   const run = async (args) => {
     try {
@@ -1005,19 +1036,32 @@ async function gitContext($, cwd) {
   const status = (await run(["status", "--short"])) || ""
   const diff = base ? ((await run(["diff", base])) || "") : ""
   const log = (await run(["log", "-3", "--stat", "--format=commit %h %s"])) || ""
-  // `git diff HEAD` never shows an UNTRACKED file, so a new file (the commonest write) would be invisible to
-  // the review: list them and include their text, capped.
+  // `git diff HEAD` never shows an UNTRACKED file, so a new file (the commonest write) would be invisible to the review.
+  // Issue #45: only the text of the untracked files the reviewed turn WROTE is sent to the review model (`written`, from the
+  // actions of its scan); any other untracked file (a local note, a record of another task) is listed by name only, and the
+  // context says its text was not reviewed. `written` null = the scan reports no actions (an older agentlenspro): then no
+  // untracked text is sent at all.
   const untracked = ((await run(["ls-files", "--others", "--exclude-standard"])) || "").split("\n").filter(Boolean)
   let newFiles = ""
-  for (const f of untracked.slice(0, 20)) {
+  let shown = 0
+  const omitted = []
+  let omittedNote = ""
+  for (const f of untracked) {
+    if (!(written instanceof Set) || !written.has(f.replace(/^(?:\.\/)+/, ""))) { omitted.push(f); continue }
+    if (shown >= 20) { omitted.push(f); continue }
+    shown++
     let body
     try { body = String(await $.fs.read(`${cwd}/${f}`)) } catch (err) { body = `(unreadable: ${errText(err)})` }
     newFiles += `\n--- new file ${f}\n${body.length > 4000 ? body.slice(0, 4000) + `\n[... cut at 4000 of ${body.length} chars]` : body}\n`
   }
-  if (untracked.length > 20) newFiles += `\n[... ${untracked.length - 20} more untracked files not shown]\n`
+  if (omitted.length > 0) {
+    const why = !(written instanceof Set) ? "the installed agentlenspro reports no actions, so the files this turn wrote are not known" : "untracked, and not identified as written by this turn (or past the 20 files shown)"
+    // Kept apart from the diff, so the DIFF_MAX cut below can never drop the line that says these were not reviewed.
+    omittedNote = `\n\n[untracked files whose text was NOT sent to the review (${why}); they are NOT reviewed:]\n${omitted.slice(0, 20).map((f) => `--- untracked ${f}: text not shown`).join("\n")}${omitted.length > 20 ? `\n[... ${omitted.length - 20} more]` : ""}`
+  }
   const all = diff + newFiles
   const cut = all.length > DIFF_MAX ? all.slice(0, DIFF_MAX) + `\n[... diff cut at ${DIFF_MAX} of ${all.length} chars]` : all
-  return `git status --short:\n${status || "(clean)"}\n\ngit diff ${hasHead ? "HEAD" : "(no commit yet: against the empty tree)"} --stat:\n${stat || "(no tracked changes)"}\n\nlast 3 commits:\n${log}\n\ngit diff ${hasHead ? "HEAD" : "(no commit yet)"} + new files:\n${cut || "(empty)"}`
+  return `git status --short:\n${status || "(clean)"}\n\ngit diff ${hasHead ? "HEAD" : "(no commit yet: against the empty tree)"} --stat:\n${stat || "(no tracked changes)"}\n\nlast 3 commits:\n${log}\n\ngit diff ${hasHead ? "HEAD" : "(no commit yet)"} + new files:\n${cut || "(empty)"}${omittedNote}`
 }
 
 
@@ -1400,7 +1444,7 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
     // A turn cut after a Stop review (a BLOCK continuation interrupted before any new work or proposal): that review's
     // report already reached the model, so a second report of the same work would be a double delivery.
     if (mark && (scan.work ? scan.work.index : -1) <= mark.work && scan.proposalIndex <= mark.proposal) return
-    const git = await gitContext($, session.cwd)
+    const git = await gitContext($, session.cwd, writtenPaths(scan, session.cwd))
     // TRDD-IB3SE3R5 item M: every reviewed turn is measured, the interrupted one too (its claims and actions when it has no proposal).
     const measured = await runMeasure($, session, null, null, scan.proposal)
     if (measured) calls.push(...measured.calls)
@@ -1660,7 +1704,7 @@ async function reviewAtStop($, e, sink, ctl) {
     const measured = await runMeasure($, session, lastMessage, null, freshProposal)
     if (measured) calls.push(...measured.calls)
     const measure = measured ? measured.text : null
-    const git = await gitContext($, session.cwd)
+    const git = await gitContext($, session.cwd, writtenPaths(scan, session.cwd))
     // design_dev rule (3): a proposal turn (marker or decision phrase) that wrote or names design_dev drafts gets them in
     // the review prompt, and so does a turn whose reply names a draft it wrote (item D); any other turn reads none.
     const drafts = scan.proposal || phrase || draft ? await draftArtifacts($, session.cwd, scan, lastMessage, git) : null
@@ -2101,7 +2145,7 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     // review prompt (issue #21: a reviewer that is not told reads a message it was not shown as one that does not exist).
     const bounded = boundedRows(rows)
     const subject = { label: tag, rows: bounded.text, clipped: bounded.clipped }
-    const git = await gitContext($, ctx.cwd)
+    const git = await gitContext($, ctx.cwd, writtenPaths(scan, ctx.cwd))
     const measured = proposal ? await runMeasure($, { cwd: ctx.cwd }, lastMessage, subject) : null
     if (measured) calls.push(...measured.calls)
     const res = await runReview($, { interrupted: false, lastMessage, scan, measure: measured ? measured.text : null, pending: null, git, round: st.rounds, subject }, "review (subagent)")

@@ -261,16 +261,19 @@ test("item D: a draft named only in a fenced block, in a quoted line, or as the 
   expect(seen.forkPrompts.length).toBe(0)
 })
 
-test("item D: a draft git already shows with its content is named in the draft section, not repeated", async ($, on) => {
+test("item D: an untracked draft whose write target is relative is not sent as a new file (issue #45) but read once in the draft section", async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   seen.stopActions = [draftWrite]
   seen.files = { [CSS_PATH]: CSS }
-  // An untracked draft (a repository that does not ignore design_dev): gitContext prints its text as a new file.
+  // An untracked draft (a repository that does not ignore design_dev). Since issue #45 gitContext sends the text of an
+  // untracked file only for an ABSOLUTE write target under cwd; draftWrite's target is relative, so the git section lists the
+  // file as not shown, gitShows is false, and the draft section reads it: the text reaches the review once.
   seen.gitStatus = "?? design_dev/button-v2.css\n"
   await turn($, PICK)
   const review = seen.forkPrompts.find((p) => p.includes("ROLE: REVIEW")) ?? ""
-  expect(review).toContain(`--- new file design_dev/button-v2.css\n${CSS}`)
-  expect(review).toContain("--- draft design_dev/button-v2.css: shown by git in the working tree above, not repeated")
+  expect(review).toContain("--- untracked design_dev/button-v2.css: text not shown")
+  expect(review).not.toContain("--- draft design_dev/button-v2.css: shown by git")
+  expect(review).toContain(`--- draft design_dev/button-v2.css (css, ${CSS.length} bytes)\n${CSS}`)
   expect(review.split(CSS).length - 1).toBe(1)
 })
 
