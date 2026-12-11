@@ -171,4 +171,26 @@ suite("review-supervisor stands down at run time when the transcript shows the r
     f.write([turnStart(P1), attachment(), editTurn(P1), turnStart(P2)])
     assert.ok(warns(await hook(f, upsNoId, supervisor)), "UserPromptSubmit with no prompt_id")
   })
+
+  // A compaction inside a turn writes a summary entry that reads as a new turn start with the SAME promptId; the mod attachment stays before it.
+  const compactSummary = (promptId: string): string => JSON.stringify({
+    type: "user", isSidechain: false, isCompactSummary: true, promptId, message: { role: "user", content: "summary of the work so far" },
+    turnOrigin: "human", turnPosition: { promptIndex: 1, turnIndex: 2 },
+  })
+
+  test("after a compaction inside the turn: the attachment before the summary stands it down, on Stop and on UserPromptSubmit", async () => {
+    const turn = [turnStart(P1), attachment(), editTurn(P1), compactSummary(P1), editTurn(P1)]
+    f.write(turn)
+    assert.deepStrictEqual(await hook(f, event("Stop", P1), supervisor), { code: 0, stdout: "" })
+    f.write([...turn, turnStart(P2)])
+    assert.deepStrictEqual(await hook(f, event("UserPromptSubmit", P2), supervisor), { code: 0, stdout: "" })
+  })
+
+  test("after a compaction inside a turn the mod did not run in: it warns", async () => {
+    const turn = [turnStart(P1), editTurn(P1), compactSummary(P1), editTurn(P1)]
+    f.write(turn)
+    assert.ok(warns(await hook(f, event("Stop", P1), supervisor)), "no attachment anywhere")
+    f.write([turnStart(P2), attachment(), editTurn(P2), ...turn])
+    assert.ok(warns(await hook(f, event("Stop", P1), supervisor)), "only an earlier turn has the attachment")
+  })
 })

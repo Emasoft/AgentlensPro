@@ -20,7 +20,7 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { readCurrentTurn, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, hookAgentCannotSpawn } from './reviewGate'
+import { readCurrentTurn, readTranscriptTail, hookCwd, isNoReviewSentinel, toolUseWork, declaredRole, isCreditedFork, isFloorPrompt, deniedToolUseIds, isDeniedEdit, decideGate, scanTranscriptLines, hookAgentCannotSpawn } from './reviewGate'
 import type { AssistantContentBlock } from './reviewGate'
 import { textArms, recordWrite } from './reviewGateTriggers'
 import { reviewModLive } from './reviewModLive'
@@ -221,13 +221,14 @@ async function readStdin(stream: NodeJS.ReadStream): Promise<Buffer> {
  *  WHAT IT MISSES: (1) a session whose mod loaded after it started has no attachment, so the supervisor warns as before (a double review is the accepted failure);
  *  (2) a later entry with a foreign promptId ends reviewModLive's window, so a veto row after it is not seen (silent where the mod blocked; the gate runs its own
  *  check, the supervisor is advisory); (3) that a mid-turn UserPromptSubmit carries the running turn's id is inferred from a replay, not measured; the stdin check below therefore only asks it for a non-empty prompt_id. */
-export function reviewModLiveInTurn(lines: string[], stdin?: { event: string; promptId: unknown }): boolean {
+export function reviewModLiveInTurn(lines: string[], stdin?: { event: string; promptId: unknown; transcript?: string }): boolean {
   let promptId = ''
+  let compacted = false
   for (const line of lines) {
-    let e: { promptId?: unknown; isSidechain?: unknown } | null
+    let e: { promptId?: unknown; isSidechain?: unknown; isCompactSummary?: unknown } | null
     try { e = JSON.parse(line) as typeof e } catch { continue }
     if (e?.isSidechain === true) continue
-    if (typeof e?.promptId === 'string' && e.promptId !== '') { promptId = e.promptId; break }
+    if (typeof e?.promptId === 'string' && e.promptId !== '') { promptId = e.promptId; compacted = e.isCompactSummary === true; break }
   }
   if (promptId === '') return false
   // WHY the stdin check (anything unclear keeps the supervisor running; a double review is the accepted failure, a missing one is not): a hook with no
@@ -238,8 +239,12 @@ export function reviewModLiveInTurn(lines: string[], stdin?: { event: string; pr
     if (typeof stdin.promptId !== 'string' || stdin.promptId === '') return false
     if (stdin.event !== 'UserPromptSubmit' && stdin.promptId !== promptId) return false
   }
-  // 'Stop' makes reviewModLive judge exactly this promptId; transcript_path only has to be non-empty, the reader returns the lines already read.
-  return reviewModLive({ hook_event_name: 'Stop', prompt_id: promptId, transcript_path: 'judged-turn-lines' }, () => lines)
+  // WHY the gate's tail reader after a compaction (gh#52, gh#48): the summary entry carries a turnPosition, so the judged lines start at it, while the mod
+  // attachment was written before it under the same promptId. All 28 warnings replayed from one session after 2026-12-09 had this shape, and reviewModLive over
+  // the tail found the attachment for each. An attachment further back than the tail is not seen, so the supervisor warns.
+  const transcript = compacted ? stdin?.transcript : undefined
+  // 'Stop' makes reviewModLive judge exactly this promptId; when the reader returns the lines already read, transcript_path only has to be non-empty.
+  return reviewModLive({ hook_event_name: 'Stop', prompt_id: promptId, transcript_path: transcript ?? 'judged-turn-lines' }, transcript === undefined ? () => lines : readTranscriptTail)
 }
 
 /**
@@ -274,7 +279,7 @@ export async function runReviewSupervisor(): Promise<number> {
   else if (transcript !== '' && event === 'UserPromptSubmit') lines = []
   // gh#34: stand down when the review mod ran in the turn THIS scan judges. Decided on the SAME `lines` the scan below reads (see reviewModLiveInTurn), never on a
   // window of reviewModLive's own: the two windows differed on a UserPromptSubmit fired mid-turn.
-  if (lines !== null && reviewModLiveInTurn(lines, { event, promptId: input?.prompt_id })) return 0
+  if (lines !== null && reviewModLiveInTurn(lines, { event, promptId: input?.prompt_id, transcript })) return 0
   const scan = lines ? scanSupervision(lines, hookCwd(input)) : { work: 0, forks: 0, unreviewed: 0 }
   const registered = gateIsRegistered(settingsCascade(process.cwd()), p => fs.readFileSync(p, 'utf8'))
   const verdict = judge(scan, registered, lines !== null)
