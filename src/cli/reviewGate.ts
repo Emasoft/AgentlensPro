@@ -510,6 +510,7 @@ interface TranscriptEntry {
   content?: unknown
   isSidechain?: unknown
   agentId?: unknown
+  timestamp?: unknown
   message?: { content?: AssistantContentBlock[] | string }
 }
 
@@ -638,10 +639,81 @@ function isSafeWorkerId(id: unknown): id is string {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && !/[^A-Za-z0-9_-]/.test(id)
 }
 
+/** Epoch ms of an entry's `timestamp`, or null when it is absent or unparseable. */
+function entryTime(e: { timestamp?: unknown } | null | undefined): number | null {
+  if (typeof e?.timestamp !== 'string') return null
+  const t = Date.parse(e.timestamp)
+  return Number.isFinite(t) ? t : null
+}
+
+/** gh#39: the latest time up to which this worker's writes were already returned AND reviewed, or null.
+ *  A write is covered only by an EARLIER return of the same worker (time strictly before `returnedAt`, so
+ *  the return being judged never covers itself) that is followed, in the same turn of the main transcript,
+ *  by a credited REVIEW fork: the gate's own release rule, so a return the gate never saw, or one a floor
+ *  cleared, covers nothing. Walks the main transcript backward turn by turn and stops at the first covering
+ *  turn, or at a turn older than the earliest write (an older return cannot cover it). Null on any read
+ *  failure, so the write is still reported. */
+function workerReviewedUntil(transcriptPath: string, toolUseId: string, taskId: string | undefined, returnedAt: number, earliestWrite: number): number | null {
+  let fd: number
+  try { fd = fs.openSync(transcriptPath, 'r') } catch { return null }
+  try {
+    let end = fs.fstatSync(fd).size
+    while (end > 0) {
+      const turn = walkTurnBefore(fd, end, TURN_READ_CHUNK_BYTES)
+      let pending: number | null = null
+      let covered: number | null = null
+      // Read once per turn, only when a REVIEW candidate needs it: a refused Agent call never spawned a reviewer.
+      let denied: Set<string> | null = null
+      for (const line of turn.lines) {
+        // Cheap prefilter: only a return, a REVIEW spawn or a floor prompt can matter here.
+        if (!line.includes('queue-operation') && !line.includes('ROLE: REVIEW') && !line.includes(HEARTBEAT_PREFIX) && !line.includes(INTERRUPT_PREFIX)) continue
+        let e: TranscriptEntry
+        try { e = JSON.parse(line) as TranscriptEntry } catch { continue }
+        const ret = parseWorkerReturn(e)
+        if (ret !== null) {
+          const at = entryTime(e)
+          // Two sidecars can share one spawn tool_use id, so when both sides carry a task id it decides alone;
+          // the tool_use id is the fallback only when one side lacks a task id.
+          const same = taskId !== undefined && ret.taskId !== undefined
+            ? ret.taskId === taskId
+            : toolUseId !== '' && ret.toolUseId === toolUseId
+          if (same && at !== null && at < returnedAt) pending = pending === null ? at : Math.max(pending, at)
+          continue
+        }
+        const content = e?.message?.content
+        // A floor clears the gate's work as scanTranscriptLines does, so a REVIEW after it never saw this return.
+        if (e?.type === 'user' && e.isSidechain !== true && isFloorPrompt(content)) { pending = null; continue }
+        if (pending === null || e?.type !== 'assistant' || e.isSidechain === true || !Array.isArray(content)) continue
+        const reviewed = content.some((b) => {
+          if (b?.type !== 'tool_use' || b.name !== 'Agent') return false
+          if (declaredRole(String(b.input?.prompt ?? '')) !== 'review' || !isCreditedFork(b.input ?? {})) return false
+          denied ??= deniedToolUseIds(turn.lines)
+          return !isDeniedEdit(b, denied)
+        })
+        if (reviewed) covered = covered === null ? pending : Math.max(covered, pending)
+      }
+      if (covered !== null) return covered
+      if (!turn.sawTurnStart || turn.startOffset <= 0) return null
+      let first: number | null = null
+      for (const line of turn.lines) {
+        try { first = entryTime(JSON.parse(line) as { timestamp?: unknown }) } catch { /* torn line */ }
+        if (first !== null) break
+      }
+      if (first !== null && first < earliestWrite) return null
+      end = turn.startOffset
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 type WorkerMeta = { toolUseId?: unknown; agentType?: unknown }
 
 /** Review writes in the linked background transcript, or in each plausible candidate if ambiguous. */
-export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd: string, taskId?: string): string | null {
+export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd: string, taskId?: string, returnedAt?: number): string | null {
   if ((toolUseId !== '' && !isSafeWorkerId(toolUseId)) || (taskId !== undefined && !isSafeWorkerId(taskId))) return null
   if (toolUseId === '' && taskId === undefined) return null
   const dir = path.join(path.dirname(transcriptPath), path.basename(transcriptPath, '.jsonl'), 'subagents')
@@ -698,6 +770,7 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
   }
   const candidate = !confirmed && (taskId !== undefined || selected.size > 1)
   const writers = new Map<string, Map<string, Set<string>>>()
+  const found: { writerKey: string; reason: string; id: string; at: number | null }[] = []
   const sources = new Map<string, string>()
   for (const [id, meta] of selected) {
     const type = agentType(meta)
@@ -725,13 +798,9 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
       if (e?.type !== 'assistant' || !Array.isArray(content)) continue
       // The prefix cannot occur in a safe ID; missing IDs never identify the same writer across transcripts.
       const writerKey = isSafeWorkerId(e.agentId) ? e.agentId : `?${id}`
-      const details = writers.get(writerKey) ?? new Map<string, Set<string>>()
-      const record = (reason: string): void => {
-        const from = details.get(reason) ?? new Set<string>()
-        from.add(id)
-        details.set(reason, from)
-        writers.set(writerKey, details)
-      }
+      const at = entryTime(e)
+      // Collected first, recorded after the reviewed-return cut-off is known (gh#39).
+      const record = (reason: string): void => { found.push({ writerKey, reason, id, at }) }
       for (const b of content) {
         if (b?.type !== 'tool_use') continue
         try {
@@ -757,6 +826,27 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
         }
       }
     }
+  }
+  // gh#39: a write this worker already returned, and that a REVIEW fork then covered, is not new work at a
+  // later notification of the same worker (an interim stop re-armed the gate for one reviewed scratch write).
+  // Every unknown keeps the write: no return time, no write time, an unreadable main transcript, and writes from
+  // more than one sidecar (several selected by the same spawn id): one coverage time cannot be attributed to any
+  // one of them. Counted on the sidecars that wrote, not on those selected, so a clean candidate does not void it.
+  // With several sidecars selected, the reviewed return covers only the returning task's own sidecar: another
+  // sidecar's write may not have been reported at that return (its transcript unreadable or torn then).
+  const writeTimes = found.map((f) => f.at).filter((t): t is number => t !== null)
+  const writerIds = new Set(found.map((f) => f.id))
+  const attributable = writerIds.size <= 1 && (selected.size <= 1 || (taskId !== undefined && writerIds.has(taskId)))
+  const coveredUntil = !attributable || returnedAt === undefined || writeTimes.length === 0
+    ? null
+    : workerReviewedUntil(transcriptPath, toolUseId, taskId, returnedAt, writeTimes.reduce((a, b) => Math.min(a, b)))
+  for (const f of found) {
+    if (coveredUntil !== null && f.at !== null && f.at <= coveredUntil) continue
+    const details = writers.get(f.writerKey) ?? new Map<string, Set<string>>()
+    const from = details.get(f.reason) ?? new Set<string>()
+    from.add(f.id)
+    details.set(f.reason, from)
+    writers.set(f.writerKey, details)
   }
   const reports: string[] = []
   for (const [writerKey, details] of writers) {
@@ -1021,7 +1111,7 @@ export interface GateScan {
  *  turn's start, so a review or record write from an earlier turn cannot release this turn's work. WHAT
  *  counts as work is decided in the triggers module; `cwd` is the hook's, for resolving relative write
  *  targets. */
-export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAgentId?: string, workerWrote?: (toolUseId: string, taskId?: string) => string | null, ignoreInterruptFloor = false, openerMode = false): GateScan {
+export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAgentId?: string, workerWrote?: (toolUseId: string, taskId?: string, returnedAt?: number) => string | null, ignoreInterruptFloor = false, openerMode = false): GateScan {
   let work: GateScan['work'] = null
   let lastProposal = -1
   const roles: GateScan['roles'] = { measure: -1, review: -1 }
@@ -1051,7 +1141,8 @@ export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAge
     if (workerWrote !== undefined) {
       const returned = parseWorkerReturn(e)
       if (returned !== null) {
-        const detail = workerWrote(returned.toolUseId ?? '', returned.taskId)
+        // The return's own time lets the callback tell this return from an earlier, reviewed one (gh#39).
+        const detail = workerWrote(returned.toolUseId ?? '', returned.taskId, entryTime(e) ?? undefined)
         if (detail !== null) work = { index: i, cause: 'worker write', detail }
         continue
       }
@@ -1270,7 +1361,7 @@ export async function runMainGate(input: ReviewGateInput): Promise<string | null
     return null
   }
   // Only the main gate passes workerWrote: a worker's writes are reviewed at its return (see scanTranscriptLines).
-  const scan = scanTranscriptLines(lines, hookCwd(input), undefined, (id, taskId) => workerWriteDetail(transcript, id, hookCwd(input), taskId))
+  const scan = scanTranscriptLines(lines, hookCwd(input), undefined, (id, taskId, at) => workerWriteDetail(transcript, id, hookCwd(input), taskId, at))
   const demand = decideGate(scan)
   // A demand implies an arming block was found (work or a decision-class action); the second test only narrows
   // the type, so the message can never name a cause the scan did not find (armOf is the later of the two).
@@ -1416,7 +1507,7 @@ export function computeVerdict(input: ReviewGateInput, opts: { ignoreInterruptFl
   const ownAgentId = subagent && typeof input?.agent_id === 'string' ? input.agent_id : undefined
   const scan = subagent
     ? scanTranscriptLines(lines, hookCwd(input), ownAgentId, undefined, ignoreInterruptFloor)
-    : scanTranscriptLines(lines, hookCwd(input), undefined, (id, taskId) => workerWriteDetail(transcript, id, hookCwd(input), taskId), ignoreInterruptFloor, openerMode)
+    : scanTranscriptLines(lines, hookCwd(input), undefined, (id, taskId, at) => workerWriteDetail(transcript, id, hookCwd(input), taskId, at), ignoreInterruptFloor, openerMode)
   if (subagent && subagentExempt(agentType, scan.ownRole)) return noDemand(transcript, lines.length, true)
   const demand = decideGate(scan)
   // TRDD-IB3SE3R5: `decision` is reported beside `work`, never folded into it, so the mod can tell "work null, decision true" (a SendMessage-only turn) from a clean turn.
