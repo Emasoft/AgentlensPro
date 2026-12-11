@@ -472,13 +472,16 @@ jobs:
             got=$(timeout -k 1s "${1}s" npm view "$SPEC" dist.integrity "${view_args[@]}" 2>"$npm_err") || rc=$?
             if [[ "$rc" -ne 0 || -z "$got" ]]; then
               got=""
-              # The FIRST two non-empty lines, not the last: measured with npm 11.20.0 on a missing
-              # version, stderr was 8 lines and the last was "npm error A complete log of this run can be
-              # found in: <path>", which says nothing about the cause; the first two are the error code
-              # and its reason ("npm error code E404" / "npm error 404 No match found for version ...").
-              why=$(awk 'NF && !/A complete log of this run/ { s = s (n++ ? " | " : "") $0; if (n == 2) exit } END { print s }' "$npm_err")
+              # Only lines that start with "npm error", minus the "A complete log of this run" trailer, the
+              # first four joined with " | ". The stderr layout was measured ONCE (npm 11.20.0, one E404 on a
+              # missing version): 8 lines, all "npm error", the last being the debug-log path, which says
+              # nothing about the cause. One local ENOTFOUND run of the same npm also printed four "npm warn"
+              # lines (unknown project config) BEFORE its errors, and its cause ("network request ... failed,
+              # reason: getaddrinfo ENOTFOUND") was the 4th "npm error" line; warn lines are not the cause,
+              # so only "npm error" lines are kept. Another failure may put its cause elsewhere: this is a hint.
+              why=$(awk '/^npm error/ && !/A complete log of this run/ { s = s (n++ ? " | " : "") $0; if (n == 4) exit } END { print s }' "$npm_err")
               # npm's text sits mid-line after a prefix, so it can never start a line with "::" (a workflow command).
-              echo "npm view dist.integrity: exit $rc, npm error: ${why:-(no stderr)}"
+              echo "npm view dist.integrity: exit $rc, npm error: ${why:-(no npm error line on stderr)}"
               return 1
             fi
           }
