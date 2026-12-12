@@ -68,6 +68,8 @@
 // and its revised handback is reviewed again (the engine discards a SubagentStop block after a turn that ended on a tool
 // result, measured live, so the stop is too late for it). Every new state of the turn is reviewed and held or refused while
 // such a finding remains: no round cap (issue #49); a state with nothing new since its last review is not reviewed again.
+// Issue #36: a stop to wait for background work the agent started itself (ownLiveWork) is reviewed but not held, because the
+// harness resumes the agent when that work ends; its findings go to the parent and its next stop is reviewed as usual.
 // A clean PASS or a NIT-only PASS does not hold it (TRDD-U38HC114). A review that cannot run (a failed model call, messages
 // that cannot be read, no review slot) never holds it: the parent is told the turn was NOT reviewed. A failure of the gate
 // hook itself (a throw or an overrun, TRDD-3NSOOE3F) blocks the stop once or refuses the handback once per agent turn, and
@@ -1364,6 +1366,8 @@ function reviewPrompt({ interrupted, lastMessage, scan, measure, pending, git, r
     // above stays reachable.
     "Every command a finding gives (SETTLE WITH, or one to read or search files) obeys the tool rules in effect in the reviewed session (the user's CLAUDE.md and rules files, where the conversation shows them): where those rules name the tools allowed for reading and searching files, use only those. Use absolute paths, never cd, and never cut a command's output (no head, tail or cut). When no allowed tool can settle a check, write that instead of a command.",
     subject ? "Use PARENT-VERIFY only for questions answerable only from evidence unavailable in the review view. State the question and what evidence the parent should check. Do not infer absence from the view, and never downgrade an independently supported defect to PARENT-VERIFY, even when the copy is clipped." : "",
+    // Issue #36: a reviewer that read the pause as an abandoned task raised BLOCKERs that only the resumed turn could settle.
+    subject && subject.paused ? `The agent ended this turn while background work it started is still running (${subject.paused}). The harness resumes the agent when that work completes or reports, and reviews its next stop again. A step not run yet, a report not written yet, or ending the turn to wait for that work is not a finding: review what the turn did up to now.` : "",
     "OUTPUT FORMAT: plain text, exactly these lines and nothing else. No preamble, no markdown headings or bold, no restating the question; every item is exactly one line; the separator is \" — \".",
     "Line 1: exactly \"VERDICT: PASS\" or \"VERDICT: BLOCK\" (BLOCK only when at least one finding is a BLOCKER).",
     `Then numbered findings, one per line: N. [BLOCKER|SHOULD-FIX|NIT${subject ? "|PARENT-VERIFY" : ""}] <claim> — <evidence> — <fix>`,
@@ -1786,11 +1790,14 @@ const ROWS_MAX = 120000
 const ROW_PART_MAX = 2000
 // A tool result: its head and its last quarter (clipEnds, issue #32), 8000 chars in all, 4x the old 2000.
 const RESULT_PART_MAX = 8000
-// The first prompt of a subagent (its brief): its head and its last quarter (clipEnds), 16000 chars in all. Issue #33: the
-// review prompt binds finding commands to the tool rules the reviewed agent works under, and a subagent reviewer sees those
-// rules only where the brief carries them; a brief of this machine carries its tool contract about 3000 chars in, past the
-// old 2000-char head.
-const FIRST_PROMPT_MAX = 16000
+// The first prompt of a subagent (its brief): WHOLE up to 60000 chars, half of ROWS_MAX; a longer one keeps its head and its last
+// quarter (clipEnds). Issue #33: the review prompt binds finding commands to the tool rules the reviewed agent works under, and
+// a subagent reviewer sees those rules only where the brief carries them. Issue #37 ("The first prompt of a subagent is its task
+// definition: give it to the reviewer whole"): up to 0.8.2 the cap was 16000 (12000 head, 4000 tail), so a longer brief lost
+// its middle, where a report path or a tool rule can sit, and the reviewer raised SHOULD-FIX on what that part allowed. Why
+// 60000: almost four times the old cap, while the other half of ROWS_MAX still holds the
+// newest messages (at least seven whole 8000-char tool results), which boundedRows fills after the first prompt.
+const FIRST_PROMPT_MAX = 60000
 // The janitor's agents (`ai-maestro-janitor:*`, or the bare `janitor-*` form some sessions list): their writes are the
 // janitor's actions (owner order 2026-09-15, same exclusion as review-gate's JANITOR_AGENT_RE).
 const JANITOR_AGENT = /^(?:ai-maestro-janitor:|janitor-)/
@@ -1905,6 +1912,32 @@ function hasHoldFindings(text) {
 
 function subagentTag(e) {
   return `subagent ${String(e.agent_type).replace(CONTROL, "")} ${e.agent_id}`.slice(0, 200)
+}
+
+// Issue #36: the live background work of the agent's own at its SubagentStop, as "<type> <id>: <description>" parts joined by
+// "; ", or "" when there is none. A stop to wait for such work is not the end of the task: the harness resumes the agent when
+// the work ends ("It may resume on its own when that work completes or reports"). Up to 0.8.2 that stop was held, the hold made
+// the agent poll the work, and the next round flagged the polling. The event's background_tasks is the SESSION's in-flight work,
+// with no owner field: a captured SubagentStop payload listed the stopping agent itself, sibling agents and a shell the agent
+// did not start. So a task counts only when one of this agent's own tool results announces its id the way the harness does:
+// "with ID: <id>" (a Bash command run with run_in_background) or "(ID: <id>)" (a Bash command the harness moved to the
+// background). Only these two shell forms, the ones issue #36 shows, are tested; a background agent or monitor the agent started
+// does not count yet. The agent itself never counts, and only running or pending work does. Known consequence: an agent that
+// leaves its own long-lived task running (a dev server, a watcher) counts as paused at every later stop, its last one included.
+const LIVE_TASK_STATUS = new Set(["running", "pending"])
+function ownLiveWork(tasks, agentId, rows) {
+  if (!Array.isArray(tasks) || tasks.length === 0) return ""
+  const results = []
+  for (const r of rows) {
+    for (const u of (r && r.toolUses) || []) if (u && typeof u.text === "string") results.push(u.text)
+    for (const t of (r && r.toolResults) || []) if (t && typeof t.text === "string") results.push(t.text)
+  }
+  const said = results.join("\n")
+  const announced = (id) => new RegExp(`(?:with ID: |\\(ID: )${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`).test(said)
+  return tasks
+    .filter((t) => t && typeof t.id === "string" && t.id !== "" && t.id !== agentId && LIVE_TASK_STATUS.has(t.status) && announced(t.id))
+    .map((t) => `${String(t.type || "task")} ${t.id}${t.description ? `: ${String(t.description)}` : ""}`.replace(CONTROL, "").replace(/\s+/g, " ").slice(0, 200))
+    .join("; ")
 }
 
 // The agent's own messages: from its first user message on. A fork's rows open with the PARENT's assistant message that
@@ -2164,7 +2197,11 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     // rows stays a string (runMeasure puts it in its plan prompt as is); clipped says what this copy leaves out, for the
     // review prompt (issue #21: a reviewer that is not told reads a message it was not shown as one that does not exist).
     const bounded = boundedRows(rows)
-    const subject = { label: tag, rows: bounded.text, clipped: bounded.clipped }
+    // Issue #36: at a SubagentStop, live background work the agent started itself ("" when none): the harness resumes the agent
+    // when that work ends, so the reviewer is told (reviewPrompt) and this stop is not held (below). Never at a handback, which
+    // ends the run.
+    const paused = atHandback ? "" : ownLiveWork(ctx.backgroundTasks, ctx.agentId, rows)
+    const subject = { label: tag, rows: bounded.text, clipped: bounded.clipped, paused }
     const git = await gitContext($, ctx.cwd, writtenPaths(scan, ctx.cwd))
     const measured = proposal ? await runMeasure($, { cwd: ctx.cwd }, lastMessage, subject) : null
     if (measured) calls.push(...measured.calls)
@@ -2198,6 +2235,8 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
       : !hold ? "it passed with non-holding findings: these findings are for its parent"
       : atHandback ? "its SubagentHandback was refused with these findings; it can fix each one or state why it rejects it, then hand back again, and the revised handback is reviewed again"
       : handedBack ? "it ended with SubagentHandback, which ends its run, so it was not blocked: these findings are for its parent"
+      // Issue #36: a stop to wait for background work of its own is not the end of its task; holding it made it poll that work.
+      : paused ? "it ended its turn while background work it started still runs, and the harness resumes it when that work ends, so it was not held: these findings are for its parent; its next stop is reviewed again"
       // Issue #49: no "once" here: with no round cap a report holds the agent each time a revised stop still has a BLOCKER or
       // SHOULD-FIX, and a stop with nothing new is not reviewed again (the parent is told its findings stay open).
       : res.block ? "the subagent was blocked with these findings (verdict BLOCK); its revised stop is reviewed again"
@@ -2209,6 +2248,7 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     if (!findings) { $.ui.status(`review: ${tag} PASS`); return null }
     if (!hold) { $.ui.status(`review: ${tag} PASS with non-holding findings; they go to the parent`); return null }
     if (handedBack) { $.ui.status(`review: ${tag} has findings; it handed back, so they go to the parent`); return null }
+    if (paused) { $.ui.status(`review: ${tag} has findings; it waits on its own background work, so they go to the parent`); return null }
     if (atHandback) {
       st.open = true
       $.ui.status(`review: ${tag} handback refused (round ${st.rounds})`)
@@ -2560,7 +2600,8 @@ export const register = (on, options) => {
       // suggestion's SubagentStop, agent_type "", was absent from the list while the typed agent was present).
       await skipSubagent($, sink, tag, "it stopped while a review was calling the model and $.agent.list() does not name it (reentrancy guard)")
     } else {
-      mine = await gateSubagentTurn($, { agentId: e.agent_id, cwd: e.cwd, sessionId: e.session_id, eventMessage: nonEmptyText(e.last_assistant_message), handback: null }, sink, st, tag)
+      // Issue #36: background_tasks lets reviewSubagent tell a pause for the agent's own background work from the end of its turn.
+      mine = await gateSubagentTurn($, { agentId: e.agent_id, cwd: e.cwd, sessionId: e.session_id, eventMessage: nonEmptyText(e.last_assistant_message), handback: null, backgroundTasks: e.background_tasks }, sink, st, tag)
     }
     // TRDD-3NSOOE3F: this stop is decided; a failure from here on (the display fallback, a rejected next) leaves the decision to
     // caughtSubagentStop, which hands it back instead of guessing.

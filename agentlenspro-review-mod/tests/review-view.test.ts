@@ -57,7 +57,7 @@ test('#32: a long tool result reaches the subagent reviewer with its head and it
   expect(prompt).not.toContain(AT_MOST_NIT)
 })
 
-test('#33: the first prompt of a subagent, its brief, reaches the reviewer up to 16000 chars, so the tool rules it carries are seen', async ($, on) => {
+test('#33: the first prompt of a subagent, its brief, reaches the reviewer whole, so the tool rules it carries are seen', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   // A brief of about 6,000 chars whose tool rules start about 3,000 chars in: the 0.7.14 copy kept its first 2,000 only.
   const brief = `do the task ${'b'.repeat(3000)} BRIEF-TOOL-RULES: read files with the allowed tools only ${'c'.repeat(3000)} BRIEF-TAIL`
@@ -217,6 +217,47 @@ test('#37: row-level cuts keep Unicode surrogate pairs intact at both edges', as
   expect(copy).toContain('[... cut at row level: newest row]')
   expect(copy.length).toBe(119998)
   expect(/[\uD800-\uDFFF]/u.test(copy)).toBe(false)
+})
+
+// Issue #37: "The first prompt of a subagent is its task definition: give it to the reviewer whole". Up to 0.8.2 a brief over
+// 16000 chars lost its middle (12000 head, 4000 tail), where a brief's report path or tool rules can sit. FIRST_PROMPT_MAX is
+// now 60000, half of ROWS_MAX: the other half stays for the newest evidence. The first test fails on the 0.8.2 code.
+test('#37: a 30000-char brief reaches the subagent reviewer whole, its middle included', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  // The marker sits about 14,000 chars in: inside the part the 16000-char copy left out.
+  const brief = `do the task ${'b'.repeat(14000)} BRIEF-MIDDLE-REPORT-PATH ${'c'.repeat(16000)} BRIEF-TAIL`
+  const prompt = await subagentPrompt($, seen, [{ role: 'user', text: brief, toolUses: [] }, DONE])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('BRIEF-MIDDLE-REPORT-PATH')
+  expect(copy).toContain(' BRIEF-TAIL')
+  expect(copy).not.toContain('[... cut at')
+  expect(prompt).not.toContain(INCOMPLETE)
+})
+
+test('#37: a brief over the 60000-char cap keeps its head and its tail, and the prompt says it was cut', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const brief = `BRIEF-HEAD ${'b'.repeat(70000)} BRIEF-TAIL`
+  const prompt = await subagentPrompt($, seen, [{ role: 'user', text: brief, toolUses: [] }, DONE])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('BRIEF-HEAD ')
+  expect(copy).toContain(' BRIEF-TAIL')
+  // clipEnds at 60000: 45000 chars of head, the mark, the last 15000.
+  expect(copy).toContain(`\n[... cut at 45000 of ${brief.length} chars: ${brief.length - 60000} chars not shown, its last 15000 follow]\n`)
+  expect(prompt).toContain(`${INCOMPLETE}1 long part cut where marked`)
+})
+
+test('#37: a brief at the cap still leaves the newest evidence of the turn visible inside ROWS_MAX', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const brief = `BRIEF-HEAD ${'b'.repeat(59000)} BRIEF-END`
+  const middle = Array.from({ length: 10 }, (_, i) => toolRow(`t${i + 1}`, `RESULT-${String(i + 1).padStart(2, '0')} ${'y'.repeat(7000)}`))
+  const prompt = await subagentPrompt($, seen, [{ role: 'user', text: brief, toolUses: [] }, ...middle, DONE])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain(' BRIEF-END')
+  expect(copy).toContain('RESULT-10 ')
+  expect(copy).toContain('[assistant] done')
+  expect(copy).not.toContain('RESULT-01 ')
+  expect(copy.length <= 120000).toBe(true)
+  expect(prompt).toMatch(/THE COPY SHOWN TO YOU IS INCOMPLETE: \d+ earlier messages not shown\./)
 })
 
 test('#21: the interrupted-turn fallback says which messages its JSON leaves out', async ($, on) => {
