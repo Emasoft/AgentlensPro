@@ -6,6 +6,18 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
+## [2.37.1] - 2026-12-11
+
+### Fixed
+
+- **review-mod:** Refuse once when a blocking hook fails (TRDD-3NSOOE3F) (5e93a2c9)
+- **supervisor:** Stand down after a mid-turn compaction when the review mod is live (#52, #48) (ce62f8de)
+- **review-mod:** Send untracked file text only for files the turn wrote (#45) (3954c025)
+- **review-gate:** Do not re-arm on a worker write already returned and reviewed (#39) (daec0e6a)
+- **review-mod:** Remove the two-round review cap on subagent turns (#49) (7a24fadb)
+- **publish:** Keep reading registry integrity while npm is still propagating (TRDD-JX7DI01O) (de04efdc)
+- **publish:** Print only npm error lines when the integrity lookup fails (TRDD-JX7DI01O) (8e2f2f3a)
+
 ## [2.37.0] - 2026-12-08
 
 ### Added
