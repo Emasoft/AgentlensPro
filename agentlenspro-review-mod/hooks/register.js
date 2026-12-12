@@ -69,7 +69,8 @@
 // result, measured live, so the stop is too late for it). Every new state of the turn is reviewed and held or refused while
 // such a finding remains: no round cap (issue #49); a state with nothing new since its last review is not reviewed again.
 // Issue #36: a stop to wait for background work the agent started itself (ownLiveWork) is reviewed but not held, because the
-// harness resumes the agent when that work ends; its findings go to the parent and its next stop is reviewed as usual.
+// harness resumes the agent when that work ends; its findings go to the parent and its next stop is reviewed as usual. Each
+// such task exempts ONE stop (one-shot): a later stop while only work it already waited on still runs is held as usual.
 // A clean PASS or a NIT-only PASS does not hold it (TRDD-U38HC114). A review that cannot run (a failed model call, messages
 // that cannot be read, no review slot) never holds it: the parent is told the turn was NOT reviewed. A failure of the gate
 // hook itself (a throw or an overrun, TRDD-3NSOOE3F) blocks the stop once or refuses the handback once per agent turn, and
@@ -1801,19 +1802,24 @@ const FIRST_PROMPT_MAX = 60000
 // The janitor's agents (`ai-maestro-janitor:*`, or the bare `janitor-*` form some sessions list): their writes are the
 // janitor's actions (owner order 2026-09-15, same exclusion as review-gate's JANITOR_AGENT_RE).
 const JANITOR_AGENT = /^(?:ai-maestro-janitor:|janitor-)/
-// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, open, display, decided, mine, caught } (the last three
-// for caughtSubagentStop, TRDD-3NSOOE3F: this stop decided and its block text, and the one failure block taken). rounds is a
-// label for the review prompt and the status line, never a cap (issue #49); seen the fingerprint of the last state reviewed
-// (or whose review failed); denied the one failure refusal of the handback (read and set by caughtHandback only, never by
-// the handback hook, so a handback after that refusal is still reviewed); quiet: the slot wait ran out, so this turn's
-// reviews ended; open: the review of the state in `seen` held the agent and the parent was not yet told that its findings
-// stay open (cleared whenever `seen` changes, and once the parent is told). It never touches
-// the main thread's roundsThisTurn, reviewedMark or debt; an entry goes at that agent's turn.complete (after its SubagentStop).
+// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, open, display, pausedOn, decided, mine, caught }
+// (the last three for caughtSubagentStop, TRDD-3NSOOE3F: this stop decided and its block text, and the one failure block
+// taken). rounds is a label for the review prompt and the status line, never a cap (issue #49); seen the fingerprint of the
+// last state reviewed (or whose review failed); denied the one failure refusal of the handback (read and set by caughtHandback
+// only, never by the handback hook, so a handback after that refusal is still reviewed); quiet: the slot wait ran out, so this
+// turn's reviews ended; open: the review of the state in `seen` held the agent and the parent was not yet told that its findings
+// stay open (cleared whenever `seen` changes, and once the parent is told); pausedOn: the ids of the agent's own background
+// tasks (ownLiveWork) that a stop of it already waited on. Each task exempts ONE stop from the hold, so a stop whose own live
+// ids are all in pausedOn is held as usual (issue #36, one-shot; written by reviewSubagent only). It never touches the main
+// thread's roundsThisTurn, reviewedMark or debt; an entry goes at that agent's turn.complete (after its SubagentStop), except
+// pausedOn: the agent resumes in a new turn when that work ends, so turn.complete leaves a fresh entry holding pausedOn alone,
+// which stays for the session (a few ids per agent that waited on its own work).
 const agentState = new Map()
+const newAgentState = () => ({ rounds: 0, seen: null, blocked: false, denied: false, quiet: false, open: false, display: [], pausedOn: [], decided: false, mine: null, caught: false })
 function agentStateOf(id) {
   let st = agentState.get(id)
   if (!st) {
-    st = { rounds: 0, seen: null, blocked: false, denied: false, quiet: false, open: false, display: [], decided: false, mine: null, caught: false }
+    st = newAgentState()
     agentState.set(id, st)
   }
   return st
@@ -1914,19 +1920,27 @@ function subagentTag(e) {
   return `subagent ${String(e.agent_type).replace(CONTROL, "")} ${e.agent_id}`.slice(0, 200)
 }
 
-// Issue #36: the live background work of the agent's own at its SubagentStop, as "<type> <id>: <description>" parts joined by
-// "; ", or "" when there is none. A stop to wait for such work is not the end of the task: the harness resumes the agent when
-// the work ends ("It may resume on its own when that work completes or reports"). Up to 0.8.2 that stop was held, the hold made
-// the agent poll the work, and the next round flagged the polling. The event's background_tasks is the SESSION's in-flight work,
-// with no owner field: a captured SubagentStop payload listed the stopping agent itself, sibling agents and a shell the agent
-// did not start. So a task counts only when one of this agent's own tool results announces its id the way the harness does:
-// "with ID: <id>" (a Bash command run with run_in_background) or "(ID: <id>)" (a Bash command the harness moved to the
-// background). Only these two shell forms, the ones issue #36 shows, are tested; a background agent or monitor the agent started
-// does not count yet. The agent itself never counts, and only running or pending work does. Known consequence: an agent that
-// leaves its own long-lived task running (a dev server, a watcher) counts as paused at every later stop, its last one included.
+// Issue #36: the live background work of the agent's own at its SubagentStop, as { id, label } entries (label "<type> <id>:
+// <description>"), [] when there is none. A stop to wait for such work is not the end of the task: the harness resumes the
+// agent when the work ends ("It may resume on its own when that work completes or reports"). Up to 0.8.2 that stop was held,
+// the hold made the agent poll the work, and the next round flagged the polling. The event's background_tasks is the SESSION's
+// in-flight work, with no owner field: a captured SubagentStop payload listed the stopping agent itself, sibling agents and a
+// shell the agent did not start. So a task counts only when one of this agent's own tool results announces its id the way the
+// harness does: "with ID: <id>" (a Bash command run with run_in_background) or "(ID: <id>)" (a Bash command the harness moved
+// to the background). Only these two shell forms, the ones issue #36 shows, are tested; a background agent or monitor the agent
+// started does not count yet. The agent itself never counts, and only running or pending work does. One-shot: each task
+// exempts ONE stop of the agent (reviewSubagent records its id in st.pausedOn). Up to commit b026948d an agent that left its own
+// long-lived task running (a dev server, a watcher) counted as paused at every later stop, its last one included, so a BLOCKER
+// never held it; now a later stop while only recorded tasks still run is reviewed and held as usual. What stays open: the
+// FIRST stop that finds a task live is still exempt, even when it is the agent's only and last stop (it starts a dev server,
+// works, stops once), so only the second and later stops on that task are held. Known consequences, when that later stop's
+// review has a BLOCKER or SHOULD-FIX: an agent that stops twice to wait for the same task (a message resumed it in between) is
+// held at the second stop; and an agent that waits on two tasks of its own started together records both at its first stop,
+// so when the harness resumes it as one ends and it waits again on the other, that stop is held and its reviewer is not told
+// it waits, which can bring back the polling of issue #36 for such an agent.
 const LIVE_TASK_STATUS = new Set(["running", "pending"])
 function ownLiveWork(tasks, agentId, rows) {
-  if (!Array.isArray(tasks) || tasks.length === 0) return ""
+  if (!Array.isArray(tasks) || tasks.length === 0) return []
   const results = []
   for (const r of rows) {
     for (const u of (r && r.toolUses) || []) if (u && typeof u.text === "string") results.push(u.text)
@@ -1936,8 +1950,7 @@ function ownLiveWork(tasks, agentId, rows) {
   const announced = (id) => new RegExp(`(?:with ID: |\\(ID: )${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`).test(said)
   return tasks
     .filter((t) => t && typeof t.id === "string" && t.id !== "" && t.id !== agentId && LIVE_TASK_STATUS.has(t.status) && announced(t.id))
-    .map((t) => `${String(t.type || "task")} ${t.id}${t.description ? `: ${String(t.description)}` : ""}`.replace(CONTROL, "").replace(/\s+/g, " ").slice(0, 200))
-    .join("; ")
+    .map((t) => ({ id: t.id, label: `${String(t.type || "task")} ${t.id}${t.description ? `: ${String(t.description)}` : ""}`.replace(CONTROL, "").replace(/\s+/g, " ").slice(0, 200) }))
 }
 
 // The agent's own messages: from its first user message on. A fork's rows open with the PARENT's assistant message that
@@ -2197,10 +2210,17 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     // rows stays a string (runMeasure puts it in its plan prompt as is); clipped says what this copy leaves out, for the
     // review prompt (issue #21: a reviewer that is not told reads a message it was not shown as one that does not exist).
     const bounded = boundedRows(rows)
-    // Issue #36: at a SubagentStop, live background work the agent started itself ("" when none): the harness resumes the agent
-    // when that work ends, so the reviewer is told (reviewPrompt) and this stop is not held (below). Never at a handback, which
-    // ends the run.
-    const paused = atHandback ? "" : ownLiveWork(ctx.backgroundTasks, ctx.agentId, rows)
+    // Issue #36: at a SubagentStop, live background work the agent started itself: the harness resumes the agent when that
+    // work ends, so the reviewer is told (reviewPrompt) and this stop is not held (below). Never at a handback, which ends the
+    // run. One-shot: each task id exempts ONE stop. The stop is paused only while at least one of its own live ids is not yet
+    // in st.pausedOn, and it records every live id there before its review runs, whatever that review finds (a waiting stop
+    // that passed spends its ids too) and even when the review then fails (that stop was not held either). So a later stop
+    // while only recorded ids still run (a dev server, a watcher) is reviewed and held as usual. The reviewer of a paused stop
+    // is told of all the live work, the ids recorded earlier included.
+    const live = atHandback ? [] : ownLiveWork(ctx.backgroundTasks, ctx.agentId, rows)
+    const unspent = live.filter((w) => !st.pausedOn.includes(w.id))
+    const paused = unspent.length > 0 ? live.map((w) => w.label).join("; ") : ""
+    for (const w of unspent) if (!st.pausedOn.includes(w.id)) st.pausedOn.push(w.id)
     const subject = { label: tag, rows: bounded.text, clipped: bounded.clipped, paused }
     const git = await gitContext($, ctx.cwd, writtenPaths(scan, ctx.cwd))
     const measured = proposal ? await runMeasure($, { cwd: ctx.cwd }, lastMessage, subject) : null
@@ -2503,8 +2523,16 @@ export const register = (on, options) => {
     if (e && e.isAborted && !e.agentId) { const prompt = turnPrompt; $.clock.after(1500, () => reviewInterrupted($, prompt, mark, reviewedUsage)) }
     // A subagent's turn is over: its per-agent state goes, unless a block of ours is still waiting for its continuation
     // (whether turn.complete fires between a SubagentStop block and the continuation is not measured, so this cannot drop
-    // the agent's last reviewed state or its failure bound mid-loop either way).
-    if (e && e.agentId) { const st = agentState.get(e.agentId); if (st && !st.blocked) agentState.delete(e.agentId) }
+    // the agent's last reviewed state or its failure bound mid-loop either way). Issue #36, one-shot: the ids its stops were
+    // already exempted for (pausedOn) outlive the turn, because the agent resumes in a NEW turn of its loop when that work ends
+    // or a message comes; every other field is per turn, so a fresh entry carries pausedOn alone.
+    if (e && e.agentId) {
+      const st = agentState.get(e.agentId)
+      if (st && !st.blocked) {
+        if (st.pausedOn.length > 0) agentState.set(e.agentId, { ...newAgentState(), pausedOn: st.pausedOn })
+        else agentState.delete(e.agentId)
+      }
+    }
     return next(e)
   })
 
