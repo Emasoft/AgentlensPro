@@ -6,6 +6,15 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
+## [2.37.2] - 2026-12-13
+
+### Fixed
+
+- **review-mod:** Do not hold a subagent that waits on its own background shell; give the reviewer the whole brief (#36, #37) (b026948d)
+- **review-mod:** Each background task exempts only one stop of a subagent (#36) (c9113ca8)
+
+Issue #36 stays open: the first stop that finds a task live is still exempt, and the carry-over across agent turns is tested with hand-fired events only. Issue #37 is only partly fixed. Issue #35 is not changed.
+
 ## [2.37.1] - 2026-12-12
 
 ### Fixed
