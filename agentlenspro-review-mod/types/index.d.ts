@@ -29,6 +29,14 @@ export type HeldBox = {
   lines: string[]
 }
 
+// The prompt that opened the current main turn (issue #35). A prompt delivered into the running turn never replaces it.
+export type TurnOpener = {
+  // The prompt's text as classic.UserPromptSubmit or turn.start carried it.
+  text: string
+  // True once turn.complete ended that turn: the next opening prompt may replace it.
+  closed: boolean
+}
+
 declare module 'claude-code' {
   interface PluginState {
     "agentlenspro-review-mod": {
@@ -44,6 +52,11 @@ declare module 'claude-code' {
       // module and resets on /clear, /resume and /branch, like pendingReview (not observed in a live session);
       // classic.SessionStart then prints one row that says how many went.
       heldInterrupted: HeldBox[]
+      // turnOpener (issue #35): the prompt that opened the current main turn, for the janitor exemption where the scanner
+      // reports no origin, its scan failed, or the Stop hook failed. Written at the opening classic.UserPromptSubmit or
+      // turn.start (only while no turn is open), closed at the main turn.complete; null before the first prompt. In session
+      // state so a reload of the module between the opening prompt and the Stop keeps it.
+      turnOpener: TurnOpener | null
     }
   }
 }

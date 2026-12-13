@@ -24,7 +24,12 @@ At every main-thread **Stop**:
    flags refused); a second fork turns the observed output into confirmed / refuted / unmeasurable verdicts. When
    the reply makes no checkable claim and the turn took no checkable action, the plan is empty and the measurement
    writes no row: the review runs alone. A proposal the turn was already told to carry out is not measured as a
-   proposal again. A janitor turn is neither measured nor reviewed.
+   proposal again. A janitor turn is neither measured nor reviewed. A turn is a janitor turn by the prompt that
+   OPENED it, never by a background-task notification, subagent report or peer message delivered into it while it
+   runs (issue #35): the scanner reads the opener from the turn's start entry in the transcript
+   (`--turn-opener-origin`), and where it gives no answer (an agentlenspro without that field, a scan that failed, a
+   Stop hook that failed) the mod's own record of the opening prompt decides, kept in session state so a reload of
+   the mod keeps it. A janitor turn whose scan fails is let through with no block.
 3. If the turn did **work**, made a **decision** or a **proposal**, its final reply states a decision in words
    (a phrase such as `from now on` or a Plan/Decision heading, outside code, quotes and quoted user text; this check
    ships off until card item R4, see Limits), or its

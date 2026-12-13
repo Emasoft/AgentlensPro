@@ -174,8 +174,9 @@ let lastStopTurnKey = null
 // per-turn flag that a new prompt id ends ("reset at the next prompt"); it is also reset at turn.complete, never at
 // classic.UserPromptSubmit, which may fire on a Stop-block continuation and would let the same proposal continue again.
 let continuedFor = null
-// The prompt that opened the current turn (classic.UserPromptSubmit): decides the janitor exemption, and R3 reads it to
-// tell a line that quotes the user from a decision of the agent (stripNonProse).
+// The LATEST main-thread prompt (classic.UserPromptSubmit). R3 reads it to tell a line that quotes the user from a decision of
+// the agent (stripNonProse). It is not always the turn's opener: the event fires too for a background-task notification, a
+// subagent report or a peer message delivered into a running turn, so the janitor exemption reads turnOpener (issue #35).
 let turnPrompt = null
 // The proposal marker line, mirrored from src/cli/reviewGateTriggers.ts PROPOSAL_LINE (bold or heading prefix, any dash).
 const PROPOSAL_LINE = /^[ \t]*(?:\*\*|#{1,6}[ \t]*)?PROPOSAL FOR ACTION [-–—] PLEASE REVIEW\b/m
@@ -188,8 +189,65 @@ const JANITOR_PROMPT = /^\s*(?:\[janitor-[a-z-]+\]|\/janitor-|\/ai-maestro-janit
 function isJanitorPrompt(prompt) {
   return typeof prompt === "string" && JANITOR_PROMPT.test(prompt)
 }
-function isJanitorTurn(scan, legacyPrompt) {
-  return scan.origin === "janitor" || (scan.origin === undefined && isJanitorPrompt(legacyPrompt))
+// Issue #35 (TRDD-BK16S9QA): the scanner's origin, read from the turn's own start entry in the transcript, decides whenever the
+// scanner reports one. Where it reports none (an agentlenspro without `origin`), the opener this module recorded decides
+// (turnOpener below), never the latest prompt: up to 0.8.3 that was turnPrompt, so a heartbeat turn that got a notification
+// delivered into it read as an ordinary turn and was reviewed. A missing opener is never proof of a janitor turn.
+function isJanitorTurn(scan, opener) {
+  return scan.origin === "janitor" || (scan.origin === undefined && isJanitorPrompt(opener))
+}
+// The prompt that OPENED the current main turn, in session state: { text, closed }, or null before the first prompt. A reload
+// of this module between the opening prompt and the Stop keeps it; $.state resets on /clear, /resume and /branch. Written by
+// recordOpener and closeOpener only. turnOpener mirrors its text for the synchronous .catch of classic.Stop (caughtStop); it is
+// filled from the state at every main Stop and turn.complete (readOpener) and at session.start, which fires after a reload.
+const openerAtom = atom({ plugin: "agentlenspro-review-mod", key: "turnOpener" }, null)
+let turnOpener = null
+// classic.UserPromptSubmit of the main thread (fromTurnStart false) and turn.start of the main loop (true). Decided inside
+// update, on the state, never on the mirror, so a reload followed by a delivery cannot lift the exemption.
+// - Nothing replaces an OPEN opener: a prompt delivered into a running turn or typed over it fires classic.UserPromptSubmit
+//   (and no turn.start: "a delivery reaches the model inside a running turn"), and leaves the opener as it is.
+// - A prompt opens the turn when none is open: none recorded yet, or turn.complete closed the last one (closeOpener).
+// - turn.start does the same, for the turn opened by a prompt typed over the last one, whose classic.UserPromptSubmit fired
+//   while that turn ran. With text "" ("a turn started without a typed prompt, e.g. a continuation") it opens nothing: a
+//   closed opener stays closed, so a turn that starts with no text and no classic.UserPromptSubmit after a janitor turn has
+//   no opener and is never exempted by that janitor turn (review of the fix: reopening it would exempt that turn unseen).
+// - An opener whose close failed (closeFailed) counts as closed, so the next prompt replaces it and it decides nothing.
+async function recordOpener($, text, fromTurnStart) {
+  let now = null
+  await update($, openerAtom, (prev) => {
+    const open = prev && !prev.closed && !closeFailed
+    if (open) now = prev
+    else if (fromTurnStart && text === "") now = prev ? { text: prev.text, closed: true } : null
+    else now = { text, closed: false }
+    return now
+  })
+  closeFailed = false
+  turnOpener = now && !now.closed ? now.text : null
+}
+// True from a main turn.complete until its close is written: a close that failed leaves the state open, and without this
+// every later prompt would be ignored and that turn's opener would decide them all until /clear (review of the fix). In
+// module memory: a reload in that window loses it, and the state then stands as written.
+let closeFailed = false
+// turn.complete of the main loop: the turn is over, so the next opening prompt may replace the opener. A closed opener is no
+// opener for anything: the mirror is cleared and readOpener hands out null for it, so a turn whose opening event this module
+// missed has no opener, and a missing opener is never proof of a janitor turn (the review of an interrupted turn read the
+// text before this, at turn.complete).
+async function closeOpener($) {
+  closeFailed = true
+  // The mirror is cleared even when the write fails: a later read takes the state as it stands, closeFailed included.
+  try {
+    await update($, openerAtom, (prev) => (prev && !prev.closed ? { text: prev.text, closed: true } : prev))
+    closeFailed = false
+  } finally { turnOpener = null }
+}
+// The text of the OPEN opener from the state, into the mirror (null when none is open, or its close failed); the mirror when
+// the state cannot be read (a `$` with no $.state). Never throws.
+async function readOpener($) {
+  try {
+    const v = await read($, openerAtom)
+    turnOpener = v && !v.closed && !closeFailed ? v.text : null
+  } catch { /* the mirror stands */ }
+  return turnOpener
 }
 // TRDD-IB3SE3R5 significance rule (owner 2026-11-29: "if the turn only contains answers to user questions, and not actual
 // decisions or proposals or changes to the codebase, it should not trigger the review"; "any new decision, either planned,
@@ -1438,16 +1496,21 @@ async function storeForModel($, text, block) {
 }
 // The interrupted turn's review, from a timer: outside the aborted event, so the fork is not cut by it. `mark` is what
 // this turn's last Stop review covered (captured at turn.complete); work it already covered is not reviewed twice.
+// `prompt` is the text of the prompt that opened the turn (readOpener at turn.complete; issue #35), never the latest prompt.
 async function reviewInterrupted($, prompt, mark, reviewedUsage) {
   const calls = []
   let heldReport = null // the plain-text report, set once the review ran; held with the usage box until the next Stop
   let verdict = null // "PASS" or "BLOCK" once the review finished AND its report is stored for the model; null = it did not finish
+  // Issue #35: false until the scanner answered. Until then a janitor-opened turn gets no NOT REVIEWED note: it is never
+  // reviewed, as before 0744d760 moved the janitor check after the scan. Once the scanner answered, its origin decides.
+  let judged = false
   try {
     const session = await read($, sessionAtom)
     // TRDD-IB3SE3R5 spec (2): a review that cannot run is NOT REVIEWED, shown and told at once, never deferred.
-    if (!session) { await notReviewedInterrupted($, "no transcript path seen yet"); return }
+    if (!session) { if (!isJanitorPrompt(prompt)) await notReviewedInterrupted($, "no transcript path seen yet"); return }
     const scan = await scanTurn($, session, true)
-    if (!scan.ok) { await notReviewedInterrupted($, scan.why); return }
+    if (!scan.ok) { if (!isJanitorPrompt(prompt)) await notReviewedInterrupted($, scan.why); return }
+    judged = true
     if (isJanitorTurn(scan, prompt)) return
     // The significance rule of TRDD-IB3SE3R5 (shouldReview) holds for an interrupted turn too: work, a proposal or a decision.
     if (!shouldReview(scan)) return
@@ -1491,7 +1554,7 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
     verdict = res.block ? "BLOCK" : "PASS"
     $.ui.status(res.block ? "review: interrupted turn — BLOCK, findings go to the next prompt" : "review: interrupted turn — PASS")
   } catch (err) {
-    await notReviewedInterrupted($, errText(err))
+    if (judged || !isJanitorPrompt(prompt)) await notReviewedInterrupted($, errText(err))
   } finally {
     // The box is held, not printed: one plain row now (interruptedRow), the report and the box in the next main-thread Stop
     // display. It is held in session state (heldAtom) as the rows that Stop prints.
@@ -1588,7 +1651,8 @@ function takeVetoBlock(turnKey) {
 // One main-thread, non-janitor Stop: scan, measure (every reviewed turn since 0.8.0, item M), review. Returns the block text of the mod, or null
 // to let the stop through. Every user-only row (reports, BLOCK ones included, usage, failures) goes to `sink`; the returned
 // block text keeps the RAW report, because it reaches the model. `ctl` comes from classic.Stop: { budget, signal, quiet,
-// turnKey } = next.budget, next.signal, the quiet stops of this turn before this one, and the turn key (prompt id).
+// turnKey, opener } = next.budget, next.signal, the quiet stops of this turn before this one, the turn key (prompt id), and
+// the text of the prompt that opened the turn (readOpener; issue #35), or null when none is recorded.
 // TRDD-IB3SE3R5 (0.8.0): a main turn has NO round cap (owner: "Review again, no cap"); every stop that needs a review gets it
 // now, on the warm cache, or is marked NOT REVIEWED; nothing is deferred. Three outcomes hand something back by blocking: a
 // BLOCK report, the PASS report of a new proposal with the order to carry it out (spec 3), and the no-harness-review text
@@ -1613,7 +1677,15 @@ async function reviewAtStop($, e, sink, ctl) {
   // the turn and may ask for the one review fork that text allows; the later failed stops of the turn go through. At the
   // continuation limit even that block is withheld: the user sees it and the model is told, the one case where a turn keeps
   // no review and no fork. Never throws: it also runs in the catch below, where a throw would skip the hook and the block.
+  // Issue #35: false until the scanner answered for this stop. Until then a janitor-opened turn (ctl.opener, recorded at its
+  // opening prompt; a prompt delivered into the turn never replaces it) is let through by failed(): not reviewed and no
+  // no-harness-review block, as before 0744d760 moved the janitor check after the scan.
+  let judged = false
   const failed = async (why, retry) => {
+    if (!judged && isJanitorPrompt(ctl.opener)) {
+      try { $.ui.status(`review: janitor turn, not reviewed (${why})`) } catch { /* the stop goes through either way */ }
+      return null
+    }
     const say = (text) => { try { note($, sink, "yellow", text); $.ui.status(`review: NOT REVIEWED — ${why}`) } catch { /* the block or the note still says it */ } }
     if (atLimit) {
       say(`NOT REVIEWED by the harness: ${why} (${retry}); the continuation limit (${CONTINUATION_LIMIT} stops in a row with no tool call) is reached, so not even the no-harness-review block can be handed back: this turn has no review and no review fork`)
@@ -1658,7 +1730,8 @@ async function reviewAtStop($, e, sink, ctl) {
       if (!scan.ok) return await failed(scan.why, `retried once on this stop and failed again (first: ${first})`)
     }
     // Janitor turns are never measured or reviewed: leave a pending BLOCK for the next non-janitor Stop.
-    if (isJanitorTurn(scan, ctl.legacyPrompt)) return null
+    judged = true // the scanner answered: from here its origin decides (isJanitorTurn), the opener only when it has none
+    if (isJanitorTurn(scan, ctl.opener)) return null
     // The engine fires Stop BEFORE the final assistant message of the turn reaches the JSONL, so a text-only proposal turn
     // scans as nothing (measured 2026-11-14: work None, proposal false on a turn whose only message was the proposal, and
     // no measurement ran). The event carries that message: check it here.
@@ -2319,7 +2392,7 @@ async function caughtStop($, e, next) {
   if (flight && flight.decided) {
     block = flight.mine ? `${flight.mine}\n\n[agentlenspro-review-mod] ${why} after it had decided this stop; the text above is that decision.` : null
     line = `${why} after it had decided this stop; ${block ? "its block stands" : "the stop goes through as it decided"}`
-  } else if (isJanitorPrompt(turnPrompt)) {
+  } else if (isJanitorPrompt(turnOpener)) { // issue #35: the turn's recorded opener (the mirror), never the latest prompt
     line = `${why}; a janitor turn is never reviewed, so the stop goes through`
   } else if ((flight ? flight.quiet : 0) >= CONTINUATION_LIMIT) {
     line = `NOT REVIEWED by the harness: ${why}; the continuation limit (${CONTINUATION_LIMIT} stops in a row with no tool call) is reached, so the stop goes through with no block`
@@ -2452,6 +2525,8 @@ export const register = (on, options) => {
   // LIMITS case of dropHeld, said on the status line.
   on("session.start", async ($, e, next) => {
     try { heldCount = Math.max(heldCount, (await read($, heldAtom)).length) } catch (err) { $.ui.status(`review: held interrupted-turn reports not counted — ${errText(err)}`) }
+    // Issue #35: after a reload the module's mirror of the turn opener is empty; it is filled from the state (never throws).
+    await readOpener($)
     return next(e)
   })
   on("classic.SessionStart", async ($, e, next) => {
@@ -2473,6 +2548,11 @@ export const register = (on, options) => {
     // They reset at turn.complete only.
     // Main-thread prompts only: a subagent prompt must not overwrite the turn's prompt.
     if (e && !e.agent_id) turnPrompt = typeof e.prompt === "string" ? e.prompt : null
+    // Issue #35: the turn's opener, recorded only when no turn is open (recordOpener). A prompt delivered into a running turn
+    // (a background-task notification, a subagent report, a peer message) fires this event too and leaves it as it is.
+    if (e && !e.agent_id && typeof e.prompt === "string") {
+      try { await recordOpener($, e.prompt, false) } catch (err) { $.ui.status(`review: turn opener not recorded — ${errText(err)}`) }
+    }
     try { await rememberSession($, e) } catch (err) { $.ui.status(`review: session not remembered — ${errText(err)}`) }
     return next(e)
   })
@@ -2508,6 +2588,15 @@ export const register = (on, options) => {
       return next(e)
     }
   })
+  // Issue #35: turn.start of the main loop. It records the opener only when no turn is open (recordOpener): for the turn
+  // opened by a prompt typed over the last one, whose classic.UserPromptSubmit fired while that turn ran. A start with no text
+  // opens nothing. Not while a review of this mod calls the model (reviewDepth): a start of one of its forks must not open a
+  // turn.
+  on("turn.start", async ($, e, next) => {
+    if (!e || e.agentId !== undefined || reviewDepth > 0) return next(e)
+    try { await recordOpener($, typeof e.text === "string" ? e.text : "", true) } catch (err) { $.ui.status(`review: turn opener not recorded — ${errText(err)}`) }
+    return next(e)
+  })
   on("turn.complete", async ($, e, next) => {
     // The Stop review's mark is captured before the reset: an interrupted turn whose work that review already covered
     // (a BLOCK continuation cut with nothing new) is not reviewed again, so the same work never yields two reports.
@@ -2515,12 +2604,14 @@ export const register = (on, options) => {
     // TRDD-IB3SE3R5: the turn is over, so its round count, its no-harness-review block, its continuation count and the
     // proposal it was told to carry out all start again for the next turn.
     if (e && !e.agentId) { roundsThisTurn = 0; vetoBlockFor = null; vetoBlocks = 0; quietStops = 0; lastStopTurnKey = null; continuedFor = null; reviewedMark = { work: -1, proposal: -1, msg: null } }
-    // The prompt is captured now: a new prompt may overwrite turnPrompt before the timer fires.
-    // The aborted turn's usage is snapshotted now too (an interrupted turn fires no Stop), before the bucket is dropped. The aborted request may have
+    // The aborted turn's usage is snapshotted now (an interrupted turn fires no Stop), before the bucket is dropped. The aborted request may have
     // reported no usage, so it is then a lower bound. The usage of a finished turn or agent is dropped here; Stop and SubagentStop have already read it.
     const reviewedUsage = e && !e.agentId ? reviewedTurn("main", "main") : null
     stepUsage.delete(e && e.agentId ? e.agentId : "main")
-    if (e && e.isAborted && !e.agentId) { const prompt = turnPrompt; $.clock.after(1500, () => reviewInterrupted($, prompt, mark, reviewedUsage)) }
+    // The opener is captured now, before closeOpener below (issue #35); a new prompt may replace it before the timer fires.
+    // Up to 0.8.3 this was turnPrompt, the latest prompt, so a prompt delivered into the aborted turn decided its exemption.
+    const opener = e && !e.agentId ? await readOpener($) : null
+    if (e && e.isAborted && !e.agentId) { const prompt = opener; $.clock.after(1500, () => reviewInterrupted($, prompt, mark, reviewedUsage)) }
     // A subagent's turn is over: its per-agent state goes, unless a block of ours is still waiting for its continuation
     // (whether turn.complete fires between a SubagentStop block and the continuation is not measured, so this cannot drop
     // the agent's last reviewed state or its failure bound mid-loop either way). Issue #36, one-shot: the ids its stops were
@@ -2533,6 +2624,8 @@ export const register = (on, options) => {
         else agentState.delete(e.agentId)
       }
     }
+    // Issue #35: the main turn is over, so the next opening prompt may replace its opener (closeOpener).
+    if (e && !e.agentId) { try { await closeOpener($) } catch (err) { $.ui.status(`review: turn opener not closed — ${errText(err)}`) } }
     return next(e)
   })
 
@@ -2554,9 +2647,11 @@ export const register = (on, options) => {
     // TRDD-3NSOOE3F: set before the first await, so caughtStop always finds this stop's turn key and quiet count.
     const flight = { turnKey, quiet, decided: false, mine: null }
     stopInFlight = flight
+    // Issue #35: the opener of this turn, read from the session state (a reloaded module's mirror is empty), after
+    // stopInFlight so caughtStop finds this stop even if the read is held. It decides where the scanner gives no answer.
+    const opener = await readOpener($)
     // next.budget and next.signal decide whether a failed review may be retried on this stop (spec 1, RETRY_MIN_MS).
-    const legacyPrompt = turnPrompt
-    const mine = await reviewAtStop($, e, sink, { budget: next.budget, signal: next.signal, quiet, turnKey, legacyPrompt })
+    const mine = await reviewAtStop($, e, sink, { budget: next.budget, signal: next.signal, quiet, turnKey, opener })
     // TRDD-3NSOOE3F: this stop is decided (a report, the no-harness-review block, or null); a failure from here on leaves that
     // decision to caughtStop, which hands it back instead of guessing.
     flight.decided = true

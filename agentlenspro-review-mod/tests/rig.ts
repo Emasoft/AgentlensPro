@@ -92,6 +92,8 @@ export type Rig = {
   stopActions: { tool: string; argv: string[] | null; target: string | null; class: string }[] | null
   // Set by a test: the next scans of a Stop exit 1 (a scanner that failed), one per count, so a retry can be seen.
   scanFailures: number
+  // Set by a test: the next scans of an interrupted turn exit 1, one per count (issue #35).
+  interruptScanFailures: number
   // What the next review forks answer, first in first out, ahead of reviewText: a text, null (no text: empty-reply), or
   // 'api-error' (no text, reason api-error, which fork() retries once itself). Measure forks never take from it.
   reviewAnswers: (string | null | 'api-error')[]
@@ -116,7 +118,7 @@ export type Rig = {
 // runs (measured with a throwaway mod: both read false).
 export const PHRASE_CHECK_ON: TestOptions = { options: { decision_phrase_check: true } }
 export function rig(on: On, reviewText: string | null): Rig {
-  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, scanArgv: [], forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], completePrompts: [], agentRows: [], mainRows: [], writes: [], stopDecision: false, stopActions: null, scanFailures: 0, reviewAnswers: [], files: {}, extraFiles: {}, sessionModel: null, gitStatus: null, measureFailures: 0 }
+  const seen: Rig = { clock: mock.clock(on), called: [], rows: [], displays: [], forkPrompts: [], reviewText, measureText: '[]', refuse: { get: false, set: false }, isReset: false, heldSeed: null, stopHasWork: false, stopProposal: false, scanArgv: [], forkDelays: [], heldWrites: [], contexts: [], completeAnswer: null, completeMaxTokens: [], completePrompts: [], agentRows: [], mainRows: [], writes: [], stopDecision: false, stopActions: null, scanFailures: 0, interruptScanFailures: 0, reviewAnswers: [], files: {}, extraFiles: {}, sessionModel: null, gitStatus: null, measureFailures: 0 }
   // Events the mod passes on with next(e).
   on('turn.complete', () => ({ text: '' }))
   // turn.step reaches the bottom here (TRDD-IB3SE3R5): a response that asks for one Bash call, so a main-loop tool call can be
@@ -144,6 +146,11 @@ export function rig(on: On, reviewText: string | null): Rig {
       // A Stop scan the test made fail (scanFailures): exit 1, as a scanner that broke.
       if (!isInterruptedScan && seen.scanFailures > 0) {
         seen.scanFailures--
+        return { value: { exitCode: 1, stdout: '', stderr: 'scanner broke (test)', isStdoutTruncated: false, isStderrTruncated: false } }
+      }
+      // The same for the scan of an interrupted turn (interruptScanFailures; issue #35).
+      if (isInterruptedScan && seen.interruptScanFailures > 0) {
+        seen.interruptScanFailures--
         return { value: { exitCode: 1, stdout: '', stderr: 'scanner broke (test)', isStdoutTruncated: false, isStderrTruncated: false } }
       }
       const proposal = !isInterruptedScan && seen.stopProposal
