@@ -251,7 +251,13 @@ setup is to write.
 
 ## Changes
 
-### Unreleased (issue #49)
+### 0.8.3
+
+- A subagent that stops to wait for a background shell it started itself (a command run with run_in_background, or one the harness moved to the background) is reviewed but not held, and the report goes to its parent (issue #36). Each such task exempts one stop: a later stop while only already-recorded tasks still run is held as usual. Known limits: the first stop that finds a task live is exempt even when it is the agent's last; an agent waiting on two tasks started together can be held at a later stop; the carry-over across agent turns is tested with hand-fired events only, not in a live run.
+- The first prompt of a subagent reaches its reviewer whole up to 60000 characters, so a brief longer than 16000 no longer loses its middle (issue #37, partly: whether the mod sees a parent message to the agent is not measured).
+- Not changed: issue #35 (a heartbeat turn that auto-compacts mid-turn may still be reviewed).
+
+### 0.8.2 details (issue #49)
 
 No round cap on a subagent turn (owner: "none of such limits should exist"). `SUBAGENT_MAX_ROUNDS` (2) is gone: a subagent turn past its second review is no longer let through with "cap of 2 review rounds reached", and a refused `SubagentHandback` no longer lets the next handback through unreviewed. Every new state of the turn is reviewed and held or refused while a BLOCKER or SHOULD-FIX remains; a stop or handback with nothing new since its last review is not reviewed again, and when that review had held the agent the parent is told once that its findings stay open; a subagent review whose model call failed is not retried until the turn changes (the cap had bounded those retries too; a failed scan or a thrown error is still retried at the next stop). The once-per-turn failure blocks (TRDD-3NSOOE3F), the no-harness-review bound (`VETO_BLOCK_MAX`) and the continuation limit of a main turn (Claude Code itself overrides the ninth stop-hook block in a row) are unchanged; past that limit a BLOCK report is told at the next prompt but not enforced at the next stop, as before. Two fixes found in its review: a subagent review whose model call failed now clears the hold of the review before it, so the parent is no longer told that an agent which did change "went on with nothing new" (the NOT REVIEWED note says instead that the earlier findings were not checked again); and a `SubagentHandback` refused once for a failure of the gate hook no longer lets every later handback of that agent turn through unreviewed: the refusal forgets the state its review may already have recorded, the handback called again is reviewed as usual, and only a second failure of the gate in that turn is let through. The subagent report headers no longer say "blocked once" or "held once". New tests: `tests/subagent-rounds.test.ts`, and in `tests/gate-catch.test.ts` one handback test rewritten and two added.
 
