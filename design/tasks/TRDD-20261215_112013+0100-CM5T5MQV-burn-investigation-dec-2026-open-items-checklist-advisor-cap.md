@@ -4,7 +4,7 @@ title: Burn investigation Dec 2026 - open items checklist (advisor, caps, sonnet
 column: dev
 status: tasked
 created: 2026-12-15T11:20:13+0100
-updated: 2026-12-15T11:20:13+0100
+updated: 2026-12-15T11:24:57+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: audit
@@ -24,7 +24,7 @@ approval-datetime: 2026-12-15T11:20:13+0100
 Owner order 2026-12-15 (verbatim): continue the investigation and keep track of the tasks you must do. do not skip anything. the investigation must be through.
 
 ## Checklist (tick with trddgrep check-box)
-- [ ] 1. Advisor calls by spawning agent type and by session: who calls it most (subagent meta agentType joined to advisor iterations)
+- [x] 1. Advisor calls by spawning agent type and by session: who calls it most (subagent meta agentType joined to advisor iterations)
 - [ ] 2. What the fable-advisor SubagentStop hook enforces (advisor_hooks.py subagent_stop): enforce or nudge, thresholds
 - [ ] 3. Advisor iteration shape before Dec 3 (q8 shows tool uses from October)
 - [ ] 4. Does the weekly limit meter advisor tokens: /usage percentage delta over a quiet interval vs summed transcript cost, with and without advisor
@@ -42,3 +42,7 @@ Evidence: reports_dev/burn-investigation/q8-q13, reports_dev/cli-sql-shortcuts/
 ## Approval log
 
 - 2026-12-15T11:20:13+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Progress notes
+
+2026-12-15: item 1 done (q14: ipazia window sonnet-worker 251 advisor calls 583 USD, MAIN 126 calls 512 USD, cheap-worker 28 calls 54 USD). Item 2 partly read: fable-advisor 1.19.2 injects a worker policy at SubagentStart (verification review before finishing a change of N or more files; consult after two failed attempts) and SubagentStop holds once per prompt; policy report pending. Issue cards opened: G1S71CW2 33ZO4XKQ DEG5T8WF B3MYPTC4 FP3FQDQQ 483ZIQI5 Y92R9YWC 64M56D50 1IV6RWNJ 2GSE40EB DQFVAGRC.
