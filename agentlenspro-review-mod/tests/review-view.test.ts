@@ -303,6 +303,8 @@ test('#33: the main review fork prompt carries the portable SETTLE WITH rule and
 // (register.js parentCopy): its heading, the VERDICT line with the count of open findings, the WEAKEST LINK line with its
 // SETTLE WITH command, and the path of the whole report, written under the reports/ subfolder of the display folder. The
 // subagent is held with the whole report. A BLOCK report reaches the parent whole. Fails on the 0.8.3 code (the parent got
+// every line of the PASS report, and no report file was written). A PASS whose findings are for the parent stays whole.
+test('#38: a held PASS reaches the parent in fewer than 5 lines with the path of its whole report; a BLOCK and findings for the parent reach it whole', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   seen.agentRows = turnRows([])
   const weakest = 'WEAKEST LINK: the edit rests on one run — SETTLE WITH: npm test -- b.test.ts'
