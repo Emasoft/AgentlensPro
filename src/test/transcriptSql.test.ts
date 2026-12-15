@@ -279,4 +279,18 @@ suite('runTranscriptSql — bounded DuckDB SQL over the transcripts (TRDD-YJQXLH
     const r = await runTranscriptSql({ projectsDirs: [root], preset: 'nope' })
     assert.ok(r.error && r.error.includes('usage_by_model'), r.error)
   })
+
+  // TRDD-5F1AUV0B: past 200 distinct root keys DuckDB read the root as a MAP and the view kept one json column, so
+  // 'type' did not exist and every query over real transcripts failed. The 300 keys below are the cheap reproduction.
+  test('many distinct root keys (300) still give one column per key, and the torn-line probe sees the type column', async () => {
+    const root = tmpProjects()
+    const proj = path.join(root, '-Users-x-wide')
+    fs.mkdirSync(proj, { recursive: true })
+    const lines = Array.from({ length: 300 }, (_, i) => JSON.stringify({ type: 'user', uuid: 'u' + i, ['key_' + i]: i }))
+    fs.writeFileSync(path.join(proj, 'wide.jsonl'), lines.join('\n') + '\n')
+    const r = await runTranscriptSql({ projectsDirs: [root], sql: 'SELECT count(type) AS n FROM transcripts' })
+    assert.strictEqual(r.error, undefined, r.error)
+    assert.strictEqual(Number((r.rows ?? [])[0]?.n), 300)
+    assert.ok(!/Torn-line check skipped/.test(r.coverage.note), r.coverage.note)
+  })
 })

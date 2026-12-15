@@ -182,9 +182,13 @@ export async function runTranscriptSql(opts: RunTranscriptSqlOptions = {}): Prom
   try {
     // Paths come from OUR directory walk (never from the caller); the quote-escape is belt-and-braces.
     const list = files.map((f) => `'${f.path.replace(/'/g, "''")}'`).join(',')
+    // map_inference_threshold=-1 (measured 2026-12-15, TRDD-5F1AUV0B): once the root objects of a file hold more than 200
+    // distinct keys together, DuckDB reads the ROOT as a MAP and the file collapses to one opaque 'json' column. Real
+    // transcripts do (167 distinct root keys in one 50 MB file, 400 MB main transcripts as well), so the view lost every
+    // column and the probe below failed. -1 turns map inference off; the fields stay a STRUCT.
     await con.run(
       `CREATE VIEW transcripts AS SELECT * FROM read_ndjson_auto([${list}], ` +
-      `union_by_name=true, ignore_errors=true, filename=true, maximum_object_size=${MAX_OBJECT_SIZE})`,
+      `union_by_name=true, ignore_errors=true, filename=true, maximum_object_size=${MAX_OBJECT_SIZE}, map_inference_threshold=-1)`,
     )
     // limit+1 so a cap is REPORTED, not silently applied as if it were the full result.
     const reader = await con.runAndReadAll(`SELECT * FROM (${sql}) LIMIT ${limit + 1}`)
@@ -196,10 +200,18 @@ export async function runTranscriptSql(opts: RunTranscriptSqlOptions = {}): Prom
     // line lands as an all-NULL row under ignore_errors, not a dropped one — count(*) alone would
     // pass silently, so compare against count(type) ('type' is written on every real record, unlike
     // 'timestamp'/'message' which some record shapes omit).
-    const [{ total: tlTotal, withCol: tlWithCol }] =
-      (await con.runAndReadAll(tornLineSql('transcripts', 'type'))).getRowObjectsJson()
-        .map((r) => ({ total: Number((r as Record<string, unknown>).total ?? 0), withCol: Number((r as Record<string, unknown>).withCol ?? 0) }))
-    const tornLines = tlTotal - tlWithCol
+    // A view with no 'type' column means the reader could not infer the record fields (see map_inference_threshold
+    // above). Say so, and keep the result that already succeeded: a failing probe must never discard it.
+    let tornLines = 0
+    let tornNote = ''
+    try {
+      const [{ total: tlTotal, withCol: tlWithCol }] =
+        (await con.runAndReadAll(tornLineSql('transcripts', 'type'))).getRowObjectsJson()
+          .map((r) => ({ total: Number((r as Record<string, unknown>).total ?? 0), withCol: Number((r as Record<string, unknown>).withCol ?? 0) }))
+      tornLines = tlTotal - tlWithCol
+    } catch (e) {
+      tornNote = ` Torn-line check skipped: ${((e as Error).message.split('\n')[0] ?? '').slice(0, 160)}.`
+    }
 
     return {
       mode, ...(opts.preset ? { preset: opts.preset } : {}),
@@ -208,7 +220,8 @@ export async function runTranscriptSql(opts: RunTranscriptSqlOptions = {}): Prom
         ...coverage,
         note: coverage.note
           + (capped ? ` Rows capped at ${limit} — pass a larger limit (max ${HARD_MAX_ROWS}).` : '')
-          + (tornLines > 0 ? ` ${tornLines} line(s) unparseable and excluded.` : ''),
+          + (tornLines > 0 ? ` ${tornLines} line(s) unparseable and excluded.` : '')
+          + tornNote,
       },
     }
   } catch (e) {
