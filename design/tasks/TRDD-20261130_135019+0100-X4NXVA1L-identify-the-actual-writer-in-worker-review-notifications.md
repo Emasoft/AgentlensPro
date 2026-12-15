@@ -4,7 +4,7 @@ title: Identify the actual writer in worker review notifications
 column: complete
 status: tasked
 created: 2026-11-30T13:50:19+0100
-updated: 2026-11-30T14:58:48+0100
+updated: 2026-12-15T19:30:39+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -31,6 +31,7 @@ Acceptance: Validate task-notification header IDs; ignore body IDs and non-agent
 
 - 2026-11-30T13:50:19+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-11-30T14:58:48+0100 — column → complete. Local acceptance met; keep on the publication lane until a verified release
+- 2026-12-15T19:30:39+0100 — column → complete by main-agent@agentlenspro.
 
 ## Process log
 
