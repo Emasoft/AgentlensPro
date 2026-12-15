@@ -127,6 +127,10 @@ that tool (the usual end of an interactive background agent).
    is reviewed as usual, and only a second failure of the gate in that turn lets it through.
 4. Every report, and a note for every subagent turn the harness did not review, is injected into the parent's
    next prompt, tagged `subagent <type> <id>`. The usage table is shown to the user only.
+   A PASS whose findings the subagent answers itself (it was held, or its handback refused), or that has none, reaches the
+   parent short: the heading, the VERDICT line with the count of open findings, the WEAKEST LINK line with its SETTLE WITH
+   command, and `full report: <path>`, the whole report kept under `<cwd>/.claude/tmp/agentlenspro-review-mod/reports/`
+   (issue #38). A BLOCK, findings for the parent, a PARENT-VERIFY finding or a report off the review format reach it whole.
 5. The coloured copy is written to `<cwd>/.claude/tmp/agentlenspro-review-mod/<session_id>__<agent_id>.txt`, and
    `hooks/show.py`, registered on SubagentStop too, prints it in that subagent's view (`/tasks`, then the agent)
    and deletes it. A review made at the handback is printed at the agent's SubagentStop.

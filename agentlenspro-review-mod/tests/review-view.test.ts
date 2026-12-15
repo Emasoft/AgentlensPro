@@ -304,6 +304,8 @@ test('#33: the main review fork prompt carries the portable SETTLE WITH rule and
 // SETTLE WITH command, and the path of the whole report, written under the reports/ subfolder of the display folder. The
 // subagent is held with the whole report. A BLOCK report reaches the parent whole. Fails on the 0.8.3 code (the parent got
 // every line of the PASS report, and no report file was written). A PASS whose findings are for the parent stays whole.
+// Lines are counted from the report heading: the injected context entry adds REVIEW_HEAD and a blank line before it, so the
+// 4 lines of the short copy make an entry of 6.
 test('#38: a held PASS reaches the parent in fewer than 5 lines with the path of its whole report; a BLOCK and findings for the parent reach it whole', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   seen.agentRows = turnRows([])

@@ -1494,6 +1494,73 @@ async function storeForModel($, text, block) {
     }
   })
 }
+
+// ── PARENT COPY OF A SUBAGENT REPORT (issue #38) ──────────────────────────────────────────────────
+// Up to 0.8.3 every subagent review report reached the next prompt of the parent whole, each round: about 5,000 words in 70
+// minutes on a parent running several workers (issue #38), mostly findings the subagent had already answered while it was
+// held. The parent needs three facts of such a report: the verdict, how many findings are open, and the WEAKEST LINK with
+// its SETTLE WITH command. So the parent copy of a PASS whose findings the subagent answers itself (it was held, or its
+// handback was refused), or that has none, is its heading, those lines and the path of the whole report, written under the
+// reports/ subfolder of the display folder (the sweep of hooks/show.py never enters it, so the file outlives the 120 s of the
+// display files; the `*` .gitignore of the folder covers it). Only the parent copy: the block or deny text of the subagent,
+// the user display and the debug log keep the whole report. Kept whole (the caller decides the first two, parentSummary the
+// rest): a BLOCK; findings for the parent (non-holding, handed back, paused); any PARENT-VERIFY finding, a question only the
+// parent can answer; and a report off the skeleton of reviewPrompt (a cut answer, a line before the VERDICT line, no WEAKEST
+// LINK, no SETTLE WITH). Fail open: the parent then gets what it got before.
+const PARENT_VERIFY_LINE = /^(?:\d+[.)]\s*)?\[?PARENT-VERIFY\]?(?=[\s:—–-]|$)/
+// The decoration hasFindings strips from a line before it matches one.
+const bareLine = (l) => l.replace(/\*\*/g, "").trim().replace(/^(?:[#>]+\s*|[-•]\s+)/, "")
+
+// Pure: the lines of the parent copy between its heading and its path line, for the review answer `text`, or null to keep
+// the report whole. `measured`: the report carries a measurement, which goes to the file only.
+function parentSummary(text, measured) {
+  const lines = String(text).split("\n").map(bareLine)
+  const first = lines.find((l) => l !== "")
+  if (first === undefined || !/^VERDICT:\s*PASS\b/.test(first)) return null
+  if (lines.some((l) => PARENT_VERIFY_LINE.test(l))) return null
+  const weakest = lines.filter((l) => /^WEAKEST LINK:/.test(l)).pop()
+  if (weakest === undefined) return null
+  // reviewPrompt asks for both on one line; a SETTLE WITH the model put on a line of its own goes along.
+  const settle = /\bSETTLE WITH:/.test(weakest) ? null : lines.filter((l) => /^SETTLE WITH:/.test(l)).pop()
+  if (settle === undefined) return null
+  const labels = lines.filter((l) => FINDING_LINE.test(l)).map((l) => /BLOCKER|SHOULD-FIX|NIT/.exec(l)[0])
+  const byLabel = ["BLOCKER", "SHOULD-FIX", "NIT"].map((k) => [k, labels.filter((x) => x === k).length]).filter(([, n]) => n > 0)
+  const open = labels.length === 0 ? "no open findings"
+    : `${labels.length} open finding${labels.length === 1 ? "" : "s"} (${byLabel.map(([k, n]) => `${n} ${k}`).join(", ")}), sent whole to the subagent to answer`
+  const left = [labels.length > 0 ? "each finding" : null, "NOT-DO", "WRONG-IF", measured ? "the measurement" : null].filter((s) => s !== null)
+  return [`VERDICT: PASS — ${open}; ${left.slice(0, -1).join(", ")} and ${left[left.length - 1]} are in the full report`, weakest, ...(settle === null ? [] : [settle])]
+}
+
+// <YYYYMMDD_HHMMSS±HHMM> in local time, the stamp hooks/show.py save_full gives a whole display.
+function fileStamp(d) {
+  const p = (x) => String(x).padStart(2, "0")
+  const off = -d.getTimezoneOffset()
+  const a = Math.abs(off)
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${off < 0 ? "-" : "+"}${p(Math.floor(a / 60))}${p(a % 60)}`
+}
+
+// The parent copy of a subagent report (above): short when parentSummary allows it and the whole report was written, else
+// the whole report, with a note on the user display when the write failed. Never throws: the caller holds or refuses the
+// agent after this, and a throw would end its review as not reviewed and let a held agent go. The file name carries the
+// round, so each short copy waiting in the store names its own report.
+async function parentCopy($, sink, at, round, heading, report, text, measured) {
+  const short = parentSummary(text, measured)
+  if (short === null) return report
+  try {
+    const dir = `${at.dir}/reports`
+    // As hooks/show.py save_full: a link in place of reports/ is refused, never written through.
+    let st = null
+    try { st = await $.fs.stat(dir, { resolve: false }) } catch { /* missing: $.fs.write creates it */ }
+    if (st && st.isLink) throw new Error("reports/ is a symbolic link")
+    const file = `${dir}/${fileStamp(new Date())}-${at.base}-review-r${round}.txt`
+    await $.fs.write(file, `${report}\n`)
+    return [heading, ...short, `full report: ${file}`].join("\n")
+  } catch (err) {
+    note($, sink, "yellow", `[review-mod] the whole report went to the parent: its short copy needs the report on disk, and the write failed (${errText(err)})`)
+    return report
+  }
+}
+
 // The interrupted turn's review, from a timer: outside the aborted event, so the fork is not cut by it. `mark` is what
 // this turn's last Stop review covered (captured at turn.complete); work it already covered is not reviewed twice.
 // `prompt` is the text of the prompt that opened the turn (readOpener at turn.complete; issue #35), never the latest prompt.
@@ -2254,6 +2321,7 @@ async function gateSubagentTurn($, ctx, sink, st, tag) {
 // One subagent turn's review: scan its messages, measure (proposal only), review. Returns the block or deny text, or null.
 // Every report also goes to the parent's next prompt.submit (storeForModel, never as a BLOCK record: a stored BLOCK is
 // read by the next MAIN Stop as an interrupted main turn's). The usage table goes to the display only.
+// A PASS whose findings the subagent answers itself, or that has none, goes to the parent as a short copy (parentCopy, #38).
 async function reviewSubagent($, ctx, turn, sink, st, tag) {
   const calls = []
   let reviewed = null
@@ -2334,10 +2402,15 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
       // SHOULD-FIX, and a stop with nothing new is not reviewed again (the parent is told its findings stay open).
       : res.block ? "the subagent was blocked with these findings (verdict BLOCK); its revised stop is reviewed again"
       : "the subagent was held to answer these findings (verdict PASS); its revised stop is reviewed again"
-    const report = `${measured ? measured.text + "\n\n" : ""}[AGENTLENSPRO-REVIEW-REPORT] (run by the harness, ${tag}: ${outcome})\n${res.text}`
+    const heading = `[AGENTLENSPRO-REVIEW-REPORT] (run by the harness, ${tag}: ${outcome})`
+    const report = `${measured ? measured.text + "\n\n" : ""}${heading}\n${res.text}`
     sink.add(plainReport(report))
     logLines($, plainReport(report).join("\n"), { to: "debug" })
-    await storeForModel($, report, false)
+    // Issue #38: the parent copy is short for a PASS whose findings the subagent answers itself, or that has none
+    // (parentCopy); a BLOCK and findings for the parent reach it whole. The block or deny text of the subagent below, the
+    // user display and the debug log keep the whole report.
+    const subagentAnswers = !res.block && (!findings || (hold && !handedBack && !paused))
+    await storeForModel($, subagentAnswers ? await parentCopy($, sink, at, st.rounds, heading, report, res.text, !!measured) : report, false)
     if (!findings) { $.ui.status(`review: ${tag} PASS`); return null }
     if (!hold) { $.ui.status(`review: ${tag} PASS with non-holding findings; they go to the parent`); return null }
     if (handedBack) { $.ui.status(`review: ${tag} has findings; it handed back, so they go to the parent`); return null }
