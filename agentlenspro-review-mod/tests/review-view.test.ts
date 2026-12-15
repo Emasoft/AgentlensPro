@@ -315,7 +315,10 @@ test('#38: a held PASS reaches the parent in fewer than 5 lines with the path of
   const held = (await $.classic.SubagentStop(AGENT_STOP)) as unknown as { block?: string } | undefined
   expect(held?.block ?? '').toContain(pass)
   const context = (await submit($, seen)).join('\n')
-  const copy = context.slice(context.indexOf('[AGENTLENSPRO-REVIEW-REPORT] (run by the harness'))
+  // TRDD-G5ZEU0NL (0.9.0): the copy ends with the usage line of its review after a blank line (tests/usage-line.test.ts); the
+  // short copy of issue #38 is the text before them.
+  expect(context).toContain('\n\n[REVIEW-MOD-USAGE] kind=review target=subagent:worker:agent-7 ')
+  const copy = context.slice(context.indexOf('[AGENTLENSPRO-REVIEW-REPORT] (run by the harness')).split('\n').filter((l) => !l.startsWith('[REVIEW-MOD-USAGE]')).join('\n').replace(/\n+$/, '')
   const lines = copy.split('\n')
   expect(lines.length).toBeLessThan(5)
   expect(lines[0] ?? '').toContain('the subagent was held to answer these findings (verdict PASS)')

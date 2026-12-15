@@ -9,7 +9,7 @@ import { BLOCK_REPORT, CWD, ENVELOPE, PASS_REPORT, interruptAndReview, rig, subm
 
 const TAG = "[REVIEW-MOD-USAGE] "
 // The fixed keys of a line, in order (README, "Usage lines in the context"); no_reply and unpriced follow only when they apply.
-const KEYS = ["kind", "target", "model", "input", "output", "cache_read", "cache_create", "cache_ttl", "usd", "calls", "status", "id"]
+const KEYS = ["kind", "target", "model", "input", "output", "cache_read", "cache_create", "cache_ttl", "usd", "calls", "status", "id", "ts"]
 type Usage = Record<string, string>
 // The usage lines at the END of a text, parsed: a blank line before them, only usage lines after the first one, the keys in
 // the fixed order, and no space inside a value (each pair is one space-free token).
@@ -110,7 +110,12 @@ test("a subagent block and its parent copy end with the same usage line, whose n
   const rows = endLines(block)
   // claude-sonnet-5-5 (2 / 0.1 / 10 USD per MTok): in 100, cache read 2,000, out 100 = $0.0014.
   expect(rows.map((x) => [x.kind, ...pick(x, FIELDS)])).toEqual([["review", "subagent:worker:agent-7", "claude-sonnet-5-5", "100", "100", "2000", "0", "none", "0.001400", "1", "ok"]])
-  expect(endLines((await submit($, seen))[0] ?? "")).toEqual(rows)
+  const parentRows = endLines((await submit($, seen))[0] ?? "")
+  expect(parentRows).toEqual(rows)
+  // Two copies of one line (the agent block and the parent copy) parse to ONE id and one ts: a DuckDB sum counts it once.
+  expect(new Set([...rows, ...parentRows].map((x) => x.id)).size).toBe(1)
+  expect(new Set([...rows, ...parentRows].map((x) => x.ts)).size).toBe(1)
+  expect(rows[0]?.ts ?? "").toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
   const display = seen.writes.filter((w) => w.path.endsWith("__agent-7.txt") && w.text.includes("REVIEW TURN")).pop()?.text ?? ""
   expectBoxMatches(display, rows)
 })
@@ -127,4 +132,45 @@ test("a refused SubagentHandback ends its deny text with the usage line of its r
   expect(deny).toContain("then call SubagentHandback again")
   const rows = endLines(deny)
   expect(rows.map((x) => [x.kind, ...pick(x, ["target", "model", "usd", "calls", "status"])])).toEqual([["review", "subagent:worker:agent-9", "claude-sonnet-5-5", "0.001400", "1", "ok"]])
+})
+
+test("a stored BLOCK of an interrupted turn that a later Stop block sends again carries no usage line: its first delivery had them", async ($, on) => {
+  const seen = rig(on, BLOCK_REPORT)
+  await interruptAndReview($, seen)
+  const block = await stopBlock($)
+  expect(block).toContain("The review of your INTERRUPTED earlier turn found BLOCKERS")
+  expect(block).toContain("VERDICT: BLOCK")
+  expect(block).not.toContain("[REVIEW-MOD-USAGE]")
+})
+
+test("a PASS of a proposal is handed back at once and ends with the usage lines", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  seen.stopHasWork = true
+  seen.stopProposal = true
+  const block = await stopBlock($)
+  expect(block).toContain("carry it out now")
+  const rows = endLines(block)
+  expect(rows.map((r) => `${r.kind}:${r.status}`)).toEqual(["measure:ok", "review:ok"])
+  expectBoxMatches(lastDisplay(seen.displays), rows)
+})
+
+test("an interrupted-turn review that fails tells the model NOT REVIEWED and ends the note with what it consumed", async ($, on) => {
+  const seen = rig(on, null)
+  await interruptAndReview($, seen)
+  const context = (await submit($, seen))[0] ?? ""
+  expect(context).toContain("NOT REVIEWED")
+  const rows = endLines(context)
+  expect(rows.map((r) => `${r.kind}:${r.status}`)).toEqual(["measure:failed", "review:failed"])
+  expect(pick(rows[1], ["calls", "no_reply"])).toEqual(["0", "2"])
+})
+
+test("a subagent review that fails tells the parent it was NOT reviewed and ends the note with what it consumed", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  seen.agentRows = [FIRST, DONE]
+  const r = await $.classic.SubagentStop({ ...ENVELOPE, stop_hook_active: false, agent_id: "agent-5", agent_type: "worker", agent_transcript_path: `${CWD}/agent-5.jsonl`, last_assistant_message: "done" })
+  expect((r as { block?: string } | undefined)?.block ?? null).toBe(null)
+  const context = (await submit($, seen))[0] ?? ""
+  expect(context).toContain("was NOT reviewed by the harness")
+  const rows = endLines(context)
+  expect(rows.map((x) => [x.kind, x.target, x.status, x.calls, x.no_reply])).toEqual([["review", "subagent:worker:agent-5", "failed", "0", "1"]])
 })

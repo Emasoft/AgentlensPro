@@ -37,8 +37,9 @@
 // already retries an API error once); a turn still not reviewed is blocked ONCE with the no-harness-review text, which
 // lets an agentlenspro gate with the veto (TRDD-BFF6P9Z3) run for it. After CONTINUATION_LIMIT stops in a row with no
 // tool call nothing is handed back. The fork has no tools: it reviews what the conversation and the diff show it.
-// USAGE. The token usage and the deduced cost of every model call the mod makes are shown to the user only; they are
-// never put in a block string or a context injection.
+// USAGE. The token usage and the deduced cost of every model call the mod makes are shown to the user in the usage box; since
+// 0.9.0 (TRDD-G5ZEU0NL, owner 2026-12-15) every text the mod hands to the model also ends with its [REVIEW-MOD-USAGE] lines
+// (usageLines), so the session transcript records them; the box itself is never handed to the model.
 // USAGE BOX (0.7.6, owner 2026-11-15): two sections of three rows each (cache bar, token breakdown, cost), every cost for ONE turn, no session total:
 // "turn under review" (the previous main or subagent turn, summed from the turn.step requests it made; option show_reviewed_turn) and
 // "review turn" (the sum of every model call this Stop made). The price of a cache write the API did not split by TTL follows the hook
@@ -657,6 +658,73 @@ const fmtUsd = (usd) => `$${usd.toFixed(4)}`
 // Null is unpriced, not a measured zero. Mixed rows still show the subtotal of fully priced calls.
 const costText = ({ usd, unpriced }) => `${usd === null ? "" : fmtUsd(usd)}${unpriced.length ? `${usd === null ? "" : " + "}unpriced call(s) on ${unpriced.join(", ")}` : ""}`
 
+// ── USAGE LINES IN THE CONTEXT (0.9.0, TRDD-G5ZEU0NL) ─────────────────────────────────────────────────────
+// Owner order 2026-12-15: "make the reviews and measurements report their token usage! they print them on the terminal, they
+// can also write it somewhere in the context so it will be recorded in the jsonl transcript for duckdb to parse!" It
+// supersedes the 2026-11-14 rule that kept usage out of the model context, for these lines only: the box stays on the screen.
+// Every text a review cycle hands to the model (a Stop block, a stored report or note, a SubagentStop block, a handback
+// refusal) ends with one line per kind of call the cycle made: kind=measure (labels measure-*), kind=review (every other
+// call). The lines of a cycle partition its calls, so their sums are the REVIEW TURN row of the usage box, priced from the
+// same pinned rate snapshot (pin.fmt, which logUsage reuses). Fixed key order up to status, one space between pairs, no space
+// inside a value; then id (one per cycle: both copies of a subagent review carry it, so a query dedupes them), and no_reply
+// and unpriced only when they apply. The format is documented in README.md, "Usage lines in the context".
+const USAGE_TAG = "[REVIEW-MOD-USAGE]"
+let usageSeq = 0
+const usageValue = (s) => String(s ?? "").replace(/[\s=]+/g, "_") || "unknown"
+const usageKindOf = (label) => (/^measure/.test(String(label)) ? "measure" : "review")
+const newUsagePin = () => ({ fmt: null, id: null, ts: null, key: null, lines: null })
+// Pure: the line of one kind. table: the formatUsageLine result for the calls of that kind; usages: their usage records, read
+// only for cache_ttl, the TTL their cache writes were priced at (a write the API did not split is priced at 5m, as in the box).
+function usageContextLine(meta, table, usages) {
+  const rv = table.review
+  const t = rv.tokens
+  let w1h = 0
+  let w5m = 0
+  for (const u of usages) { const s = cacheWriteSplit(u); w1h += s.w1h; w5m += s.w5m + s.unsplit }
+  const ttl = w1h > 0 && w5m > 0 ? "mixed" : w1h > 0 ? "1h" : w5m > 0 ? "5m" : "none"
+  const usd = rv.usd === null ? "unpriced" : rv.usd.toFixed(6)
+  const extra = [`id=${usageValue(meta.id)}`, `ts=${usageValue(meta.ts)}`, ...(rv.noReply > 0 ? [`no_reply=${rv.noReply}`] : []), ...(rv.unpriced.length > 0 ? [`unpriced=${usageValue(rv.unpriced.join(","))}`] : [])]
+  return [USAGE_TAG, `kind=${meta.kind}`, `target=${usageValue(meta.target)}`, `model=${usageValue(table.model.split(", ").join(","))}`, `input=${t.inp}`, `output=${t.out}`, `cache_read=${t.cr}`, `cache_create=${t.cw}`, `cache_ttl=${ttl}`, `usd=${usd}`, `calls=${rv.billed}`, `status=${meta.status}`, ...extra].join(" ")
+}
+// The usage lines of one cycle, joined by a newline, or null when it made no model call or they could not be computed: a
+// pricing error never turns a finished review into a failed one, the text then goes out without them. Never throws. Kept in
+// pin by call count and status, so every copy of one result carries the identical lines.
+async function usageLines($, calls, pin, target, status) {
+  if (calls.length === 0) return null
+  const key = `${calls.length}|${status}`
+  if (pin.key === key) return pin.lines
+  try {
+    if (!pin.fmt) pin.fmt = await usageFormatter($)
+    // One id and one time per cycle (coordinator order 2026-12-15): the same lines reach several transcript entries (the agent
+    // and its parent, a note read again), so a DuckDB sum counts each id once. A uuid where the runtime has one, else time + count.
+    if (!pin.id) pin.id = globalThis.crypto && typeof globalThis.crypto.randomUUID === "function" ? globalThis.crypto.randomUUID() : `${Date.now().toString(36)}-${(++usageSeq).toString(36)}`
+    if (!pin.ts) pin.ts = new Date().toISOString()
+    const model = await $.session.model()
+    const lines = []
+    for (const kind of ["measure", "review"]) {
+      const part = calls.filter((c) => usageKindOf(c.label) === kind)
+      if (part.length === 0) continue
+      lines.push(usageContextLine({ kind, target, status, id: pin.id, ts: pin.ts }, pin.fmt(part, model, null).table, part.filter((c) => c.usage).map((c) => c.usage)))
+    }
+    pin.key = key
+    pin.lines = lines.join("\n")
+    return pin.lines
+  } catch {
+    return null
+  }
+}
+const appendUsage = (text, lines) => (lines ? `${text}\n\n${lines}` : text)
+// A stored text delivered a second time (the BLOCK of an interrupted turn re-sent in a Stop block) loses its usage lines: the
+// first delivery recorded them, and a second copy would count the same calls twice.
+const stripUsage = (text) => String(text).split("\n").filter((l) => !l.startsWith(USAGE_TAG)).join("\n").replace(/\n+$/, "")
+// The target of a subagent cycle: subagent:<type>:<id>, the type from the tag (subagentTag), the id from the event. A type may
+// hold colons (plugin:agent), so a reader splits target at its first and its last colon.
+function subagentUsageTarget(tag, agentId) {
+  const tail = ` ${agentId}`
+  const type = tag.startsWith("subagent ") && tag.endsWith(tail) ? tag.slice("subagent ".length, tag.length - tail.length) : "unknown"
+  return `subagent:${type}:${agentId}`
+}
+
 // The prompt-cache state of THIS project's main conversation as the harness reports it, read from the agentlenspro CLI (not reimplemented
 // here): `agentlenspro cache-state --json`, exit 0 = warm, 1 = cold, 2 = cannot answer (stdout EMPTY). Only a main-conversation turn
 // asks (Stop, an interrupted main turn); a subagent's never does. An answer is accepted only for this session (session_id equal to the
@@ -982,10 +1050,11 @@ function note($, sink, style, text) {
 // (interruptedRow) and holds the box for the next Stop display. Owner complaint 2026-11-15: the interrupted turn used to print
 // the whole box as many $.ui.log rows, each prefixed by the host, with no colour. Returns the table, or null when it could not
 // be computed. A failure here is reported, never thrown: it must not turn a finished review into a failed one.
-async function logUsage($, calls, sink = null, reviewed = null) {
+async function logUsage($, calls, sink = null, reviewed = null, formatter = null) {
   try {
     // Pin both rate snapshots to this display; another hook may refresh the cache while we await the model.
-    const formatUsageLine = await usageFormatter($)
+    // TRDD-G5ZEU0NL: the rate snapshot the usage lines of this cycle were priced with, when they were computed (usageLines).
+    const formatUsageLine = formatter || (await usageFormatter($))
     const { line, table } = formatUsageLine(calls, await $.session.model(), reviewed)
     if (sink) sink.add(usageTable(table))
     // The one-line form goes to the debug log too, where one grep finds a whole cycle.
@@ -1567,6 +1636,7 @@ async function parentCopy($, sink, at, round, heading, report, text, measured) {
 async function reviewInterrupted($, prompt, mark, reviewedUsage) {
   const calls = []
   let heldReport = null // the plain-text report, set once the review ran; held with the usage box until the next Stop
+  const pin = newUsagePin() // TRDD-G5ZEU0NL: the usage lines that end what this review hands to the model
   let verdict = null // "PASS" or "BLOCK" once the review finished AND its report is stored for the model; null = it did not finish
   // Issue #35: false until the scanner answered. Until then a janitor-opened turn gets no NOT REVIEWED note: it is never
   // reviewed, as before 0744d760 moved the janitor check after the scan. Once the scanner answered, its origin decides.
@@ -1614,20 +1684,20 @@ async function reviewInterrupted($, prompt, mark, reviewedUsage) {
       calls.push(callRecord("review (interrupted, completion)", COMPLETION_MODEL, c))
       res = c.isAnswered ? verdictOf(c, cap) : { ok: false, why: `fork: ${res.why}; completion: ${c.reason}` }
     }
-    if (!res.ok) { await notReviewedInterrupted($, res.why); return }
+    if (!res.ok) { await notReviewedInterrupted($, res.why, await usageLines($, calls, pin, "main", "failed")); return }
     const text = `${measure ? measure + "\n\n" : ""}[AGENTLENSPRO-REVIEW-REPORT] (run by the harness, interrupted turn)\n${res.text}`
-    await storeForModel($, text, res.block)
+    await storeForModel($, appendUsage(text, await usageLines($, calls, pin, "main", "ok")), res.block)
     heldReport = text
     verdict = res.block ? "BLOCK" : "PASS"
     $.ui.status(res.block ? "review: interrupted turn — BLOCK, findings go to the next prompt" : "review: interrupted turn — PASS")
   } catch (err) {
-    if (judged || !isJanitorPrompt(prompt)) await notReviewedInterrupted($, errText(err))
+    if (judged || !isJanitorPrompt(prompt)) await notReviewedInterrupted($, errText(err), await usageLines($, calls, pin, "main", "failed"))
   } finally {
     // The box is held, not printed: one plain row now (interruptedRow), the report and the box in the next main-thread Stop
     // display. It is held in session state (heldAtom) as the rows that Stop prints.
     if (calls.length > 0) {
       if (reviewedUsage) reviewedUsage.cache = await mainCacheState($, null, null, reviewedUsage.startedAt)
-      const table = await logUsage($, calls, null, reviewedUsage)
+      const table = await logUsage($, calls, null, reviewedUsage, pin.fmt)
       const at = new Date().toTimeString().slice(0, 5)
       const lines = [`interrupted turn ${at}`, ...(heldReport === null ? [] : plainReport(heldReport)), ...(table ? usageTable(table) : [])]
       // A box that could not be held must not be promised: the row then says so, with the reason.
@@ -1664,12 +1734,12 @@ async function tellModel($, text) {
 // An interrupted turn whose review could not run or finish (TRDD-IB3SE3R5 spec 2; the four places that called
 // deferFromTimer): one yellow row now (a timer has no Stop display), a note for the model, nothing carried forward.
 // Never throws.
-async function notReviewedInterrupted($, why) {
+async function notReviewedInterrupted($, why, usage = null) {
   try {
     note($, null, "yellow", `NOT REVIEWED by the harness: interrupted turn: ${why}; no review of it will follow`)
     $.ui.status(`review: interrupted turn NOT REVIEWED — ${why}`)
   } catch { /* the note to the model below still says it */ }
-  await tellModel($, notReviewedNote("your interrupted turn", why))
+  await tellModel($, appendUsage(notReviewedNote("your interrupted turn", why), usage))
 }
 
 // The proposal part of a final message, from its marker line on, as an FNV-1a hash; null when the message carries no
@@ -1756,7 +1826,7 @@ async function reviewAtStop($, e, sink, ctl) {
     const say = (text) => { try { note($, sink, "yellow", text); $.ui.status(`review: NOT REVIEWED — ${why}`) } catch { /* the block or the note still says it */ } }
     if (atLimit) {
       say(`NOT REVIEWED by the harness: ${why} (${retry}); the continuation limit (${CONTINUATION_LIMIT} stops in a row with no tool call) is reached, so not even the no-harness-review block can be handed back: this turn has no review and no review fork`)
-      await tellModel($, notReviewedNote("your previous turn", `${why}; ${retry}; the turn was ended by the continuation limit`))
+      await tellModel($, await withUsage(notReviewedNote("your previous turn", `${why}; ${retry}; the turn was ended by the continuation limit`), endStatus()))
       return null
     }
     if (!takeVetoBlock(turnKey)) {
@@ -1764,7 +1834,7 @@ async function reviewAtStop($, e, sink, ctl) {
       return null
     }
     say(`NOT REVIEWED by the harness, stop blocked once: ${why} (${retry}). The block text makes an agentlenspro with the veto (TRDD-BFF6P9Z3) run its gate for this turn, which may ask for one review fork; this mod lets the later stops of this turn through.`)
-    return selfReviewBlock(why, retry)
+    return await withUsage(selfReviewBlock(why, retry), endStatus())
   }
   // Spec (4): a report not handed back at the continuation limit is shown to the user and waits for the next prompt with a
   // line that says why. Never throws.
@@ -1773,11 +1843,16 @@ async function reviewAtStop($, e, sink, ctl) {
       note($, sink, "yellow", `review: ${line}; the report waits for the next prompt`)
       $.ui.status(`review: continuation limit reached — ${line}`)
     } catch { /* the stored note below still says it */ }
-    await tellModel($, `[agentlenspro-review-mod] ${line}.\n\n${report}`)
+    await tellModel($, await withUsage(`[agentlenspro-review-mod] ${line}.\n\n${report}`))
     return null
   }
   const calls = []
   let reviewed = null
+  // TRDD-G5ZEU0NL: the usage lines of the model calls of this stop end every text it hands to the model; a failed review
+  // carries what it consumed (status failed, or aborted when the stop was abandoned).
+  const pin = newUsagePin()
+  const endStatus = () => (ctl.signal && ctl.signal.aborted ? "aborted" : "failed")
+  const withUsage = async (text, status = "ok") => appendUsage(text, await usageLines($, calls, pin, "main", status))
   try {
     // Read before any review call: the turn under review is the main agent turn, Stop is the event, so its cache writes bill
     // as the main conversation does (1h). Inside the try (TRDD-RGF48XSW): neither throws today.
@@ -1805,7 +1880,8 @@ async function reviewAtStop($, e, sink, ctl) {
     const lastMessage = typeof e.last_assistant_message === "string" ? e.last_assistant_message : null
     const proposalFromLast = !scan.proposal && lastMessage !== null && PROPOSAL_LINE.test(lastMessage)
     if (proposalFromLast) scan.proposal = true
-    const pendingBlock = pending && pending.block ? pending.text : null
+    // TRDD-G5ZEU0NL: a stored BLOCK re-sent here was delivered once already with its usage lines; this copy carries none.
+    const pendingBlock = pending && pending.block ? stripUsage(pending.text) : null
     // Clears what this stop deals with: the record read at its start (its BLOCK goes into this review or into the block
     // string). A report still waiting for the model that is not a BLOCK is kept for the next prompt.submit (a PASS stored by
     // an earlier Stop of this turn, or the PASS of an interrupted turn); a record written after this stop read it (the
@@ -1889,25 +1965,25 @@ async function reviewAtStop($, e, sink, ctl) {
         rememberActions(scan)
         roundsThisTurn++
         $.ui.status("review: PASS — the agent carries the proposal out now")
-        return `[agentlenspro-review-mod] The harness reviewed your proposal (PASS); carry it out now, applying the findings. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`
+        return await withUsage(`[agentlenspro-review-mod] The harness reviewed your proposal (PASS); carry it out now, applying the findings. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`)
       }
       rememberActions(scan)
       $.ui.status("review: PASS")
       // A PASS with no new proposal is not handed back (that would cost a model turn per changing turn): it goes, RAW, into
       // the one store the next prompt.submit delivers from. A store that refuses it loses the copy of the model only; the
       // turn WAS reviewed, so the stop is neither blocked nor marked NOT REVIEWED (0.7.14 blocked it for a retry).
-      try { await storeForModel($, report, false) } catch (err) { note($, sink, "yellow", `review: PASS, but the report could not be stored for the next prompt of the agent (${errText(err)}); only this display carries it`) }
+      try { await storeForModel($, await withUsage(report), false) } catch (err) { note($, sink, "yellow", `review: PASS, but the report could not be stored for the next prompt of the agent (${errText(err)}); only this display carries it`) }
       return null
     }
     if (atLimit) return await holdBack(report, "this revision was BLOCKED and the turn was ended by the continuation limit")
     roundsThisTurn++
     $.ui.status(`review: BLOCK (round ${roundsThisTurn})`)
-    return `[agentlenspro-review-mod] The review of this turn found BLOCKERS; fix each finding or state why you reject it. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`
+    return await withUsage(`[agentlenspro-review-mod] The review of this turn found BLOCKERS; fix each finding or state why you reject it. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`)
   } catch (err) {
     return await failed(errText(err), "not retried: the review threw")
   } finally {
     // Usage of every model call this stop made, shown once on every path (PASS, BLOCK, failed review) and only to the user.
-    if (calls.length > 0) await logUsage($, calls, sink, reviewed)
+    if (calls.length > 0) await logUsage($, calls, sink, reviewed, pin.fmt)
   }
 }
 
@@ -2234,13 +2310,13 @@ function syntheticTranscript(rows) {
 // A subagent stop the harness does not review: shown to the user, and the parent is told with its next prompt. Never a
 // block: a review that could not run, or a skip, is not something the subagent can act on. (A failure of the gate hook
 // itself is caughtSubagentStop's and caughtHandback's, which block or refuse once per agent turn.)
-async function skipSubagent($, sink, tag, why) {
+async function skipSubagent($, sink, tag, why, usage = null) {
   note($, sink, "yellow", `[${tag}] NOT REVIEWED by the harness (the subagent was not blocked; the parent is told): ${why}`)
   $.ui.status(`review: ${tag} not reviewed — ${why}`)
   // Caught here: the guard branches of classic.SubagentStop call this outside any try, and a throw there must not fail
   // the hook (the subagent would be stopped by a hook error instead of passing untouched).
   try {
-    await storeForModel($, `[agentlenspro-review-mod] The turn of your ${tag} was NOT reviewed by the harness (${why}). Check its handback yourself.`, false)
+    await storeForModel($, appendUsage(`[agentlenspro-review-mod] The turn of your ${tag} was NOT reviewed by the harness (${why}). Check its handback yourself.`, usage), false)
   } catch (err) {
     note($, sink, "yellow", `[${tag}] the note for the parent could not be stored: ${errText(err)}`)
   }
@@ -2325,7 +2401,12 @@ async function gateSubagentTurn($, ctx, sink, st, tag) {
 async function reviewSubagent($, ctx, turn, sink, st, tag) {
   const calls = []
   let reviewed = null
-  const notReviewed = async (why) => { await skipSubagent($, sink, tag, why); return null }
+  // TRDD-G5ZEU0NL: the usage lines of this cycle end every text it delivers; the block or deny text of the agent and the
+  // parent copy carry the SAME lines (one id), so a query over both transcripts dedupes them by id.
+  const pin = newUsagePin()
+  const target = subagentUsageTarget(tag, ctx.agentId)
+  const withUsage = async (text) => appendUsage(text, await usageLines($, calls, pin, target, "ok"))
+  const notReviewed = async (why) => { await skipSubagent($, sink, tag, why, await usageLines($, calls, pin, target, "failed")); return null }
   const { rows, lastMessage } = turn
   const atHandback = ctx.handback !== null
   try {
@@ -2410,7 +2491,7 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     // (parentCopy); a BLOCK and findings for the parent reach it whole. The block or deny text of the subagent below, the
     // user display and the debug log keep the whole report.
     const subagentAnswers = !res.block && (!findings || (hold && !handedBack && !paused))
-    await storeForModel($, subagentAnswers ? await parentCopy($, sink, at, st.rounds, heading, report, res.text, !!measured) : report, false)
+    await storeForModel($, await withUsage(subagentAnswers ? await parentCopy($, sink, at, st.rounds, heading, report, res.text, !!measured) : report), false)
     if (!findings) { $.ui.status(`review: ${tag} PASS`); return null }
     if (!hold) { $.ui.status(`review: ${tag} PASS with non-holding findings; they go to the parent`); return null }
     if (handedBack) { $.ui.status(`review: ${tag} has findings; it handed back, so they go to the parent`); return null }
@@ -2418,16 +2499,16 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     if (atHandback) {
       st.open = true
       $.ui.status(`review: ${tag} handback refused (round ${st.rounds})`)
-      return `[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state in your report why you reject it, then call SubagentHandback again: the harness reviews the revised handback. Do not spawn a review fork.\n\n${report}`
+      return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state in your report why you reject it, then call SubagentHandback again: the harness reviews the revised handback. Do not spawn a review fork.\n\n${report}`)
     }
     st.blocked = true
     st.open = true
     $.ui.status(`review: ${tag} ${res.block ? "blocked" : "held"} (round ${st.rounds})`)
-    return `[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state why you reject it, then finish. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`
+    return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state why you reject it, then finish. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`)
   } catch (err) {
     return await notReviewed(errText(err))
   } finally {
-    if (calls.length > 0) await logUsage($, calls, sink, reviewed)
+    if (calls.length > 0) await logUsage($, calls, sink, reviewed, pin.fmt)
   }
 }
 
@@ -2637,7 +2718,8 @@ export const register = (on, options) => {
   // the model through the block string and is never stored). The record is TAKEN in one update (marked injected), so
   // it is delivered once, on the first prompt.submit only: typed, mod-submitted and hand-back prompts all fire this
   // event (probes M9/M11). A janitor prompt receives it too: the agent must see it, and a janitor turn's own Stop
-  // stores nothing. The usage table is never stored or injected: it stays on the user's screen only.
+  // stores nothing. The usage table (the box) is never stored or injected: it stays on the screen of the user; only the
+  // [REVIEW-MOD-USAGE] lines that end a stored text (0.9.0, TRDD-G5ZEU0NL) reach the model.
   // 0.7.14 (TRDD-RGF48XSW, increment 3b): EVERY prompt.submit adds context, LIVE_LINE when there is no report, appended
   // after the context of the mods above it as before (the agentlenspro reader looks for the prefix on any string of the
   // attachment). Nothing at all is added until register() has registered every hook, the Stop and SubagentStop reviews

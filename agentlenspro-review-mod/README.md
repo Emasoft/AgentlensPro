@@ -105,8 +105,8 @@ transcript records what each review and measurement spent, and a DuckDB query ov
 `REVIEW-MOD-USAGE`. The terminal usage box is unchanged and is never handed to the model. One line per kind of call that the
 review cycle made, after a blank line:
 
-    [REVIEW-MOD-USAGE] kind=measure target=main model=claude-opus-5 input=100 output=100 cache_read=2000 cache_create=0 cache_ttl=none usd=0.004000 calls=1 status=ok id=mj4k2a1-1
-    [REVIEW-MOD-USAGE] kind=review target=main model=claude-opus-5 input=100 output=100 cache_read=2000 cache_create=0 cache_ttl=none usd=0.004000 calls=1 status=ok id=mj4k2a1-1
+    [REVIEW-MOD-USAGE] kind=measure target=main model=claude-opus-5 input=100 output=100 cache_read=2000 cache_create=0 cache_ttl=none usd=0.004000 calls=1 status=ok id=0b6f3c1e-5d2a-4c39-9a51-7e2f8c0d4b11 ts=2026-12-15T17:33:00.123Z
+    [REVIEW-MOD-USAGE] kind=review target=main model=claude-opus-5 input=100 output=100 cache_read=2000 cache_create=0 cache_ttl=none usd=0.004000 calls=1 status=ok id=0b6f3c1e-5d2a-4c39-9a51-7e2f8c0d4b11 ts=2026-12-15T17:33:00.123Z
 
 - Keys in this order, one space between pairs, no space inside a value: `kind` (`measure` = the measure-plan and
   measure-judge calls, `review` = every other call), `target` (`main`, or `subagent:<type>:<id>`; a type may hold colons,
@@ -114,18 +114,22 @@ review cycle made, after a blank line:
   input tokens), `output`, `cache_read`, `cache_create`, `cache_ttl` (the TTL the cache writes were priced at: `5m`, `1h`,
   `mixed`, or `none` when nothing was written), `usd` (six decimals, or `unpriced` when no rate is known), `calls` (the
   billed calls), `status` (`ok`; `failed` when the review did not finish; `aborted` when the main Stop was abandoned while
-  it ran), `id` (one per review cycle). Then, only when they apply, `no_reply=N` (calls with no reply, not billed) and
+  it ran), `id` (one per review cycle: a uuid, the same on every line and copy of the cycle) and `ts` (the ISO UTC time of
+  the cycle). Then, only when they apply, `no_reply=N` (calls with no reply, not billed) and
   `unpriced=<models>` (calls with no known rate: `usd` is then the sum of the priced ones).
 - The lines of one cycle partition its calls: their sums are the REVIEW TURN row of the box, priced from the same rate
   snapshot. The turn under review is not in them: it is in the transcript already.
 - Where they go: a main Stop block (BLOCK, the PASS of a proposal, the no-harness-review block of a failed review), a
   report or note stored for the next prompt (a PASS, the continuation limit, NOT REVIEWED after model calls, an
   interrupted-turn review), a subagent block or handback refusal, and the parent copy of a subagent report. A subagent
-  review reaches two transcripts (the agent and its parent) with the same lines: count each `id` and `kind` once. A stored
+  review reaches two transcripts (the agent and its parent) with the same lines, and one line can appear in several transcript
+  entries: a DuckDB sum must dedupe by `id` (count each `id` and `kind` once). A stored
   BLOCK that a later Stop block sends again goes without its lines (its first delivery recorded them).
 - Where they do not go: a cycle with no model call; a failed main review whose stop is let through with no text for the
   model (the no-harness-review block was already given in that turn); and the texts of the catch handlers of a gate hook
   that threw or ran out of time, which cannot see the calls the hook made. The box still shows them on the screen.
+- Untested path: the note stored at the continuation limit (holdBack, after 6 stops in a row with no tool call) ends with
+  the lines in the code, but no test checks it.
 
 ## Subagents (0.6.0)
 
