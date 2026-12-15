@@ -42,15 +42,18 @@ scope:
   --until T            same forms; the window is half-open, so --until itself is NOT included. Default: none
   --all-projects       every project under the Claude projects folders (the default; accepted so the scope is explicit)
   --account NAME       keep only the messages made while NAME was the account in the account-state timeline
-                       (read only, ~/.agentlens/account-state.ndjson). NAME matches the account email, the part of the
-                       email before @, or the account uuid, case-insensitively. Exit 2 when the timeline is missing,
-                       when NAME matches no account, or when it matches two. The table then gets an account column.
+                       (read only, ~/.agentlens/account-state.ndjson). NAME equals the account label, the full email,
+                       the part of the email before @, or the account uuid (case-insensitive). When none does, NAME may
+                       be the start of exactly one account's name before @. Exit 2 when the timeline is missing, when NAME
+                       matches no account, or when it matches two or more. The table then gets an account column.
 output:
   --group-by project   the only grouping (default)
   --json               {rows, totals, files, skippedLines, unpricedCalls}; usd and percent with 6 decimals
   --html FILE          also write one self-contained HTML file: the table and an SVG pie of the top 12 projects + Other
   --out FILE           write the text or JSON output to FILE instead of stdout
   --help, -h           print this text
+skippedLines (text footer and JSON): the torn lines plus the lines longer than the read cap (MAX_LINE_BYTES, 64 MB);
+  both are counted, neither is dropped silently.
 exit:
   0 = ok (also when no transcript is found: prints "no transcripts found") · 1 = runtime error · 2 = usage error (stderr)
 
@@ -79,21 +82,26 @@ function accountKey(r: AccountStateRecord): string {
   return r.accountId ?? r.email ?? ''
 }
 
-/** NAME equals the account name: the email local part before @, or the label when the timeline has one. Exact, case-insensitive. */
-function nameMatches(r: AccountStateRecord, name: string): boolean {
-  const n = name.toLowerCase()
+/** The identifiers NAME may equal, in lower case: the account label (when the timeline has one), the full email, the part of the email
+ *  before @, and the uuid. */
+function identifiersOf(r: AccountStateRecord): string[] {
   const label = (r as AccountStateRecord & { label?: string }).label
-  const local = (r.email ?? '').toLowerCase().split('@')[0]
-  return local === n || (typeof label === 'string' && label.toLowerCase() === n)
+  const email = (r.email ?? '').toLowerCase()
+  return [typeof label === 'string' ? label.toLowerCase() : '', email, email.split('@')[0], (r.accountId ?? '').toLowerCase()].filter(s => s !== '')
 }
 
-/** The one account key NAME selects: the email, the part of the email before @, or the uuid, case-insensitively. No match, or two
- *  matches, is a usage error; no address is printed. */
+/** The one account key NAME selects. NAME equals one identifier of exactly one account (identifiersOf), case-insensitively.
+ *  When no account has such an identifier, NAME selects the one account whose email local part starts with NAME. No match,
+ *  or two matches, is a usage error. The messages list uuids, never an address. */
 function resolveAccount(timeline: AccountStateRecord[], name: string): string {
-  const keys = new Set(timeline.filter(r => nameMatches(r, name)).map(accountKey))
-  if (keys.size === 0) throw new UsageError(`--account "${name}" matches no account in the account-state timeline`)
-  if (keys.size > 1) throw new UsageError(`--account "${name}" matches ${keys.size} accounts; give the full email or the account uuid`)
-  return [...keys][0]
+  const n = name.toLowerCase()
+  const exact = new Set(timeline.filter(r => identifiersOf(r).includes(n)).map(accountKey))
+  if (exact.size === 1) return [...exact][0]
+  if (exact.size > 1) throw new UsageError(`--account "${name}" matches ${exact.size} accounts; give the account uuid`)
+  const prefixed = new Set(timeline.filter(r => n !== '' && (r.email ?? '').toLowerCase().split('@')[0].startsWith(n)).map(accountKey))
+  if (prefixed.size === 1) return [...prefixed][0]
+  if (prefixed.size > 1) throw new UsageError(`--account "${name}" is the start of ${prefixed.size} account names (uuids: ${[...prefixed].join(', ')}); give more of the name or a uuid`)
+  throw new UsageError(`--account "${name}" matches no account in the account-state timeline`)
 }
 
 /** Index of the last record with ts <= ms in the time-sorted timeline, or -1 when none precedes ms. */
@@ -317,7 +325,8 @@ export async function runCostByProjectCli(argv: string[]): Promise<number> {
     // No span of the account in the window: one empty window still gives skippedLines (it counts whole files), with no advisor rows.
     const usageWindows = windows.length > 0 ? windows : [{ fromMs: sinceMs, toMs: sinceMs }]
     const advisorRows: UsageRow[] = []
-    const skippedLines = load.tornLines
+    // torn lines plus lines over the read cap: both come from the same scan as the numbering (counted, not dropped)
+    const skippedLines = load.tornLines + load.oversizeLines
     let unpricedCalls = 0
     for (const w of usageWindows) {
       const usage = await loadUsageRows({
@@ -325,7 +334,7 @@ export async function runCostByProjectCli(argv: string[]): Promise<number> {
         sinceIso: iso(w.fromMs),
         untilIso: Number.isFinite(w.toMs) ? iso(w.toMs) : undefined,
       })
-      // skippedLines is the torn-line count of the message pass (same scan as the numbering)
+      // the advisor usd of each window is summed below; skippedLines is set above, from the message pass
       unpricedCalls += usage.unpricedCalls
       advisorRows.push(...usage.rows.filter(r => r.source === 'advisor'))
     }

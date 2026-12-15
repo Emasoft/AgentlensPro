@@ -233,8 +233,8 @@ suite('cost-by-project — one message counted once, percent, HTML, usage errors
       const bob = await run(['--account', 'bob'], 'bob')
       assert.deepStrictEqual(bob.rows.map(r => r['project']), [BETA], '--account bob keeps only the bob message')
       assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'nobody']), 2, 'an unknown name exits 2')
-      assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'alice@example.com']), 2, 'the full email does not match (exact local part only)')
-      assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'acc-alice']), 2, 'the uuid does not match (exact local part only)')
+      assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'alice@example.com']), 0, 'the full email selects the account')
+      assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'acc-alice']), 0, 'the uuid selects the account')
     } finally {
       restoreEnv('AGENTLENS_ACCOUNT_STATE_LOG', prevLog)
       restoreEnv('CLAUDE_CONFIG_DIR', prevCfg)
@@ -278,6 +278,59 @@ suite('cost-by-project — one message counted once, percent, HTML, usage errors
       restoreEnv('AGENTLENS_ACCOUNT_STATE_LOG', prevLog)
       restoreEnv('CLAUDE_CONFIG_DIR', prevCfg)
       fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+  test('--account resolves by label, full email, email local part or uuid (exact), else by the start of one account name; two candidates or an unknown name exit 2', async function () {
+    this.timeout(60_000)
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'al-costbyproject-resolve-'))
+    const prevLog = process.env['AGENTLENS_ACCOUNT_STATE_LOG']
+    const prevCfg = process.env['CLAUDE_CONFIG_DIR']
+    try {
+      const now = Date.now()
+      const logFile = path.join(tmp, 'account-state.ndjson')
+      const labelled = JSON.stringify({ ts: now - 3 * 3600e3, accountId: 'acc-alice', email: 'alice@example.com', label: 'work', mode: 'subscription', plan: 'Max 5x', authRegime: 'subscription', ttlMinutes: 60, ttlSource: 'doc-matrix' })
+      fs.writeFileSync(logFile, [labelled, accountRecord(now - 3600e3, 'acc-bobby', 'bobby@example.com'), accountRecord(now - 20 * 60e3, 'acc-alfred', 'alfred@example.com')].join('\\n') + '\\n')
+      for (const [slug, at, id] of [[ALPHA, now - 2 * 3600e3, 'msg_alice'], [BETA, now - 30 * 60e3, 'msg_bobby']] as Array<[string, number, string]>) {
+        const folder = path.join(tmp, 'claude', 'projects', slug)
+        fs.mkdirSync(folder, { recursive: true })
+        fs.writeFileSync(path.join(folder, 's1.jsonl'), JSON.stringify(callAt(new Date(at).toISOString(), id, 'req_' + id, USAGE)) + '\\n')
+      }
+      process.env['AGENTLENS_ACCOUNT_STATE_LOG'] = logFile
+      process.env['CLAUDE_CONFIG_DIR'] = path.join(tmp, 'claude')
+      const since = new Date(now - 4 * 3600e3).toISOString()
+      const until = new Date(now + 3600e3).toISOString()
+      const projectsFor = async (name: string): Promise<string[]> => {
+        const out = path.join(tmp, `${name.replace(/[^a-z0-9]/gi, '_')}.json`)
+        assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', name, '--json', '--out', out]), 0, `--account ${name} resolves`)
+        return readDoc(out).rows.map(r => String(r['project'])).sort()
+      }
+      for (const name of ['work', 'alice@example.com', 'alice', 'acc-alice', 'ALICE', 'ali']) assert.deepStrictEqual(await projectsFor(name), [ALPHA], `${name} selects alice`)
+      for (const name of ['bobby', 'bobby@example.com', 'acc-bobby', 'bob']) assert.deepStrictEqual(await projectsFor(name), [BETA], `${name} selects bobby`)
+      assert.deepStrictEqual(await projectsFor('alf'), [], 'alf is the start of one name (alfred); that account has no message in the window')
+      assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'al']), 2, 'al starts two names (alice, alfred): exit 2')
+      assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'nobody']), 2, 'an unknown name exits 2')
+    } finally {
+      restoreEnv('AGENTLENS_ACCOUNT_STATE_LOG', prevLog)
+      restoreEnv('CLAUDE_CONFIG_DIR', prevCfg)
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('a line longer than the read cap is counted as oversize, not dropped: the message after it keeps its physical line number', async function () {
+    this.timeout(60_000)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'al-costbyproject-oversize-'))
+    try {
+      const user = JSON.stringify({ type: 'user', timestamp: AT, message: { role: 'user', content: 'x'.repeat(3000) } })
+      const msg = JSON.stringify(call('msg_long', 'req_long', USAGE))
+      const file = path.join(dir, 's1.jsonl')
+      fs.writeFileSync(file, [user, msg, ''].join('\\n'))
+      const load = await loadMessageCallsWithStats({ files: [file], sinceIso: SINCE, untilIso: UNTIL, maxLineBytes: 1024 })
+      assert.strictEqual(load.oversizeLines, 1, 'the line over the cap is counted')
+      assert.strictEqual(load.tornLines, 0, 'it is not a torn line')
+      assert.strictEqual(load.calls.length, 1, 'the message after it is still read')
+      assert.strictEqual(load.calls[0].firstLine, 2, 'its physical line is 2')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })
