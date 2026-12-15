@@ -4,7 +4,7 @@ title: Burn investigation Dec 2026 - open items checklist (advisor, caps, sonnet
 column: dev
 status: tasked
 created: 2026-12-15T11:20:13+0100
-updated: 2026-12-15T12:43:02+0100
+updated: 2026-12-15T12:52:44+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: audit
@@ -48,3 +48,4 @@ Evidence: reports_dev/burn-investigation/q8-q13, reports_dev/cli-sql-shortcuts/
 2026-12-15: item 1 done (q14: ipazia window sonnet-worker 251 advisor calls 583 USD, MAIN 126 calls 512 USD, cheap-worker 28 calls 54 USD). Item 2 partly read: fable-advisor 1.19.2 injects a worker policy at SubagentStart (verification review before finishing a change of N or more files; consult after two failed attempts) and SubagentStop holds once per prompt; policy report pending. Issue cards opened: G1S71CW2 33ZO4XKQ DEG5T8WF B3MYPTC4 FP3FQDQQ 483ZIQI5 Y92R9YWC 64M56D50 1IV6RWNJ 2GSE40EB DQFVAGRC.
 2026-12-15: item 2 resolved - fable-advisor plugin is disabled at user scope (settings.json false; project and local settings name no fable plugin); advisorModel is fable, so the 1333 calls are the BUILT-IN advisor tool, driven by the global rule turn-protocol-and-review.md (consult the advisor, ask more often, owner 2026-12-04). See card 483ZIQI5.
 2026-12-15: item 3 done. Advisor iterations (advisor_message, priced flat Fable 10/50 per MTok, no cache) by month over transcripts modified since Dec 1 (lower bound for Oct and Nov, 6256 files): Oct main 395 calls 1595 USD, sub 6 calls 19 USD; Nov main 699 calls 2869 USD, sub 132 calls 438 USD; Dec 1-13 main 383 calls 1574 USD, sub 950 calls 2358 USD. Subagent calls rose from 6 (Oct) to 132 (Nov) to 950 (Dec 1-13), after the rule change of 2026-12-04 asking agents to use the advisor more; main-session calls stayed about 400-700 per month. Query: reports_dev/burn-investigation/q10b-advisor-cost-all.sql.
+2026-12-15 who and what spent it (ipazia window from Dec 9 16:00Z; API-equivalent USD; Opus 5.5 at the pricing.ts rate; advisor at Fable 10/50; q17 and q14; live data): sonnet-worker 803 USD of Opus (10791 calls) + 78 USD Sonnet + 583 USD advisor = about 1464; MAIN sessions 831 USD (of which heartbeat turns about 508) + 512 advisor = about 1343; mods-expert about 155; mods-forge about 60; cheap-worker about 67 (13 + 54 advisor); all other agents under 40 each. By tool of the billed turn: Bash 996 USD over 15805 turns (about 0.06 per turn), turns with no tool 871 USD (14886), advisor 87 turns 13 USD but the advisor iterations themselves 1273 USD over 445 calls (about 2.9 per call). Sources: reports_dev/burn-investigation/q17-agent.out q17-tool.out q14.out q13.out.
