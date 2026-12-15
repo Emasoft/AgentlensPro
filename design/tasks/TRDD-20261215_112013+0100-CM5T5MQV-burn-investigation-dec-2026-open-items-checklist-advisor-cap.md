@@ -1,0 +1,44 @@
+---
+trdd-id: CM5T5MQV
+title: Burn investigation Dec 2026 - open items checklist (advisor, caps, sonnet-worker Opus)
+column: dev
+status: tasked
+created: 2026-12-15T11:20:13+0100
+updated: 2026-12-15T11:20:13+0100
+current-owner: main-agent@agentlenspro
+created-by: main-agent@agentlenspro
+task-type: audit
+min-approval-requirement: none
+scope: project
+project-id: agentlenspro
+assignee: main-agent@agentlenspro
+mandate: true
+mandated-by: none
+approved: true
+approval-judge: main-agent@agentlenspro
+approval-datetime: 2026-12-15T11:20:13+0100
+---
+
+# Burn investigation Dec 2026 - open items checklist (advisor, caps, sonnet-worker Opus)
+
+Owner order 2026-12-15 (verbatim): continue the investigation and keep track of the tasks you must do. do not skip anything. the investigation must be through.
+
+## Checklist (tick with trddgrep check-box)
+- [ ] 1. Advisor calls by spawning agent type and by session: who calls it most (subagent meta agentType joined to advisor iterations)
+- [ ] 2. What the fable-advisor SubagentStop hook enforces (advisor_hooks.py subagent_stop): enforce or nudge, thresholds
+- [ ] 3. Advisor iteration shape before Dec 3 (q8 shows tool uses from October)
+- [ ] 4. Does the weekly limit meter advisor tokens: /usage percentage delta over a quiet interval vs summed transcript cost, with and without advisor
+- [ ] 5. Account cap reconcile: plan and cap per account from get_account_status --all; fmuaddib shortfall (100 percent at 2.3k with advisor)
+- [ ] 6. Opus-resolved sonnet-worker mechanism: older fable-advisor versions 1.12-1.15 pre_agent, CLAUDE_CODE_FORK_SUBAGENT, gate --stamp output, Claude Code 2.1.339 behavior; compare meta fields of Opus runs vs Sonnet runs
+- [ ] 7. Cumulative cost timeline per account: at what cumulative cost did each window hit 100 percent
+- [ ] 8. Heartbeat cost: 508 USD (about 12 percent) in ipazia window; cadence and context size per fire
+- [ ] 9. Rerun non-advisor shares on one boundary (16:00Z) and state the earlier 2.9k bounds from its own SQL
+- [ ] 10. Update card 8PBKEEBC STATE and the memory note with final findings (note already marked superseded in part)
+- [ ] 11. File Emasoft/AgentlensPro issue: investigate_burn, get_cost_rollup and other cost views ignore usage.iterations advisor_message
+- [ ] 12. Report fable-advisor behaviors to the owner (plugin not Emasoft-owned: no upstream post)
+- [ ] 13. Implement shortcut verbs (card F1M77C5O) after this investigation
+Evidence: reports_dev/burn-investigation/q8-q13, reports_dev/cli-sql-shortcuts/
+
+## Approval log
+
+- 2026-12-15T11:20:13+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
