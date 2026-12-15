@@ -5,8 +5,8 @@
 // each token column over its rows, so the message is counted once. No row is picked by ordering: a later row can
 // carry zeros, and a partial row can carry the first output count only.
 //
-// WHY the line numbers come from every physical line: read_ndjson_objects keeps a torn line as a NULL row under
-// ignore_errors, so firstLine/lastLine are the lines a reader of the jsonl file can open.
+// WHY the line numbers: a row_number over one file (see messageSql). KNOWN DEFECT (report 3.1): read_json drops unparseable lines, so
+// firstLine/lastLine can drift after such a line; they are not yet reliable.
 //
 // WHY no advisor calls here: an advisor_message is an iteration inside usage.iterations of its message and is priced in
 // transcriptUsage.ts (source advisor). The filters below are the same as transcriptUsage.ts, so the message usd agree.
@@ -65,36 +65,38 @@ export function projectName(slug: string): string {
   return slug.replace(/(-{1,2}claude-worktrees-|-{2}worktrees-).*$/, '') || '(unknown)'
 }
 
-/** One physical-line scan of the files. Scalars only per line (the tool names are one JSON array), numbered in file order. */
-function messageSql(opts: MessageOpts): string {
-  const list = `[${opts.files.map(sqPath).join(', ')}]`
+/** One file per query, read with the same typed read_json as transcriptUsage.ts. Known defect (report 3.1): read_json drops unparseable lines, so the
+ *  physical line number). The scalars of each line are projected before the window; the physical line number is a row_number
+ *  over that one file. */
+function messageSql(file: string, opts: MessageOpts): string {
   const window = [
     opts.sinceIso !== undefined ? `AND CAST(tsRaw AS TIMESTAMPTZ) >= CAST(${sq(opts.sinceIso)} AS TIMESTAMPTZ)` : '',
     opts.untilIso !== undefined ? `AND CAST(tsRaw AS TIMESTAMPTZ) < CAST(${sq(opts.untilIso)} AS TIMESTAMPTZ)` : '',
   ].filter(s => s !== '').join('\n    ')
-  return `WITH phys AS (
+  return `WITH scal AS (
   SELECT filename,
-    row_number() OVER () AS rn,
-    json_extract_string(json, '$.type') AS typ,
-    json_extract_string(json, '$.timestamp') AS tsRaw,
-    coalesce(json_extract_string(json, '$.requestId'), '') AS rid,
-    coalesce(json_extract_string(json, '$.message.id'), '') AS mid,
-    json_extract_string(json, '$.message.model') AS model,
-    json_extract_string(json, '$.message.usage.output_tokens') AS outRaw,
-    coalesce(TRY_CAST(json_extract_string(json, '$.message.usage.output_tokens') AS BIGINT), 0) AS outTok,
-    coalesce(TRY_CAST(json_extract_string(json, '$.message.usage.input_tokens') AS BIGINT), 0) AS inTok,
-    coalesce(TRY_CAST(json_extract_string(json, '$.message.usage.cache_read_input_tokens') AS BIGINT), 0) AS crTok,
-    coalesce(TRY_CAST(json_extract_string(json, '$.message.usage.cache_creation.ephemeral_1h_input_tokens') AS BIGINT), 0) AS cw1Tok,
-    coalesce(TRY_CAST(json_extract_string(json, '$.message.usage.cache_creation_input_tokens') AS BIGINT), 0) AS cwAllTok,
-    CASE WHEN json_type(json, '$.message.content') = 'ARRAY'
+    type AS typ,
+    "timestamp" AS tsRaw,
+    coalesce(requestId, '') AS rid,
+    coalesce(json_extract_string(message, '$.id'), '') AS mid,
+    json_extract_string(message, '$.model') AS model,
+    json_extract_string(message, '$.usage.output_tokens') AS outRaw,
+    coalesce(TRY_CAST(json_extract_string(message, '$.usage.output_tokens') AS BIGINT), 0) AS outTok,
+    coalesce(TRY_CAST(json_extract_string(message, '$.usage.input_tokens') AS BIGINT), 0) AS inTok,
+    coalesce(TRY_CAST(json_extract_string(message, '$.usage.cache_read_input_tokens') AS BIGINT), 0) AS crTok,
+    coalesce(TRY_CAST(json_extract_string(message, '$.usage.cache_creation.ephemeral_1h_input_tokens') AS BIGINT), 0) AS cw1Tok,
+    coalesce(TRY_CAST(json_extract_string(message, '$.usage.cache_creation_input_tokens') AS BIGINT), 0) AS cwAllTok,
+    CASE WHEN type = 'assistant' AND json_type(message, '$.content') = 'ARRAY'
       THEN to_json(list_transform(
-        list_filter(CAST(json_extract(json, '$.message.content') AS JSON[]), x -> json_extract_string(x, '$.type') = 'tool_use'),
+        list_filter(CAST(json_extract(message, '$.content') AS JSON[]), x -> json_extract_string(x, '$.type') = 'tool_use'),
         x -> json_extract_string(x, '$.name')))
       ELSE CAST('[]' AS JSON) END AS tools
-  FROM read_ndjson_objects(${list}, filename=true, ignore_errors=true, maximum_object_size=${MAX_OBJECT_SIZE})
+  FROM read_json(${sqPath(file)}, format='newline_delimited',
+      columns={type:'VARCHAR', timestamp:'VARCHAR', requestId:'VARCHAR', message:'JSON'},
+      maximum_object_size=${MAX_OBJECT_SIZE}, ignore_errors=true, filename=true)
 ),
 numbered AS (
-  SELECT *, rn - min(rn) OVER (PARTITION BY filename) + 1 AS lineNo FROM phys
+  SELECT row_number() OVER () AS lineNo, * FROM scal
 )
 SELECT filename, mid, rid,
   max(model) AS model,
@@ -106,14 +108,13 @@ SELECT filename, mid, rid,
   max(cw1Tok) AS cw1Tok,
   max(cwAllTok) AS cwAllTok,
   max(outTok) AS outTok,
-  json_group_array(tools ORDER BY lineNo) AS toolLists
+  to_json(list(tools ORDER BY lineNo)) AS toolLists
 FROM numbered
 WHERE typ = 'assistant'
   AND outRaw IS NOT NULL
   AND model LIKE 'claude-%'
     ${window}
-GROUP BY filename, mid, rid
-ORDER BY filename, firstLine`
+GROUP BY filename, mid, rid`
 }
 
 function toCall(r: Record<string, unknown>): MessageCall {
@@ -148,15 +149,23 @@ function toCall(r: Record<string, unknown>): MessageCall {
   }
 }
 
-/** Loads one record per API message of the given transcripts, priced. No server: DuckDB in-process. */
+/** Loads one record per API message of the given transcripts, priced. No server: DuckDB in-process.
+ *  One fresh DuckDB instance per file, one thread: the physical line numbers need a window over a whole file, and the memory of
+ *  a scan is not given back between queries of one instance (one instance for all files ran out of memory on a week of
+ *  transcripts, 5.5 GB of JSONL). One thread keeps the file read in order, so the row_number is the physical line. */
 export async function loadMessageCalls(opts: MessageOpts): Promise<MessageCall[]> {
-  if (opts.files.length === 0) return []
-  const { inst, con } = await openDuck()
-  try {
-    const rows = (await con.runAndReadAll(messageSql(opts))).getRowObjects()
-    return rows.map(r => toCall(r as Record<string, unknown>))
-  } finally {
-    con.closeSync()
-    inst.closeSync()
+  const calls: MessageCall[] = []
+  for (const file of opts.files) {
+    const { inst, con } = await openDuck()
+    try {
+      await con.run('SET threads = 1')
+      // insertion order is kept (DuckDB default): the row_number in messageSql must follow the file order
+      const rows = (await con.runAndReadAll(messageSql(file, opts))).getRowObjects()
+      for (const r of rows) calls.push(toCall(r as Record<string, unknown>))
+    } finally {
+      con.closeSync()
+      inst.closeSync()
+    }
   }
+  return calls
 }

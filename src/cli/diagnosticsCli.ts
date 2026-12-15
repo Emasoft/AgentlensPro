@@ -113,6 +113,9 @@ usage:
                                               cost of the advisor calls alone (usage.iterations advisor_message entries), same
                                               scope and flags as cost-by-day. Off disk, works with the server down.
                                               All flags: agentlenspro advisor-cost --help
+  agentlenspro cost-by-project [--since T] [--until T] [--project DIR|--all-projects] [--account NAME] [--group-by project] [--html FILE] [--json] [--out FILE]
+                                              per-project token use and cost at today's rates, one row per project with its share of the total, optional HTML pie
+                                              (--html). Off disk, works with the server down. All flags: agentlenspro cost-by-project --help
   agentlenspro budget --minutes N [--watch [SEC]] [--with-risks] [--window 5h|7d|binding]
                                               will the rate-limit window OUTLAST a timed run? Preflight
                                               once, or --watch the whole batch: the minutes still to go

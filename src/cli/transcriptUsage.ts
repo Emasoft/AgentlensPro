@@ -17,6 +17,7 @@ import { discoverTranscripts, openDuck } from './searchCli'
 import { sq, sqPath } from '../duckPath'
 import { MAX_OBJECT_SIZE, tornLineSql, transcriptReadSpec } from '../ndjsonDuck'
 import { calcTokenCostUsd, lookupRates } from '../shared/pricing'
+import { projectName, SLUG_SQL } from './messageCalls'
 
 export interface UsageOpts {
   project?: string
@@ -30,6 +31,7 @@ export interface UsageRow {
   model: string
   kind: 'main' | 'sub'
   source: 'message' | 'advisor'
+  project: string
   calls: number
   input: number
   cacheRead: number
@@ -69,12 +71,13 @@ function timeFilterSql(opts: UsageOpts): string {
   return parts.join('\n    ')
 }
 
-/** One row per distinct (day, kind, source, model, five token values), with the number of calls that had those values. */
+/** One row per distinct (day, kind, source, model, project, five token values), with the number of calls that had those values. */
 function usageSql(readSpec: string, timeFilter: string): string {
   return `WITH scanned AS (
   SELECT filename, requestId, message,
     substr("timestamp", 1, 10) AS day,
     CASE WHEN filename LIKE '%/subagents/%' OR coalesce(isSidechain, false) THEN 'sub' ELSE 'main' END AS kind,
+    ${SLUG_SQL} AS slug,
     coalesce(json_extract_string(message, '$.id'), '') AS mid,
     coalesce(requestId, '') AS rid,
     coalesce(TRY_CAST(json_extract_string(message, '$.usage.output_tokens') AS BIGINT), 0) AS ordTok
@@ -89,23 +92,23 @@ calls AS (
   QUALIFY row_number() OVER (PARTITION BY filename, mid, rid ORDER BY ordTok DESC) = 1
 ),
 parts AS (
-  SELECT day, kind, 'message' AS source, json_extract_string(message, '$.model') AS model, ${tokenCols('message', '$.usage')}
+  SELECT day, kind, slug, 'message' AS source, json_extract_string(message, '$.model') AS model, ${tokenCols('message', '$.usage')}
   FROM calls
   UNION ALL
-  SELECT day, kind, 'advisor' AS source, json_extract_string(it, '$.model') AS model, ${tokenCols('it', '$')}
+  SELECT day, kind, slug, 'advisor' AS source, json_extract_string(it, '$.model') AS model, ${tokenCols('it', '$')}
   FROM (
-    SELECT day, kind, unnest(CAST(json_extract(message, '$.usage.iterations') AS JSON[])) AS it
+    SELECT day, kind, slug, unnest(CAST(json_extract(message, '$.usage.iterations') AS JSON[])) AS it
     FROM calls
     WHERE json_type(message, '$.usage.iterations') = 'ARRAY'
   )
   WHERE json_extract_string(it, '$.type') = 'advisor_message'
 )
-SELECT day, kind, source, model, inTok, crTok, cw1Tok, cw5Tok, outTok, count(*) AS n
+SELECT day, kind, slug, source, model, inTok, crTok, cw1Tok, cw5Tok, outTok, count(*) AS n
 FROM (
-  SELECT day, kind, source, model, inTok, crTok, cw1Tok, greatest(cwAllTok - cw1Tok, 0) AS cw5Tok, outTok FROM parts
+  SELECT day, kind, slug, source, model, inTok, crTok, cw1Tok, greatest(cwAllTok - cw1Tok, 0) AS cw5Tok, outTok FROM parts
 )
-GROUP BY day, kind, source, model, inTok, crTok, cw1Tok, cw5Tok, outTok
-ORDER BY day, kind, source, model`
+GROUP BY day, kind, slug, source, model, inTok, crTok, cw1Tok, cw5Tok, outTok
+ORDER BY day, kind, slug, source, model`
 }
 
 /** Loads the usage of the given transcripts (or of the project's transcripts) and prices it. No server: DuckDB in-process. */
@@ -134,10 +137,11 @@ export async function loadUsageRows(opts: UsageOpts): Promise<{ rows: UsageRow[]
       const cw1Tok = Number(t.cw1Tok)
       const cw5Tok = Number(t.cw5Tok)
       const outTok = Number(t.outTok)
-      const key = JSON.stringify([day, kind, source, model])
+      const project = projectName(String(t.slug))
+      const key = JSON.stringify([day, kind, source, model, project])
       let row = byKey.get(key)
       if (!row) {
-        row = { day, model, kind, source, calls: 0, input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, usd: 0, priced: lookupRates(model) !== null }
+        row = { day, model, kind, source, project, calls: 0, input: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, output: 0, usd: 0, priced: lookupRates(model) !== null }
         byKey.set(key, row)
       }
       row.calls += n

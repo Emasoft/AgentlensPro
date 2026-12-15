@@ -93,7 +93,7 @@ const KEY_OF: Record<GroupBy, (r: UsageRow) => string> = {
 }
 
 /** Parses an ISO date or datetime into a UTC ISO string. A bare date is midnight UTC; a datetime without a zone is UTC. */
-function isoArg(v: string, flag: string): string {
+export function isoArg(v: string, flag: string): string {
   const m = ISO_ARG.exec(v)
   if (m === null) throw new UsageError(`${flag} expects an ISO date or datetime (YYYY-MM-DD), got "${v}"`)
   // Date.UTC rolls an out-of-range day or month over into the next one, so the parts it produced must match the typed ones.
@@ -125,7 +125,7 @@ function dirents(dir: string): fs.Dirent[] {
 /** Every transcript of every project: `<root>/<slug>/*.jsonl` and `<root>/<slug>/<sid>/subagents/agent-*.jsonl`, the
  *  layout discoverTranscripts reads for one project. A file last modified before sinceMs cannot hold an entry at or
  *  after it, so it is skipped (the search CLI's --since rule). */
-function allTranscriptFiles(sinceMs: number): string[] {
+export function allTranscriptFiles(sinceMs: number): string[] {
   const found: string[] = []
   const keep = (file: string): void => {
     let st: fs.Stats

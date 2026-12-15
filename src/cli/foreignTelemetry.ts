@@ -37,7 +37,7 @@ export const HOOK_PATH_VERBS: ReadonlySet<string> = new Set([
 // `search` (owner, 2026-11-18: «disable must disable only telemetry and event hooks logs, not jsonl parsing by duckdb»): it reads the
 // project transcripts off disk with DuckDB, needs no server and writes no user config, so the launch self-heal never runs for it.
 // cost-by-day and advisor-cost read the project transcripts off disk with DuckDB like search, need no server and write no user config, so the launch self-heal never runs for them.
-export const READ_ONLY_VERBS: ReadonlySet<string> = new Set(["cache-expired", "cache-state", "last-compact", "model-headroom", "statusline-history", "disk-sample", "disk", "disk-watch", "disk-monitor", "search", "cost-by-day", "advisor-cost"])
+export const READ_ONLY_VERBS: ReadonlySet<string> = new Set(["cache-expired", "cache-state", "last-compact", "model-headroom", "statusline-history", "disk-sample", "disk", "disk-watch", "disk-monitor", "search", "cost-by-day", "advisor-cost", "cost-by-project"])
 
 /** `get_account_status --all` — the PLURAL form, assembled from files (account-state timeline + per-account
  *  usage archive) plus one probe per owner-supplied long-lived key (src/longOAuthKeys.ts); it needs no server and writes no user config (main.ts case get_account_status). ONE rule shared by the dispatcher (no server proxy)
