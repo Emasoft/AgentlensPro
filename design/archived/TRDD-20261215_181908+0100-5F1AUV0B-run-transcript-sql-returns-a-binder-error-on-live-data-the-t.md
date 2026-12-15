@@ -1,10 +1,10 @@
 ---
 trdd-id: 5F1AUV0B
 title: run_transcript_sql returns a Binder error on live data - the transcripts view has only the filename column
-column: todo
-status: tasked
+column: complete
+status: archived
 created: 2026-12-15T18:19:08+0100
-updated: 2026-12-15T18:19:08+0100
+updated: 2026-12-15T19:02:31+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -42,3 +42,14 @@ Reproduce on one small real transcript with --sessionId, then on the largest; bi
 ## Approval log
 
 - 2026-12-15T18:19:08+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-15T19:02:31+0100 — COMPLETE by main-agent@agentlenspro. archived as complete (from column todo).
+
+## Resolution 2026-12-15
+
+Cause measured: DuckDB map inference (default threshold 200) turned the root object into a MAP past 200 distinct root keys, so a file collapsed to one json column (49.9 MB file: 167 root keys; the 411 MB main transcript collapsed too). Fix: map_inference_threshold=-1 on the reader, and a non-fatal torn-line probe. Tests: transcriptSql 18 passing, the 300-key test fails without the option. Live data: 175,382 rows all typed through a scratch bundle with the collector unreachable. Commit in the git log subject TRDD-5F1AUV0B. Supersedes the hypothesis about oversized lines in this card, which was wrong.
+
+## Acceptance checklist
+
+- [x] A query over wide live transcripts returns its rows instead of a Binder error (175,382 rows, all typed, through a scratch bundle with the collector unreachable)
+- [x] A regression test with 300 distinct root keys fails without map_inference_threshold=-1 and passes with it (transcriptSql 18 passing)
+- [x] A failing torn-line probe no longer discards a successful result (non-fatal, named in the coverage note)
