@@ -175,8 +175,8 @@ export function isCreditedFork(agentInput: { subagent_type?: unknown; isolation?
 export const REVIEW_GATE_DIRECTIVE = `# Review gate directive (read on every Stop / SubagentStop fire)
 
 SCOPE (owner ruling 2026-10-14): only the turn that just ended decides. A turn starts at a non-sidechain user
-entry with an object turnPosition: a human prompt, a heartbeat, a task notification, a peer message or a compact
-summary. A message typed mid-turn does not start one. Work, proposals and reviews from an earlier turn do not count.
+entry with an object turnPosition: a human prompt, a heartbeat, a task notification, a peer message. A compaction
+summary does NOT start one: it continues the turn it interrupts. A message typed mid-turn does not start one. Work, proposals and reviews from an earlier turn do not count.
 
 WHAT ARMS IT (owner order 2026-09-15):
 - a WRITE: an Edit/Write/NotebookEdit outside /tmp and the project's reports/ and *_dev/ dirs, or a
@@ -894,24 +894,24 @@ const TURN_READ_CHUNK_BYTES = 1024 * 1024
 /** Whether a transcript entry starts a turn. Measured 2026-10-14 on real transcripts: a turn starts at a
  *  non-sidechain `user` entry with an object `turnPosition`. That covers human prompts, heartbeat cron
  *  prompts (`turnOrigin: "scheduled"`, and `isMeta: true`, so isMeta must NOT exclude a turn start),
- *  task-notification turns, peer messages and compact summaries. It is absent on Stop-hook feedback (isMeta,
+ *  task-notification turns and peer messages. It is absent on Stop-hook feedback (isMeta,
  *  no turnPosition), tool results, /clear and /exit. A message the user types MID-turn does not start one:
  *  it is recorded as a queue-operation and an attachment (queued_command), then a user entry with no
  *  turnPosition. Of 293 measured turn starts, none followed an assistant tool_use mid-turn.
- *  KNOWN LIMIT: an auto-compact written mid-turn would carry a turnPosition and start a new turn here, so
- *  the turn after it would be judged alone. Not measured yet; upgrade this predicate when its shape is known.
+ *  A compaction summary (type user, isCompactSummary true) carries a turnPosition but is NOT a turn start: it
+ *  continues the turn it interrupts (measured 2026-12-15: 3449 of 4958 summaries carry turnPosition). Issue 35.
  *  An attachment containing `[janitor-heartbeat]` is NOT a turn start: four of six such attachments sit
  *  mid-turn with assistant entries after them, so counting them would split a turn and release its earlier
  *  writes unreviewed. */
-export function isTurnStart(e: { type?: unknown; isSidechain?: unknown; turnPosition?: unknown }): boolean {
-  return e?.type === 'user' && typeof e.turnPosition === 'object' && e.turnPosition !== null && e.isSidechain !== true
+export function isTurnStart(e: { type?: unknown; isSidechain?: unknown; turnPosition?: unknown; isCompactSummary?: unknown }): boolean {
+  return e?.type === 'user' && typeof e.turnPosition === 'object' && e.turnPosition !== null && e.isSidechain !== true && e.isCompactSummary !== true
 }
 
 
 /** One transcript line's head fields, or null when the line is not JSON. Its own function, because a
  *  `let` assigned inside a try block narrows to `null` for TypeScript and every later read reads `never`. */
-function parseLineHead(text: string): { type?: unknown; isSidechain?: unknown; turnPosition?: unknown } | null {
-  try { return JSON.parse(text) as { type?: unknown; isSidechain?: unknown; turnPosition?: unknown } } catch { return null }
+function parseLineHead(text: string): { type?: unknown; isSidechain?: unknown; turnPosition?: unknown; isCompactSummary?: unknown } | null {
+  try { return JSON.parse(text) as { type?: unknown; isSidechain?: unknown; turnPosition?: unknown; isCompactSummary?: unknown } } catch { return null }
 }
 
 

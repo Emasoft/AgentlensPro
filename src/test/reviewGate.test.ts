@@ -1847,6 +1847,32 @@ suite('reviewGate — scanTranscriptLines: a delegate-gate-denied edit does not 
       assert.strictEqual(isTurnStart(JSON.parse(attachment('[janitor-heartbeat] status: quiet'))), false)
     })
 
+    test('isTurnStart: a compaction summary (type user, isCompactSummary true) with a turnPosition is not a turn start', () => {
+      assert.strictEqual(isTurnStart({ type: 'user', turnPosition: {}, isCompactSummary: true }), false)
+    })
+
+    test('readCurrentTurn: a compaction summary inside a turn does not split it, so the turn keeps its original prompt', () => {
+      const summary = JSON.stringify({ ...JSON.parse(turnStart('summary of the earlier turn', 'human', 2)), isCompactSummary: true })
+      const lines = [turnStart('fix it', 'human', 1), assistantLine([editBlock]), summary, assistantLine([{ type: 'text', text: 'done' }])]
+      withFile(lines, (file) => assert.deepStrictEqual(readCurrentTurn(file), lines))
+    })
+
+    test('readCurrentTurn: a file whose first entry is a compaction summary has no turn start, so it is returned whole without throwing', () => {
+      const summary = JSON.stringify({ ...JSON.parse(turnStart('summary of the earlier turn', 'human', 1)), isCompactSummary: true })
+      const lines = [summary, assistantLine([{ type: 'text', text: 'ok' }])]
+      withFile(lines, (file) => assert.deepStrictEqual(readCurrentTurn(file), lines))
+    })
+
+    test('readCurrentTurn: after a manual /compact between two prompts, the current turn is the second prompt and its answer only', () => {
+      const summary = JSON.stringify({ ...JSON.parse(turnStart('summary of the first turn', 'human', 2)), isCompactSummary: true })
+      const lines = [
+        turnStart('first prompt', 'human', 1), assistantLine([{ type: 'text', text: 'first answer' }]),
+        summary,
+        turnStart('second prompt', 'human', 3), assistantLine([{ type: 'text', text: 'second answer' }]),
+      ]
+      withFile(lines, (file) => assert.deepStrictEqual(readCurrentTurn(file), lines.slice(3)))
+    })
+
     test('edit → isMeta Stop-hook feedback → BLOCKS: the feedback does not start a new turn', async () => {
       const out = await runGate([turnStart('fix it'), assistantLine([editBlock]), stopFeedback()])
       assert.ok(out !== null, 'the feedback must not end the turn that wrote the file')
