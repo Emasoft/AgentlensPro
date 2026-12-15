@@ -13,6 +13,9 @@ import { CWD, ENVELOPE, PASS_REPORT, SESSION, rig, submit } from "./rig"
 import type { Rig } from "./rig"
 
 const blockOf = (r: unknown) => (r as { block?: string } | undefined)?.block
+// TRDD-G5ZEU0NL (0.9.0): a block of a review that made model calls ends with its [REVIEW-MOD-USAGE] lines (tests/usage-line.test.ts
+// checks them); the block text compared here is the text before them.
+const withoutUsage = (s: string) => s.split("\n").filter((l) => !l.startsWith("[REVIEW-MOD-USAGE]")).join("\n").replace(/\n+$/, "")
 // A Stop payload with no transcript path: the review cannot find the conversation, so it cannot run.
 const NO_PATH = { session_id: SESSION, cwd: CWD, stop_hook_active: false }
 // The words of the no-harness-review block (selfReviewBlock in hooks/register.js) after its failure reason.
@@ -121,7 +124,7 @@ test("a review fork that fails again on its retry gets the block, which names bo
   const seen = rig(on, PASS_REPORT)
   seen.reviewAnswers = [null, null]
   const s = await workStop($, seen)
-  expect(s.block ?? "").toBe(`[agentlenspro-review-mod] The review could not run (the review fork failed (empty-reply); retried once on this stop and failed again (first: empty-reply)), ${NO_REVIEW_TAIL}`)
+  expect(withoutUsage(s.block ?? "")).toBe(`[agentlenspro-review-mod] The review could not run (the review fork failed (empty-reply); retried once on this stop and failed again (first: empty-reply)), ${NO_REVIEW_TAIL}`)
   expect(reviewForks(seen)).toBe(2)
 })
 
@@ -129,7 +132,7 @@ test("an API error is not retried a third time: the fork retried it once itself"
   const seen = rig(on, PASS_REPORT)
   seen.reviewAnswers = ["api-error", "api-error"]
   const s = await workStop($, seen)
-  expect(s.block ?? "").toBe(`[agentlenspro-review-mod] The review could not run (the review fork failed (api-error); not retried: the fork already retried its API error once), ${NO_REVIEW_TAIL}`)
+  expect(withoutUsage(s.block ?? "")).toBe(`[agentlenspro-review-mod] The review could not run (the review fork failed (api-error); not retried: the fork already retried its API error once), ${NO_REVIEW_TAIL}`)
   expect(reviewForks(seen)).toBe(2)
 })
 

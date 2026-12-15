@@ -98,6 +98,35 @@ went: `review-mod: N held interrupted-turn report(s) dropped, not shown: /clear 
 When a box could not be held, the row says `NOT held for the next reply (<reason>)` instead of promising it. The
 report is injected into the next prompt, and the next Stop blocks if a BLOCK was not addressed.
 
+## Usage lines in the context (0.9.0)
+
+Owner order 2026-12-15 (TRDD-G5ZEU0NL): every text the mod hands to the model ends with its usage lines, so the session
+transcript records what each review and measurement spent, and a DuckDB query over the transcripts can sum it by the substring
+`REVIEW-MOD-USAGE`. The terminal usage box is unchanged and is never handed to the model. One line per kind of call that the
+review cycle made, after a blank line:
+
+    [REVIEW-MOD-USAGE] kind=measure target=main model=claude-opus-5 input=100 output=100 cache_read=2000 cache_create=0 cache_ttl=none usd=0.004000 calls=1 status=ok id=mj4k2a1-1
+    [REVIEW-MOD-USAGE] kind=review target=main model=claude-opus-5 input=100 output=100 cache_read=2000 cache_create=0 cache_ttl=none usd=0.004000 calls=1 status=ok id=mj4k2a1-1
+
+- Keys in this order, one space between pairs, no space inside a value: `kind` (`measure` = the measure-plan and
+  measure-judge calls, `review` = every other call), `target` (`main`, or `subagent:<type>:<id>`; a type may hold colons,
+  so split it at the first and the last colon), `model` (comma-separated when the calls used several), `input` (uncached
+  input tokens), `output`, `cache_read`, `cache_create`, `cache_ttl` (the TTL the cache writes were priced at: `5m`, `1h`,
+  `mixed`, or `none` when nothing was written), `usd` (six decimals, or `unpriced` when no rate is known), `calls` (the
+  billed calls), `status` (`ok`; `failed` when the review did not finish; `aborted` when the main Stop was abandoned while
+  it ran), `id` (one per review cycle). Then, only when they apply, `no_reply=N` (calls with no reply, not billed) and
+  `unpriced=<models>` (calls with no known rate: `usd` is then the sum of the priced ones).
+- The lines of one cycle partition its calls: their sums are the REVIEW TURN row of the box, priced from the same rate
+  snapshot. The turn under review is not in them: it is in the transcript already.
+- Where they go: a main Stop block (BLOCK, the PASS of a proposal, the no-harness-review block of a failed review), a
+  report or note stored for the next prompt (a PASS, the continuation limit, NOT REVIEWED after model calls, an
+  interrupted-turn review), a subagent block or handback refusal, and the parent copy of a subagent report. A subagent
+  review reaches two transcripts (the agent and its parent) with the same lines: count each `id` and `kind` once. A stored
+  BLOCK that a later Stop block sends again goes without its lines (its first delivery recorded them).
+- Where they do not go: a cycle with no model call; a failed main review whose stop is let through with no text for the
+  model (the no-harness-review block was already given in that turn); and the texts of the catch handlers of a gate hook
+  that threw or ran out of time, which cannot see the calls the hook made. The box still shows them on the screen.
+
 ## Subagents (0.6.0)
 
 Every turn of a typed subagent (`general-purpose`, a plugin agent, an Agent-tool `fork`) is reviewed once it is
@@ -259,6 +288,12 @@ The mod is to ship inside the agentlenspro npm package and load through `CLAUDE_
 setup is to write.
 
 ## Changes
+
+### 0.9.0
+
+- TRDD-G5ZEU0NL: every review and measurement text the mod hands to the model ends with `[REVIEW-MOD-USAGE]` lines that
+  carry the numbers of the usage box (see "Usage lines in the context"). New test `tests/usage-line.test.ts`;
+  `tests/fail-closed.test.ts` compares the no-harness-review block without its usage lines.
 
 ### 0.8.3
 
