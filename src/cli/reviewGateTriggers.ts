@@ -1236,6 +1236,17 @@ function trddgrepTarget(args: string[]): GateActionTarget | null {
   return { card, field: sub, value: '' }
 }
 
+function positionalAfterVerb(rest: string[]): string | undefined {
+  const withValue = new Set(['--content-file', '--content', '--snippet', '--lines', '--replace', '--after', '--before'])
+  for (let k = 0; k < rest.length; k++) {
+    const tok = rest[k]
+    if (withValue.has(tok)) { k++; continue }
+    if (tok.startsWith('-')) continue
+    return tok
+  }
+  return undefined
+}
+
 /** The actions of one Bash command: one entry per consequential segment, plus one per redirect into a non-scratch file. */
 export function commandActions(cmd: string, cwd: string): GateAction[] {
   return inReviewScan(() => {
@@ -1269,7 +1280,7 @@ export function commandActions(cmd: string, cwd: string): GateAction[] {
       let target: GateActionTarget | null = null
       if (base === 'trddgrep') target = trddgrepTarget(args)
       else if (base === 'prrdgrep' || base === 'specgrep') target = designToolTarget(args)
-      else if (base === 'fastedit' && FASTEDIT_WRITE_VERBS.has(args[0] ?? '')) { const f = args.slice(1).find((a) => !a.startsWith('-')); target = f === undefined ? null : { path: f } }
+      else if (base === 'fastedit' && FASTEDIT_WRITE_VERBS.has(args[0] ?? '')) { const f = positionalAfterVerb(args.slice(1)); target = f === undefined ? null : { path: f } }
       out.push({ tool: 'Bash', argv, target, class: cls })
     }
     // What the segment pass did not account for: redirects, and writes whose command word the segmenter does not see (`find . | xargs rm`, `find -exec rm`).

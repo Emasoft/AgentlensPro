@@ -380,6 +380,10 @@ suite('TRDD-IB3SE3R5 R1: the actions array (tool, argv, target, class)', () => {
     assert.deepStrictEqual(commandActions('gh pr merge 12', CWD)[0].argv, ['gh', 'pr', 'merge', '12'])
   })
 
+  test('fastedit create takes its target after the value of --content-file, not the temp file (issue 45)', () => {
+    assert.deepStrictEqual(commandActions('fastedit create --content-file /tmp/abc.XYZ123 src/n.ts', CWD)[0].target, { path: 'src/n.ts' })
+  })
+
   test('tool_use blocks: an edit is work with its path, a scratch edit and a read are nothing, a decision carries its input as key=value argv', () => {
     assert.deepStrictEqual(toolUseActions({ name: 'Edit', input: { file_path: '/proj/src/a.ts' } }, CWD), [{ tool: 'Edit', argv: ['/proj/src/a.ts'], target: { path: '/proj/src/a.ts' }, class: 'work' }])
     assert.deepStrictEqual(toolUseActions({ name: 'Write', input: { file_path: '/tmp/x.txt' } }, CWD), [])
