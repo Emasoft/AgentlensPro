@@ -41,7 +41,10 @@ test('a BLOCK review longer than the show.py budget reaches the model whole in t
   seen.stopHasWork = true
   await $.classic.UserPromptSubmit({ ...ENVELOPE, prompt: 'do it' })
   const r = await $.classic.Stop({ ...ENVELOPE, stop_hook_active: false, last_assistant_message: 'done' })
-  expect(afterHeader(String(blockOf(r) ?? ''))).toBe(review)
+  // the report arrives whole and unchanged; the usage lines of TRDD G5ZEU0NL follow it
+  const body = afterHeader(String(blockOf(r) ?? ''))
+  expect(body.startsWith(review)).toBe(true)
+  expect(body.slice(review.length)).toContain('[REVIEW-MOD-USAGE]')
   // The user's copy, the display file the mod writes, holds every line too: only show.py cuts it, after it saved it whole.
   const display = (seen.displays[seen.displays.length - 1] ?? '').split('\n')
   for (const line of review.split('\n')) expect(display).toContain(line)
@@ -57,7 +60,10 @@ test('a PASS review longer than the show.py budget reaches the model whole in th
   expect(blockOf(r) ?? null).toBe(null)
   const context = await submit($, seen)
   expect(context.length).toBe(1)
-  expect(afterHeader(context[0] ?? '')).toBe(review)
+  // the report arrives whole and unchanged; the usage lines of TRDD G5ZEU0NL follow it
+  const body = afterHeader(context[0] ?? '')
+  expect(body.startsWith(review)).toBe(true)
+  expect(body.slice(review.length)).toContain('[REVIEW-MOD-USAGE]')
 })
 
 test('a measure plan longer than the cap says in the report how many assumptions were not run', async ($, on) => {
