@@ -1,23 +1,26 @@
 // src/test/costByProject.test.ts — `agentlenspro cost-by-project` (TRDD-F1M77C5O, stage 1): one message counted once from its
-// streamed rows, the percent column adds up, the HTML file is one self-contained page, the usage errors exit 2, the physical
-// line numbers: a torn line is counted, a blank line is not (KNOWN GAP test), and --account keeps only the messages of the active account. Real DuckDB, real files.
+// streamed rows, the percent column adds up, the HTML file is one self-contained page, the usage errors exit 2, the physical line
+// numbers count blank and torn lines, skippedLines counts the torn lines, and --account keeps only the messages made while the
+// named account was active (also across a switch time). Real DuckDB, real files, no mocks.
 
 import * as assert from 'node:assert/strict'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { runCostByProjectCli } from '../cli/costByProjectCli'
-import { loadMessageCalls } from '../cli/messageCalls'
+import { loadMessageCallsWithStats } from '../cli/messageCalls'
 
 const NOW = Date.now()
 const SINCE = new Date(NOW - 24 * 60 * 60 * 1000).toISOString()
 const UNTIL = new Date(NOW + 24 * 60 * 60 * 1000).toISOString()
 const AT = new Date(NOW).toISOString()
+const USAGE = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
 
 interface Doc {
   rows: Array<Record<string, number | string>>
   totals: Record<string, number | string>
   files: number
+  skippedLines: number
 }
 
 function callAt(at: string, id: string, requestId: string, usage: Record<string, number>): Record<string, unknown> {
@@ -29,6 +32,10 @@ function callAt(at: string, id: string, requestId: string, usage: Record<string,
 
 function call(id: string, requestId: string, usage: Record<string, number>): Record<string, unknown> {
   return callAt(AT, id, requestId, usage)
+}
+
+function accountRecord(ts: number, accountId: string, email: string): string {
+  return JSON.stringify({ ts, accountId, email, mode: 'subscription', plan: 'Max 5x', authRegime: 'subscription', ttlMinutes: 60, ttlSource: 'doc-matrix' })
 }
 
 /** Writes one transcript per project under <tmp>/claude/projects/<slug>/s1.jsonl, points CLAUDE_CONFIG_DIR there, cleans up in finally. */
@@ -54,6 +61,12 @@ function readDoc(file: string): Doc {
   return JSON.parse(fs.readFileSync(file, 'utf8')) as Doc
 }
 
+/** Restores an environment variable to its previous value (or removes it). */
+function restoreEnv(name: string, prev: string | undefined): void {
+  if (prev === undefined) delete process.env[name]
+  else process.env[name] = prev
+}
+
 const ALPHA = 'cost-fixture-alpha'
 const BETA = 'cost-fixture-beta'
 const GAMMA = 'cost-fixture-gamma'
@@ -74,7 +87,7 @@ const FIXTURE: Record<string, Array<Record<string, unknown>>> = {
   ],
 }
 
-suite('cost-by-project — one message counted once, percent, HTML, usage errors, physical lines, --account', () => {
+suite('cost-by-project — one message counted once, percent, HTML, usage errors, physical lines, skippedLines, --account', () => {
   test('a message streamed over three rows counts once, with the max of each token column (sonnet: 0.0072 USD)', async function () {
     this.timeout(60_000)
     await withFixture(FIXTURE, async tmp => {
@@ -129,72 +142,80 @@ suite('cost-by-project — one message counted once, percent, HTML, usage errors
       try {
         assert.strictEqual(await runCostByProjectCli(['--since', SINCE, '--until', UNTIL, '--account', 'nobody']), 2)
       } finally {
-        if (prevLog === undefined) delete process.env['AGENTLENS_ACCOUNT_STATE_LOG']
-        else process.env['AGENTLENS_ACCOUNT_STATE_LOG'] = prevLog
+        restoreEnv('AGENTLENS_ACCOUNT_STATE_LOG', prevLog)
       }
     })
   })
 
-  test('KNOWN GAP 3.2: a blank line is not counted, so the message after it is reported as line 3 (physical line 4); torn-line case is in the next test', async function () {
+  test('physical line numbers count blank, torn, whitespace-only and CRLF lines: blank only = line 3, torn only = line 3, blank and torn = line 4, whitespace-only = line 3, CRLF = line 3', async function () {
     this.timeout(60_000)
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'al-costbyproject-lines-'))
+    const user = JSON.stringify({ type: 'user', timestamp: AT, message: { role: 'user', content: 'hi' } })
+    const msg = JSON.stringify(call('msg_lines', 'req_lines', USAGE))
+    const torn = '{"type":"assistant","timest'
+    const cases: Array<[string, string[], number]> = [
+      ['blank only', [user, '', msg, ''], 3],
+      ['torn only', [user, torn, msg, ''], 3],
+      ['blank and torn', [user, '', torn, msg, ''], 4],
+      ['whitespace-only', [user, '   ', msg, ''], 3],
+      ['CRLF', [user + '\r', '\r', msg + '\r', ''], 3],
+    ]
+    for (const [name, lines, physical] of cases) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'al-costbyproject-lines-'))
+      try {
+        const file = path.join(dir, 's1.jsonl')
+        fs.writeFileSync(file, lines.join('\n'))
+        const load = await loadMessageCallsWithStats({ files: [file], sinceIso: SINCE, untilIso: UNTIL })
+        assert.strictEqual(load.calls.length, 1, `${name}: one message call`)
+        assert.strictEqual(load.calls[0].firstLine, physical, `${name}: firstLine is the physical line`)
+        assert.strictEqual(load.calls[0].lastLine, physical, `${name}: lastLine is the physical line`)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
+  test('skippedLines counts the torn line (one) and not the blank line, in the loader and in the verb output', async function () {
+    this.timeout(60_000)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'al-costbyproject-skipped-'))
+    const prevCfg = process.env['CLAUDE_CONFIG_DIR']
     try {
-      const folder = path.join(tmp, 'proj')
+      const user = JSON.stringify({ type: 'user', timestamp: AT, message: { role: 'user', content: 'hi' } })
+      const msg = JSON.stringify(call('msg_skipped', 'req_skipped', USAGE))
+      const torn = '{"type":"assistant","timest'
+      const folder = path.join(dir, 'claude', 'projects', 'cost-fixture-skipped')
       fs.mkdirSync(folder, { recursive: true })
       const file = path.join(folder, 's1.jsonl')
-      const user = JSON.stringify({ type: 'user', timestamp: AT, message: { role: 'user', content: 'hi' } })
-      const torn = '{"type":"assistant","timest'
-      const msg = JSON.stringify(call('msg_lines', 'req_lines', { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }))
-      // physical lines: 1 user, 2 blank, 3 torn, 4 assistant
       fs.writeFileSync(file, [user, '', torn, msg, ''].join('\n'))
-      const calls = await loadMessageCalls({ files: [file], sinceIso: SINCE, untilIso: UNTIL })
-      assert.strictEqual(calls.length, 1, 'one message call')
-      assert.strictEqual(calls[0].firstLine, 3, 'KNOWN GAP 3.2: current value; the physical line is 4 (blank line not counted)')
-      assert.strictEqual(calls[0].lastLine, 3, 'KNOWN GAP 3.2: current value; the physical line is 4 (blank line not counted)')
+      const load = await loadMessageCallsWithStats({ files: [file], sinceIso: SINCE, untilIso: UNTIL })
+      assert.strictEqual(load.tornLines, 1, 'the loader counts one torn line')
+      assert.strictEqual(load.blankLines, 1, 'the loader counts one blank line')
+      process.env['CLAUDE_CONFIG_DIR'] = path.join(dir, 'claude')
+      const out = path.join(dir, 'o.json')
+      assert.strictEqual(await runCostByProjectCli(['--since', SINCE, '--until', UNTIL, '--json', '--out', out]), 0)
+      const doc = readDoc(out)
+      assert.strictEqual(doc.skippedLines, 1, 'the verb reports the torn-line count of the same scan')
+      assert.strictEqual(Number(doc.totals['calls']), 1)
     } finally {
-      fs.rmSync(tmp, { recursive: true, force: true })
+      restoreEnv('CLAUDE_CONFIG_DIR', prevCfg)
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  test('a torn line is counted: firstLine is the physical line (3) of the message after a torn line', async function () {
-    this.timeout(60_000)
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'al-costbyproject-torn-'))
-    try {
-      const file = path.join(tmp, 's1.jsonl')
-      const user = JSON.stringify({ type: 'user', timestamp: AT, message: { role: 'user', content: 'hi' } })
-      const msg = JSON.stringify(call('msg_torn', 'req_torn', { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }))
-      fs.writeFileSync(file, [user, '{"type":"assistant","timest', msg, ''].join('\n'))
-      const calls = await loadMessageCalls({ files: [file], sinceIso: SINCE, untilIso: UNTIL })
-      assert.strictEqual(calls.length, 1, 'one message call')
-      assert.strictEqual(calls[0].firstLine, 3, 'the torn line is line 2 and counted, so the message is line 3')
-      assert.strictEqual(calls[0].lastLine, 3)
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true })
-    }
-  })
-
-  test('--account keeps only the messages made while that account was active (the switch time comes from the timeline)', async function () {
+  test('--account keeps only the messages of the named account: alice and bob in two projects, the timeline switch between them', async function () {
     this.timeout(60_000)
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'al-costbyproject-accounts-'))
     const prevLog = process.env['AGENTLENS_ACCOUNT_STATE_LOG']
     const prevCfg = process.env['CLAUDE_CONFIG_DIR']
     try {
       const now = Date.now()
-      const t0 = new Date(now - 3 * 3600e3).toISOString()
-      const t1 = new Date(now - 3600e3).toISOString()
       const logFile = path.join(tmp, 'account-state.ndjson')
-      const rec = (ts: string, accountId: string, email: string): string => JSON.stringify({
-        ts: Date.parse(ts), accountId, email, mode: 'subscription', plan: 'Max 5x', authRegime: 'subscription', ttlMinutes: 60, ttlSource: 'doc-matrix',
-      })
-      fs.writeFileSync(logFile, rec(t0, 'acc-alice', 'alice@example.com') + '\n' + rec(t1, 'acc-bob', 'bob@example.com') + '\n')
-      const usage = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-      const alphaFolder = path.join(tmp, 'claude', 'projects', ALPHA)
-      const betaFolder = path.join(tmp, 'claude', 'projects', BETA)
-      fs.mkdirSync(alphaFolder, { recursive: true })
-      fs.mkdirSync(betaFolder, { recursive: true })
-      // ALPHA message at now-2h (alice was active), BETA message at now-30min (bob was active)
-      fs.writeFileSync(path.join(alphaFolder, 's1.jsonl'), JSON.stringify(callAt(new Date(now - 2 * 3600e3).toISOString(), 'msg_alice', 'req_alice', usage)) + '\n')
-      fs.writeFileSync(path.join(betaFolder, 's1.jsonl'), JSON.stringify(callAt(new Date(now - 30 * 60e3).toISOString(), 'msg_bob', 'req_bob', usage)) + '\n')
+      fs.writeFileSync(logFile, accountRecord(now - 3 * 3600e3, 'acc-alice', 'alice@example.com') + '\n' + accountRecord(now - 3600e3, 'acc-bob', 'bob@example.com') + '\n')
+      const usage = USAGE
+      for (const [slug, at, id] of [[ALPHA, now - 2 * 3600e3, 'msg_alice'], [BETA, now - 30 * 60e3, 'msg_bob']] as Array<[string, number, string]>) {
+        const folder = path.join(tmp, 'claude', 'projects', slug)
+        fs.mkdirSync(folder, { recursive: true })
+        fs.writeFileSync(path.join(folder, 's1.jsonl'), JSON.stringify(callAt(new Date(at).toISOString(), id, 'req_' + id, usage)) + '\n')
+      }
       process.env['AGENTLENS_ACCOUNT_STATE_LOG'] = logFile
       process.env['CLAUDE_CONFIG_DIR'] = path.join(tmp, 'claude')
       const since = new Date(now - 4 * 3600e3).toISOString()
@@ -209,14 +230,53 @@ suite('cost-by-project — one message counted once, percent, HTML, usage errors
       const alice = await run(['--account', 'alice'], 'alice')
       assert.deepStrictEqual(alice.rows.map(r => r['project']), [ALPHA], '--account alice keeps only the alice message')
       assert.strictEqual(Number(alice.rows[0]['calls']), 1)
-      const bob = await run(['--account', 'bob@example.com'], 'bob')
-      assert.deepStrictEqual(bob.rows.map(r => r['project']), [BETA], '--account with the full email keeps only the bob message')
+      const bob = await run(['--account', 'bob'], 'bob')
+      assert.deepStrictEqual(bob.rows.map(r => r['project']), [BETA], '--account bob keeps only the bob message')
       assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'nobody']), 2, 'an unknown name exits 2')
+      assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'alice@example.com']), 2, 'the full email does not match (exact local part only)')
+      assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, '--account', 'acc-alice']), 2, 'the uuid does not match (exact local part only)')
     } finally {
-      if (prevLog === undefined) delete process.env['AGENTLENS_ACCOUNT_STATE_LOG']
-      else process.env['AGENTLENS_ACCOUNT_STATE_LOG'] = prevLog
-      if (prevCfg === undefined) delete process.env['CLAUDE_CONFIG_DIR']
-      else process.env['CLAUDE_CONFIG_DIR'] = prevCfg
+      restoreEnv('AGENTLENS_ACCOUNT_STATE_LOG', prevLog)
+      restoreEnv('CLAUDE_CONFIG_DIR', prevCfg)
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  test('--account splits one project at a switch time: the message 1 minute before the switch is alice, the one 1 minute after is bob', async function () {
+    this.timeout(60_000)
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'al-costbyproject-straddle-'))
+    const prevLog = process.env['AGENTLENS_ACCOUNT_STATE_LOG']
+    const prevCfg = process.env['CLAUDE_CONFIG_DIR']
+    try {
+      const now = Date.now()
+      const switchAt = now - 3600e3
+      const logFile = path.join(tmp, 'account-state.ndjson')
+      fs.writeFileSync(logFile, accountRecord(now - 3 * 3600e3, 'acc-alice', 'alice@example.com') + '\n' + accountRecord(switchAt, 'acc-bob', 'bob@example.com') + '\n')
+      const folder = path.join(tmp, 'claude', 'projects', ALPHA)
+      fs.mkdirSync(folder, { recursive: true })
+      const before = callAt(new Date(switchAt - 60e3).toISOString(), 'msg_before', 'req_before', USAGE)
+      const after = callAt(new Date(switchAt + 60e3).toISOString(), 'msg_after', 'req_after', USAGE)
+      fs.writeFileSync(path.join(folder, 's1.jsonl'), [JSON.stringify(before), JSON.stringify(after)].join('\n') + '\n')
+      process.env['AGENTLENS_ACCOUNT_STATE_LOG'] = logFile
+      process.env['CLAUDE_CONFIG_DIR'] = path.join(tmp, 'claude')
+      const since = new Date(now - 4 * 3600e3).toISOString()
+      const until = new Date(now + 3600e3).toISOString()
+      const run = async (extra: string[], name: string): Promise<Doc> => {
+        const out = path.join(tmp, `${name}.json`)
+        assert.strictEqual(await runCostByProjectCli(['--since', since, '--until', until, ...extra, '--json', '--out', out]), 0)
+        return readDoc(out)
+      }
+      const all = await run([], 'all')
+      assert.strictEqual(Number(all.rows[0]['calls']), 2, 'both messages without --account')
+      const alice = await run(['--account', 'alice'], 'alice')
+      const bob = await run(['--account', 'bob'], 'bob')
+      assert.strictEqual(Number(alice.rows[0]['calls']), 1, 'alice has the message before the switch')
+      assert.strictEqual(Number(bob.rows[0]['calls']), 1, 'bob has the message after the switch')
+      const sum = Number(alice.rows[0]['usd']) + Number(bob.rows[0]['usd'])
+      assert.ok(Math.abs(sum - Number(all.rows[0]['usd'])) < 1e-6, 'the two accounts add up to the total')
+    } finally {
+      restoreEnv('AGENTLENS_ACCOUNT_STATE_LOG', prevLog)
+      restoreEnv('CLAUDE_CONFIG_DIR', prevCfg)
       fs.rmSync(tmp, { recursive: true, force: true })
     }
   })

@@ -140,6 +140,13 @@ suite('reviewGate — a reviewed worker write does not re-arm at a later notific
     })
   })
 
+  test('a REVIEW spawn refused by a PreToolUse hook credits no review role (issue 39)', () => {
+    const refusedSpawn = JSON.stringify({ type: 'assistant', timestamp: TR, message: { content: [{ type: 'tool_use', id: 'toolu_R', name: 'Agent', input: { subagent_type: 'fork', prompt: 'ROLE: REVIEW\nx' } }] } })
+    const refusal = JSON.stringify({ type: 'user', timestamp: TR, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_R', is_error: true, content: 'PreToolUse:Agent hook error: denied' }] } })
+    const result = scanTranscriptLines([refusedSpawn, refusal])
+    assert.strictEqual(result.roles.review, -1)
+  })
+
   test('a reviewed return covers nothing when the sidecars are only candidates by spawn id', () => {
     // Task x has no sidecar, so sidecars w and v (both spawn toolu_W) are candidates and both wrote.
     const main = [enqueue('toolu_W', T2, 'x'), turnStart(T2), reviewSpawn(TR), enqueue('toolu_W', T4, 'x'), turnStart(T4)]

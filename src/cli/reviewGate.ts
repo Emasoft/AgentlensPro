@@ -1194,7 +1194,8 @@ export function scanTranscriptLines(lines: string[], cwd = process.cwd(), ownAge
         // reviewer the gate can rely on. Permanent from the spawn index on; nothing the agent returns
         // un-credits it.
         const role = declaredRole(String(b.input?.prompt ?? ''))
-        if (role !== null && isCreditedFork(b.input ?? {})) {
+        // A REVIEW or MEASURE spawn refused by a PreToolUse hook never ran, so it credits nothing (issue 39).
+        if (role !== null && isCreditedFork(b.input ?? {}) && !isDeniedEdit(b, denied)) {
           if (role === 'review') {
             roles.review = Math.max(roles.review, i)
             lastReviewPrompt = String(b.input?.prompt ?? '')
