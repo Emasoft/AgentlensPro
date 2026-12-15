@@ -8,7 +8,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { SessionMessage } from 'claude-code'
-import { CWD, ENVELOPE, PASS_REPORT, interruptAndReview, rig, submit } from './rig'
+import { BLOCK_REPORT, CWD, ENVELOPE, PASS_REPORT, interruptAndReview, rig, submit } from './rig'
 import type { Rig } from './rig'
 
 const AGENT_STOP = { ...ENVELOPE, stop_hook_active: false, agent_id: 'agent-7', agent_type: 'worker', agent_transcript_path: `${CWD}/agent-7.jsonl`, last_assistant_message: 'done' }
@@ -297,4 +297,43 @@ test('#33: the main review fork prompt carries the portable SETTLE WITH rule and
   for (const name of MACHINE_SPECIFIC) expect(prompt).not.toContain(name)
   // The main review fork reads its own conversation, not a copy the mod built.
   expect(prompt).not.toContain(INCOMPLETE)
+})
+
+// Issue #38: a subagent report with verdict PASS whose findings the subagent answers itself reaches the parent as a short copy
+// (register.js parentCopy): its heading, the VERDICT line with the count of open findings, the WEAKEST LINK line with its
+// SETTLE WITH command, and the path of the whole report, written under the reports/ subfolder of the display folder. The
+// subagent is held with the whole report. A BLOCK report reaches the parent whole. Fails on the 0.8.3 code (the parent got
+  const seen = rig(on, PASS_REPORT)
+  seen.agentRows = turnRows([])
+  const weakest = 'WEAKEST LINK: the edit rests on one run — SETTLE WITH: npm test -- b.test.ts'
+  const pass = ['VERDICT: PASS', '1. [SHOULD-FIX] the edit was not run — EVIDENCE-38-A no run shown — run it', '2. [SHOULD-FIX] a case is missing — EVIDENCE-38-B no test — add one', 'NOT-DO: NOTDO-38', 'WRONG-IF: WRONGIF-38', weakest].join('\n')
+  seen.completeAnswer = { text: pass, outputTokens: 100 }
+  const held = (await $.classic.SubagentStop(AGENT_STOP)) as unknown as { block?: string } | undefined
+  expect(held?.block ?? '').toContain(pass)
+  const context = (await submit($, seen)).join('\n')
+  const copy = context.slice(context.indexOf('[AGENTLENSPRO-REVIEW-REPORT] (run by the harness'))
+  const lines = copy.split('\n')
+  expect(lines.length).toBeLessThan(5)
+  expect(lines[0] ?? '').toContain('the subagent was held to answer these findings (verdict PASS)')
+  expect(copy).toContain('VERDICT: PASS — 2 open findings (2 SHOULD-FIX)')
+  expect(copy).toContain(weakest)
+  for (const left of ['EVIDENCE-38', 'NOTDO-38', 'WRONGIF-38']) expect(copy).not.toContain(left)
+  const last = lines[lines.length - 1] ?? ''
+  expect(last.startsWith(`full report: ${CWD}/.claude/tmp/agentlenspro-review-mod/reports/`)).toBe(true)
+  expect(last.endsWith('-test-session-1__agent-7-review-r1.txt')).toBe(true)
+  const path = last.slice('full report: '.length)
+  expect(seen.writes.find((w) => w.path === path)?.text ?? '').toContain(pass)
+  // Control: a BLOCK report of another agent reaches the parent whole, and names no file.
+  seen.completeAnswer = { text: BLOCK_REPORT, outputTokens: 100 }
+  await $.classic.SubagentStop({ ...AGENT_STOP, agent_id: 'agent-8', agent_transcript_path: `${CWD}/agent-8.jsonl` })
+  const blocked = (await submit($, seen)).join('\n')
+  expect(blocked).toContain(BLOCK_REPORT)
+  expect(blocked).not.toContain('full report: ')
+  // Control: a PASS whose findings are for the parent (a NIT does not hold the agent) reaches it whole too.
+  const nit = ['VERDICT: PASS', '1. [NIT] a name is unclear — EVIDENCE-38-C one use — rename it', 'NOT-DO: none', 'WRONG-IF: none', weakest].join('\n')
+  seen.completeAnswer = { text: nit, outputTokens: 100 }
+  await $.classic.SubagentStop({ ...AGENT_STOP, agent_id: 'agent-9', agent_transcript_path: `${CWD}/agent-9.jsonl` })
+  const forParent = (await submit($, seen)).join('\n')
+  expect(forParent).toContain(`these findings are for its parent)\n${nit}`)
+  expect(forParent).not.toContain('full report: ')
 })
