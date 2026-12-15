@@ -4,7 +4,7 @@ title: CLI shortcut verbs over transcript SQL (disk-only DuckDB) incl advisor it
 column: todo
 status: tasked
 created: 2026-12-15T10:57:31+0100
-updated: 2026-12-15T16:43:45+0100
+updated: 2026-12-15T17:31:07+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -35,3 +35,7 @@ SPEC STAGE 1 (2026-12-15, main agent): shared message loader + verb cost-by-proj
 ## Progress 2026-12-15
 
 Main-agent ruling on --account (reason: spec acceptance command --account ipazia must work, the account email local part is longer than the name): exact match on label, full email, local part or uuid first; else a unique prefix of one local part; an ambiguous prefix or no match exits 2. Provisional: owner may overrule; a prefix could pick another account, so the table header must print the resolved account.
+
+## Stage 1 status 2026-12-15
+
+Stage 1 accepted as PARTIAL (report reports_dev/stage1/20261215_stage1-report.md; suites worker-reported: costByProject 10, cliUsageContract 5, cliDispatch 40, autoSetup 131, costCli 5 passing, check-types 0; I did not rerun them). Real window 2026-12-08..11: named accounts partition 48260 calls with no loss or overlap. My boundary check at the 2026-12-10T07:45:01Z switch: ipazia after = 242 calls 63.55 usd, emanuele.sabetta after = 0; the 15 minutes before have no messages at all (unfiltered 0), so the before side is untested on real data. Line cap stays 64 MB (256 MB fails: could not allocate block of size 4.0 GiB, worker probe linecap-probe-out2.txt). OPEN: scanLines timing, lone CR test, per-file unreadableFiles instead of a whole-load throw, verb-level oversize skippedLines test, a real-data before-side boundary check. Then verbs 2 project-breakdown and 3 top-calls.
