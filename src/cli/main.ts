@@ -122,10 +122,25 @@ export const MANAGEMENT_VERBS: ReadonlySet<string> = new Set([
   'hook', 'gate', 'review-gate', 'review-supervisor', 'delegate-gate', 'statusline', 'statusline-history', 'get_account_status', 'disable', 'enable',
   'telemetry', 'setup', 'server', 'daemon', 'dashboard', 'cache-expired', 'cache-state', 'last-compact', 'verify-commit', 'pricing-sync',
   'budget', 'watch', 'heartbeat-cost', 'config', 'env', 'ctxmap', 'ctxvis', 'list',
-  'search', 'cost-by-day', 'advisor-cost', 'cost-by-project', 'model-headroom', 'hook-context-cost', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor',
+  'search', 'cost-by-day', 'advisor-cost', 'cost-by-project', 'model-headroom', 'hook-context-cost', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor', 'run_transcript_sql',
 ])
 
+// Verb help for run_transcript_sql (issue 56). Static text, no socket: like search, the verb is a management verb, so without its own
+// text a --help would print the global USAGE, which has no line for it.
+const TRANSCRIPT_SQL_USAGE = [
+  'agentlenspro run_transcript_sql [flags]',
+  '',
+  'Read-only DuckDB SQL over the Claude session .jsonl transcripts. Reads disk only, so it answers with the collector down.',
+  '  --preset NAME     a built-in query (omit --preset and --sql to list them)',
+  '  --sql "SELECT ..." one read-only SELECT or WITH over the view named transcripts',
+  '  --sessionId ID    query exactly this session transcript (the window does not apply)',
+  '  --window HOURS    only transcripts modified in the last HOURS hours (default 24)',
+  '  --limit N         row cap (default 50, hard maximum 2000)',
+  'exit: 0 = ok · 1 = the query returned an error · 64 = bad command line',
+].join('\n')
+
 export const LATENCY_EXEMPT: Readonly<Record<string, string>> = {
+  run_transcript_sql: 'an analysis verb: DuckDB scans the transcript files of a time window; asked deliberately, never per turn',
   'statusline-history': 'an investigation verb a human or agent invokes deliberately; it may legitimately scan a large sample store',
   get_account_status: '--all is file-backed and fast, but the singular form proxies to the server BY DESIGN (it needs live session accessors); a rotator calls it out of band, never per render',
   disable: 'one-shot operator action (arms the global brake) — a human waits for it',
@@ -183,7 +198,7 @@ export const DISPATCHED_VERBS: ReadonlySet<string> = new Set([
   'hook', 'gate', 'review-gate', 'review-supervisor', 'delegate-gate', 'statusline', 'statusline-history',
   'get_account_status', 'disable', 'enable', 'telemetry', 'setup', 'server', 'daemon', 'dashboard', 'cache-expired',
   'cache-state', 'last-compact', 'verify-commit', 'pricing-sync', 'model-headroom', 'hook-context-cost', 'search', 'cost-by-day', 'advisor-cost', 'cost-by-project', 'budget', 'watch',
-  'heartbeat-cost', 'config', 'store', 'env', 'ctxmap', 'ctxvis', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor',
+  'heartbeat-cost', 'config', 'store', 'env', 'ctxmap', 'ctxvis', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor', 'run_transcript_sql',
 ])
 
 /** Does this invocation go to the diagnostics surface (runDiagnosticsCli) — the only place a tool can refuse? */
@@ -269,6 +284,10 @@ async function cliMainBody(rawArgv: string[], startServer: () => Promise<unknown
     if (cmd === 'cost-by-day') return runCostByDayCli(['--help'])
     if (cmd === 'cost-by-project') return runCostByProjectCli(['--help'])
     if (cmd === 'advisor-cost') return runAdvisorCostCli(['--help'])
+    if (cmd === 'run_transcript_sql') {
+      console.log(TRANSCRIPT_SQL_USAGE)
+      return 0
+    }
     if (cmd && !cmd.startsWith('-') && !MANAGEMENT_VERBS.has(cmd)) {
       try {
         await runDiagnosticsCli(['help', cmd])
@@ -299,6 +318,10 @@ async function cliMainBody(rawArgv: string[], startServer: () => Promise<unknown
   if (cmd === 'help' && argv[1] === 'cost-by-day') return runCostByDayCli(['--help'])
   if (cmd === 'help' && argv[1] === 'advisor-cost') return runAdvisorCostCli(['--help'])
   if (cmd === 'help' && argv[1] === 'cost-by-project') return runCostByProjectCli(['--help'])
+  if (cmd === 'help' && argv[1] === 'run_transcript_sql') {
+    console.log(TRANSCRIPT_SQL_USAGE)
+    return 0
+  }
   if (cmd === 'help' && argv[1] !== undefined && MANAGEMENT_VERBS.has(argv[1])) {
     console.log(USAGE)
     return 0
@@ -357,6 +380,42 @@ async function cliMainBody(rawArgv: string[], startServer: () => Promise<unknown
       // Reads the sample store straight off disk (no server), because the moment someone asks what
       // burned the window is exactly when the server may be down.
       return runStatuslineHistoryCli(argv.slice(1))
+    case 'run_transcript_sql': {
+      // Disk only (issue 56): the CLI is a thin wrapper over DuckDB. It reads the transcript .jsonl files in-process and never
+      // calls the collector, so it answers while the server is down. It is the same runTranscriptSql the MCP tool calls. The
+      // imports are dynamic so the hot hook paths load neither DuckDB nor the flag helpers.
+      const { assertKnownFlags, flagValue } = await import('./argHelpers.js')
+      const { UsageError, EXIT } = await import('./cliErrors.js')
+      const { runTranscriptSql } = await import('../transcriptSql.js')
+      const tsqlArgv = argv.slice(1)
+      const TSQL_VALUED = new Set(['--preset', '--sql', '--sessionId', '--window', '--limit'])
+      try {
+        assertKnownFlags(tsqlArgv, TSQL_VALUED, TSQL_VALUED, 'agentlenspro run_transcript_sql --help')
+        const positive = (name: string): number | undefined => {
+          const v = flagValue(tsqlArgv, name, 'a positive number')
+          if (v === undefined) return undefined
+          const n = Number(v)
+          if (n > 0 && Number.isFinite(n)) return n
+          throw new UsageError(name + ' needs a positive number')
+        }
+        const result = await runTranscriptSql({
+          preset: flagValue(tsqlArgv, '--preset', 'a preset name'),
+          sql: flagValue(tsqlArgv, '--sql', 'a read-only SELECT'),
+          sessionId: flagValue(tsqlArgv, '--sessionId', 'a session id'),
+          windowHours: positive('--window'),
+          limit: positive('--limit'),
+        })
+        console.log(JSON.stringify(result, null, 2))
+        return result.error === undefined ? 0 : 1
+      } catch (e) {
+        if (e instanceof UsageError) {
+          console.error(e.message)
+          // EXIT.USAGE (64) is the house usage code (cliErrors.ts); 2 is EXIT.UNKNOWN, which a caller reads as 'cannot answer'.
+          return EXIT.USAGE
+        }
+        throw e
+      }
+    }
     case 'get_account_status':
       // Only the PLURAL form short-circuits the server. `--all` is assembled from files (the
       // account-state timeline + the per-account usage archive) plus one probe per owner-supplied long-lived key (src/longOAuthKeys.ts); it needs no server, and its whole audience is a rotator

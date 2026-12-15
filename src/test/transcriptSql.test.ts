@@ -49,6 +49,120 @@ function seedTree(root: string): { fresh: string; stale: string; sub: string } {
   return { fresh, stale, sub }
 }
 
+suite('run_transcript_sql CLI verb error result (issue 56)', () => {
+  test('an error result (unknown preset) prints the error in the JSON and exits 1', async () => {
+    const cfg = tmpProjects()
+    seedTree(path.join(cfg, 'projects'))
+    const { cliMain } = await import('../cli/main.js')
+    const savedCfg = process.env.CLAUDE_CONFIG_DIR
+    const origLog = console.log
+    const printed: string[] = []
+    process.env.CLAUDE_CONFIG_DIR = cfg
+    console.log = (...a: unknown[]) => { printed.push(a.map(String).join(' ')) }
+    let code = -1
+    try {
+      code = await cliMain(['run_transcript_sql', '--preset', 'nope'], async () => undefined, {
+        launchCheck: async () => null,
+        diagnostics: async () => { throw new Error('fell through to the server proxy') },
+      })
+    } finally {
+      console.log = origLog
+      if (savedCfg === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = savedCfg
+      fs.rmSync(cfg, { recursive: true, force: true })
+    }
+    assert.strictEqual(code, 1)
+    const result = JSON.parse(printed.join('\n')) as { error?: string }
+    assert.ok(result.error && result.error.includes('Unknown preset'))
+  })
+})
+
+// issue 56: the usage-error exit (64, EXIT.USAGE) of run_transcript_sql, reached without a server.
+suite('run_transcript_sql CLI verb usage (issue 56)', () => {
+  async function runVerb(args: string[]): Promise<{ code: number; out: string[]; err: string[] }> {
+    const { cliMain } = await import('../cli/main.js')
+    const out: string[] = []
+    const err: string[] = []
+    const origLog = console.log
+    const origErr = console.error
+    let started = false
+    let code = -1
+    console.log = (...a: unknown[]) => { out.push(a.map(String).join(' ')) }
+    console.error = (...a: unknown[]) => { err.push(a.map(String).join(' ')) }
+    try {
+      code = await cliMain(['run_transcript_sql', ...args], async () => { started = true }, {
+        launchCheck: async () => null,
+        diagnostics: async () => { throw new Error('fell through to the server proxy') },
+      })
+    } finally {
+      console.log = origLog
+      console.error = origErr
+    }
+    assert.strictEqual(started, false, 'the usage path must not start or reach the server')
+    return { code, out, err }
+  }
+  test('an unknown flag is a usage error: exit 64, the message names the flags on stderr, nothing on stdout', async () => {
+    const r = await runVerb(['--bogus'])
+    assert.strictEqual(r.code, 64)
+    assert.ok(r.err.join('\n').includes('--bogus'))
+    assert.ok(r.err.join('\n').includes('run_transcript_sql --help'), 'the message points at the verb help')
+    assert.deepStrictEqual(r.out, [])
+  })
+  test('a non-numeric --window is a usage error: exit 64, the reason on stderr, nothing on stdout', async () => {
+    const r = await runVerb(['--window', 'soon'])
+    assert.strictEqual(r.code, 64)
+    assert.ok(r.err.join('\n').includes('--window needs a positive number'))
+    assert.deepStrictEqual(r.out, [])
+  })
+  test('--help and -h print the verb text (every flag) and exit 0, without a server', async () => {
+    for (const argv of [['--help'], ['-h']]) {
+      const r = await runVerb(argv)
+      assert.strictEqual(r.code, 0)
+      const text = r.out.join('\n')
+      assert.ok(text.includes('agentlenspro run_transcript_sql [flags]'), 'the verb text, not the global USAGE')
+      for (const flag of ['--preset', '--sql', '--sessionId', '--window', '--limit']) assert.ok(text.includes(flag), flag)
+      assert.deepStrictEqual(r.err, [])
+    }
+  })
+})
+
+// issue 56: the verb answers with the collector unreachable. It is an in-process cliMain call, so it needs no bundle build.
+suite('run_transcript_sql CLI verb is disk-only (issue 56)', () => {
+  test('exit 0 and the fixture rows; the server path is never taken (launch and diagnostics stubbed to fail, started stays false)', async () => {
+    const cfg = tmpProjects()
+    seedTree(path.join(cfg, 'projects'))
+    const { cliMain } = await import('../cli/main.js')
+    const savedCfg = process.env.CLAUDE_CONFIG_DIR
+    const savedUrl = process.env.AGENTLENS_MCP_URL
+    const origLog = console.log
+    const printed: string[] = []
+    let started = false
+    let code = -1
+    process.env.CLAUDE_CONFIG_DIR = cfg
+    process.env.AGENTLENS_MCP_URL = 'http://127.0.0.1:1/mcp'
+    console.log = (...args: unknown[]) => { printed.push(args.map(String).join(' ')) }
+    try {
+      code = await cliMain(
+        ['run_transcript_sql', '--sql', 'SELECT type FROM transcripts', '--sessionId', 'sess-fresh'],
+        async () => { started = true },
+        { launchCheck: async () => null, diagnostics: async () => { throw new Error('fell through to the server proxy') } },
+      )
+    } finally {
+      console.log = origLog
+      if (savedCfg === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = savedCfg
+      if (savedUrl === undefined) delete process.env.AGENTLENS_MCP_URL
+      else process.env.AGENTLENS_MCP_URL = savedUrl
+      fs.rmSync(cfg, { recursive: true, force: true })
+    }
+    assert.strictEqual(code, 0)
+    assert.strictEqual(started, false, 'the verb must not start or reach the server')
+    const result = JSON.parse(printed.join('\n')) as { rowCount?: number; error?: string }
+    assert.strictEqual(result.error, undefined)
+    assert.strictEqual(result.rowCount, 2, 'one session transcript = one user record and one assistant record')
+  })
+})
+
 suite('runTranscriptSql — bounded DuckDB SQL over the transcripts (TRDD-YJQXLHPA)', () => {
   test('no preset/sql lists the frozen presets with honest coverage', async () => {
     const root = tmpProjects()
