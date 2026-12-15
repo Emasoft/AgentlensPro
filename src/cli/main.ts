@@ -46,6 +46,7 @@ import { runModelHeadroomCli } from './modelHeadroomCli'
 import { runVerifyCommitCli } from './verifyCommitCli'
 import { runPricingSyncCli } from './pricingSyncCli'
 import { runSearchCli, SEARCH_USAGE } from './searchCli'
+import { runCostByDayCli, runAdvisorCostCli } from './costCli'
 import { runHookContextCostCli } from './hookContextCostCli'
 import { runDiskSampleCli } from './diskSample'
 import { runDiskCli, runDiskWatchCli } from './diskCli'
@@ -120,7 +121,7 @@ export const MANAGEMENT_VERBS: ReadonlySet<string> = new Set([
   'hook', 'gate', 'review-gate', 'review-supervisor', 'delegate-gate', 'statusline', 'statusline-history', 'get_account_status', 'disable', 'enable',
   'telemetry', 'setup', 'server', 'daemon', 'dashboard', 'cache-expired', 'cache-state', 'last-compact', 'verify-commit', 'pricing-sync',
   'budget', 'watch', 'heartbeat-cost', 'config', 'env', 'ctxmap', 'ctxvis', 'list',
-  'search', 'model-headroom', 'hook-context-cost', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor',
+  'search', 'cost-by-day', 'advisor-cost', 'model-headroom', 'hook-context-cost', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor',
 ])
 
 export const LATENCY_EXEMPT: Readonly<Record<string, string>> = {
@@ -141,6 +142,8 @@ export const LATENCY_EXEMPT: Readonly<Record<string, string>> = {
   ctxmap: 'decomposes captured request bodies with real token counting — inherently slow, and asked once',
   ctxvis: 'SPAWNS an agent and measures two of its turns; it is the slowest verb we ship, deliberately',
   search: 'an investigation verb a human or agent invokes deliberately; DuckDB streams a possibly-60MB transcript',
+  'cost-by-day': 'an analysis verb: DuckDB scans the transcript files of a time window; asked deliberately, never per turn',
+  'advisor-cost': 'an analysis verb: same scan, advisor iterations only; asked deliberately',
   'review-gate': 'a Stop/SubagentStop hook that never touches the network — it reads a local transcript tail off disk, so the DROP-address hang this table guards against cannot occur here',
   'delegate-gate': 'a PreToolUse hook that never touches the network — it reads a local transcript tail off disk, same as review-gate',
   'review-supervisor': 'a UserPromptSubmit metahook over the review gate — reads a transcript tail and the settings cascade off disk, no network',
@@ -177,7 +180,7 @@ export interface CliMainDeps {
 export const DISPATCHED_VERBS: ReadonlySet<string> = new Set([
   'hook', 'gate', 'review-gate', 'review-supervisor', 'delegate-gate', 'statusline', 'statusline-history',
   'get_account_status', 'disable', 'enable', 'telemetry', 'setup', 'server', 'daemon', 'dashboard', 'cache-expired',
-  'cache-state', 'last-compact', 'verify-commit', 'pricing-sync', 'model-headroom', 'hook-context-cost', 'search', 'budget', 'watch',
+  'cache-state', 'last-compact', 'verify-commit', 'pricing-sync', 'model-headroom', 'hook-context-cost', 'search', 'cost-by-day', 'advisor-cost', 'budget', 'watch',
   'heartbeat-cost', 'config', 'store', 'env', 'ctxmap', 'ctxvis', 'disk-sample', 'disk', 'disk-watch', 'disk-monitor',
 ])
 
@@ -261,6 +264,8 @@ async function cliMainBody(rawArgv: string[], startServer: () => Promise<unknown
       console.log(SEARCH_USAGE)
       return 0
     }
+    if (cmd === 'cost-by-day') return runCostByDayCli(['--help'])
+    if (cmd === 'advisor-cost') return runAdvisorCostCli(['--help'])
     if (cmd && !cmd.startsWith('-') && !MANAGEMENT_VERBS.has(cmd)) {
       try {
         await runDiagnosticsCli(['help', cmd])
@@ -288,6 +293,8 @@ async function cliMainBody(rawArgv: string[], startServer: () => Promise<unknown
     console.log(SEARCH_USAGE)
     return 0
   }
+  if (cmd === 'help' && argv[1] === 'cost-by-day') return runCostByDayCli(['--help'])
+  if (cmd === 'help' && argv[1] === 'advisor-cost') return runAdvisorCostCli(['--help'])
   if (cmd === 'help' && argv[1] !== undefined && MANAGEMENT_VERBS.has(argv[1])) {
     console.log(USAGE)
     return 0
@@ -429,6 +436,12 @@ async function cliMainBody(rawArgv: string[], startServer: () => Promise<unknown
       // Grep a session's transcript jsonl (tool outputs, agent responses) via DuckDB's streaming
       // NDJSON reader (TRDD-P31SWA8I). Disk-only — works with the server down, like its siblings.
       return runSearchCli(argv.slice(1))
+    case 'cost-by-day':
+      // Disk-only, works with the server down, like its siblings.
+      return runCostByDayCli(argv.slice(1))
+    case 'advisor-cost':
+      // Disk-only, works with the server down, like its siblings.
+      return runAdvisorCostCli(argv.slice(1))
     case 'budget':
       // "Will the rate-limit window outlast this run?" — the preflight + self-updating abort
       // watch for any timed batch. Its exit code IS the interface (0 go / 1 abort / 2 cannot

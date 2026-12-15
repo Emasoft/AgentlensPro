@@ -229,11 +229,11 @@ function renderText(verb: Verb, aggs: Agg[], totals: Agg, files: number, skipped
 }
 
 function renderJson(verb: Verb, aggs: Agg[], totals: Agg, files: number, skipped: number, unpriced: number): string {
-  const cents = (n: number): number => Number(n.toFixed(2))
+  const micro = (n: number): number => Number(n.toFixed(6))
   const row = (a: Agg): Record<string, string | number> => verb === 'cost-by-day'
     ? { group: a.group, calls: a.calls, input: a.input, cacheRead: a.cacheRead, cacheWrite5m: a.cacheWrite5m,
-      cacheWrite1h: a.cacheWrite1h, output: a.output, usd: cents(a.usd), advisor_usd: cents(a.advisorUsd), total_usd: cents(a.usd + a.advisorUsd) }
-    : { group: a.group, calls: a.calls, input: a.input, output: a.output, usd: cents(a.usd) }
+      cacheWrite1h: a.cacheWrite1h, output: a.output, usd: micro(a.usd), advisor_usd: micro(a.advisorUsd), total_usd: micro(a.usd + a.advisorUsd) }
+    : { group: a.group, calls: a.calls, input: a.input, output: a.output, usd: micro(a.usd) }
   const doc = { rows: aggs.map(row), totals: row(totals), files, skippedLines: skipped, unpricedCalls: unpriced }
   return `${JSON.stringify(doc, null, 2)}\n`
 }
@@ -247,7 +247,7 @@ async function runUsageVerb(argv: string[], verb: Verb): Promise<number> {
   try {
     assertKnownFlags(argv, KNOWN, VALUED, `agentlenspro ${verb} --help`)
     if (argv.includes('--help') || argv.includes('-h')) {
-      process.stdout.write(`${verb === 'cost-by-day' ? COST_BY_DAY_USAGE : ADVISOR_COST_USAGE}\n`)
+      console.log(`${verb === 'cost-by-day' ? COST_BY_DAY_USAGE : ADVISOR_COST_USAGE}`)
       return 0
     }
     for (let i = 0; i < argv.length; i++) {

@@ -105,6 +105,14 @@ usage:
                                               --project DIR searches another project; --session narrows to
                                               one session; --show SESSION:LINE prints one entry. Matches on
                                               stdout, coverage on stderr. All flags: agentlenspro search --help
+  agentlenspro cost-by-day [--since T] [--until T] [--project DIR|--all-projects] [--group-by G] [--json] [--out FILE]
+                                              token use and cost of the Claude transcripts at today's rates, grouped by
+                                              day (default), model, kind, source or total; default window: the last 7 days.
+                                              Off disk, works with the server down. All flags: agentlenspro cost-by-day --help
+  agentlenspro advisor-cost [--since T] [--until T] [--project DIR|--all-projects] [--group-by G] [--json] [--out FILE]
+                                              cost of the advisor calls alone (usage.iterations advisor_message entries), same
+                                              scope and flags as cost-by-day. Off disk, works with the server down.
+                                              All flags: agentlenspro advisor-cost --help
   agentlenspro budget --minutes N [--watch [SEC]] [--with-risks] [--window 5h|7d|binding]
                                               will the rate-limit window OUTLAST a timed run? Preflight
                                               once, or --watch the whole batch: the minutes still to go
