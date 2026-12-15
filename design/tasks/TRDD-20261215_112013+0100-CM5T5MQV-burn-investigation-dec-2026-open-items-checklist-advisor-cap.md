@@ -4,7 +4,7 @@ title: Burn investigation Dec 2026 - open items checklist (advisor, caps, sonnet
 column: dev
 status: tasked
 created: 2026-12-15T11:20:13+0100
-updated: 2026-12-15T15:07:45+0100
+updated: 2026-12-15T17:58:19+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: audit
@@ -54,3 +54,7 @@ Evidence: reports_dev/burn-investigation/q8-q13, reports_dev/cli-sql-shortcuts/
 2026-12-15 item 6 (model opus on sonnet-worker): worker scan found no hook with updatedInput that sets model; only unconfirmed candidate is the tokensaver spawn router (code read only, router state and first probe spawn not read); fork inheritance (CLAUDE_CODE_FORK_SUBAGENT=1) not yet checked; fable-advisor plugin uninstalled by user. Report: reports_dev/burn-investigation/20261215_model-injector-scan.md
 2026-12-15 query fix: QUALIFY row-pick (one arbitrary streamed row per message) made by-tool splits nondeterministic and wrong (text-only 2095 turns vs 350 correct). Rewritten as per-message GROUP BY (reports_dev/burn-investigation/xcheck/). SVG-BBOX ipazia cross-checked vs TS costCli: 4477 calls and all 5 token sums equal, usd 336.68 vs 338.05 (Haiku step only), advisor 74 calls 208.95 equal. Earlier by-tool figures withdrawn. Report: reports_dev/burn-investigation/20261215_svg-bbox-breakdown-verified.md
 2026-12-15 item 6 wording correction: the injector scan is a narrowed search, not a full negative; fork inheritance is a deliberate cache saving (user) and the parent model on Dec 11 was Sonnet per the router-state worker; setter of model opus still unidentified; open: Dec 11 content of sonnet-worker.md, tool_use inputs of 3 launches.
+
+## Burn check 2026-12-15 evening
+
+Scratch cost-by-project/cost-by-day bundle (src of this repo, list prices) since 09:19:20Z, all projects: 2039 message calls, total 142.79 usd (messages 101.41 + advisor 41.39). Project split: AgentlensPro 84.09 (58.9 percent), mods-claude-auto-allow 58.70 (41.1 percent). By kind: sub 91.82 (64 percent, advisor 34.98 of it), main 51.05. By model: sonnet-5-5 52.55, fable advisor 41.39, haiku-5-5 24.51, opus-5-5 24.42. AgentlensPro by kind: main 36.47, sub 47.92 (haiku workers 24.53, fable advisor 16.45, opus mods agent 6.44). mods-claude-auto-allow: fable advisor 24.93 of 58.88, opus 18.15, sonnet 15.80; its sub 302 calls 44.10. Reading: the advisor is billed on subagent calls too and is the largest controllable item (29 percent); worker handback loops under harness review add haiku calls. Not shown: which subagents called the advisor, and the mapping to the 8 percent weekly figure (cap value unverified).
