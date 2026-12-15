@@ -14,7 +14,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import { allTranscriptFiles, isoArg } from './costCli'
-import { loadMessageCalls } from './messageCalls'
+import { loadMessageCallsWithStats } from './messageCalls'
 import type { MessageCall } from './messageCalls'
 import { loadUsageRows } from './transcriptUsage'
 import type { UsageRow } from './transcriptUsage'
@@ -43,7 +43,7 @@ scope:
   --all-projects       every project under the Claude projects folders (the default; accepted so the scope is explicit)
   --account NAME       keep only the messages made while NAME was the account in the account-state timeline
                        (read only, ~/.agentlens/account-state.ndjson). NAME matches the account email, the part of the
-                       email before @, or the account uuid, case-insensitively; failing that, any email that contains NAME. Exit 2 when the timeline is missing,
+                       email before @, or the account uuid, case-insensitively. Exit 2 when the timeline is missing,
                        when NAME matches no account, or when it matches two. The table then gets an account column.
 output:
   --group-by project   the only grouping (default)
@@ -79,19 +79,18 @@ function accountKey(r: AccountStateRecord): string {
   return r.accountId ?? r.email ?? ''
 }
 
-/** NAME matches the email, the part of the email before @, or the uuid, case-insensitively. */
+/** NAME equals the account name: the email local part before @, or the label when the timeline has one. Exact, case-insensitive. */
 function nameMatches(r: AccountStateRecord, name: string): boolean {
   const n = name.toLowerCase()
-  const email = (r.email ?? '').toLowerCase()
-  return email === n || email.split('@')[0] === n || (r.accountId ?? '').toLowerCase() === n
+  const label = (r as AccountStateRecord & { label?: string }).label
+  const local = (r.email ?? '').toLowerCase().split('@')[0]
+  return local === n || (typeof label === 'string' && label.toLowerCase() === n)
 }
 
-/** The one account key NAME selects: an exact match (email, the part of the email before @, or the uuid) first; when none, any
- *  email that contains NAME. A name that selects none or two accounts is a usage error; no address is printed. */
+/** The one account key NAME selects: the email, the part of the email before @, or the uuid, case-insensitively. No match, or two
+ *  matches, is a usage error; no address is printed. */
 function resolveAccount(timeline: AccountStateRecord[], name: string): string {
-  const exact = timeline.filter(r => nameMatches(r, name))
-  const wanted = exact.length > 0 ? exact : timeline.filter(r => (r.email ?? '').toLowerCase().includes(name.toLowerCase()))
-  const keys = new Set(wanted.map(accountKey))
+  const keys = new Set(timeline.filter(r => nameMatches(r, name)).map(accountKey))
   if (keys.size === 0) throw new UsageError(`--account "${name}" matches no account in the account-state timeline`)
   if (keys.size > 1) throw new UsageError(`--account "${name}" matches ${keys.size} accounts; give the full email or the account uuid`)
   return [...keys][0]
@@ -303,7 +302,8 @@ export async function runCostByProjectCli(argv: string[]): Promise<number> {
       emit('no transcripts found\n', out)
       return 0
     }
-    const calls = await loadMessageCalls({ files, sinceIso, untilIso })
+    const load = await loadMessageCallsWithStats({ files, sinceIso, untilIso })
+    const calls = load.calls
     let kept: MessageCall[] = calls
     let windows: Span[] = [{ fromMs: sinceMs, toMs: untilMs }]
     if (accountKeyWanted !== undefined) {
@@ -317,15 +317,15 @@ export async function runCostByProjectCli(argv: string[]): Promise<number> {
     // No span of the account in the window: one empty window still gives skippedLines (it counts whole files), with no advisor rows.
     const usageWindows = windows.length > 0 ? windows : [{ fromMs: sinceMs, toMs: sinceMs }]
     const advisorRows: UsageRow[] = []
-    let skippedLines = 0
+    const skippedLines = load.tornLines
     let unpricedCalls = 0
-    for (const [idx, w] of usageWindows.entries()) {
+    for (const w of usageWindows) {
       const usage = await loadUsageRows({
         files,
         sinceIso: iso(w.fromMs),
         untilIso: Number.isFinite(w.toMs) ? iso(w.toMs) : undefined,
       })
-      if (idx === 0) skippedLines = usage.skippedLines
+      // skippedLines is the torn-line count of the message pass (same scan as the numbering)
       unpricedCalls += usage.unpricedCalls
       advisorRows.push(...usage.rows.filter(r => r.source === 'advisor'))
     }

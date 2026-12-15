@@ -2,11 +2,14 @@
 //
 // WHY one record per message key (filename, message.id, requestId): Claude Code writes one API message as several
 // assistant rows that share these ids, each row carrying the usage known so far. The usage of the message is the MAX of
-// each token column over its rows, so the message is counted once. No row is picked by ordering: a later row can
-// carry zeros, and a partial row can carry the first output count only.
+// each token column over its rows, so the message is counted once. No row is picked by ordering.
 //
-// WHY the line numbers: a row_number over one file (see messageSql). KNOWN DEFECT (report 3.1): read_json drops unparseable lines, so
-// firstLine/lastLine can drift after such a line; they are not yet reliable.
+// WHY the line numbers: read_csv with one raw column returns one row per physical line. A blank line is a NULL row and a
+// torn line is a row without JSON; both are counted, so row_number() over one file is the physical line number.
+// Measured on fixtures: reports_dev/stage1/readers-out.txt and linecase-out2.txt. read_ndjson_objects and read_json drop a
+// blank line, so they are not used for numbering.
+//
+// WHY the torn and blank counts come from the same scan: skippedLines and the numbering cannot disagree.
 //
 // WHY no advisor calls here: an advisor_message is an iteration inside usage.iterations of its message and is priced in
 // transcriptUsage.ts (source advisor). The filters below are the same as transcriptUsage.ts, so the message usd agree.
@@ -14,7 +17,7 @@
 import * as path from 'path'
 import { openDuck } from './searchCli'
 import { sq, sqPath } from '../duckPath'
-import { MAX_OBJECT_SIZE } from '../ndjsonDuck'
+// the csv line cap of scanSql is 64 MB (MAX_OBJECT_SIZE of ndjsonDuck would allocate 4 GiB per scan)
 import { calcTokenCostUsd, lookupRates } from '../shared/pricing'
 
 export interface MessageCall {
@@ -33,7 +36,7 @@ export interface MessageCall {
   cacheWrite5m: number
   cacheWrite1h: number
   output: number
-  /** tool_use block names of the message, in file order. */
+  /** names of the tool_use blocks of the message, in file order (server_tool_use blocks are not included). */
   tools: string[]
   usd: number
   /** false when the model has no rate in the shared table: usd is 0 and the call is counted as unpriced. */
@@ -48,6 +51,13 @@ export interface MessageOpts {
   untilIso?: string
 }
 
+/** Per-file totals of one load: the messages, and the torn and blank physical lines counted in the same scan as the numbering. */
+export interface MessageLoad {
+  calls: MessageCall[]
+  tornLines: number
+  blankLines: number
+}
+
 /** The project slug of a transcript: `<slug>/<file>.jsonl`, or `<slug>/<session>/subagents/<file>.jsonl`. Must agree with SLUG_SQL. */
 export function slugOf(file: string): string {
   const dir = path.dirname(file)
@@ -55,48 +65,63 @@ export function slugOf(file: string): string {
   return path.basename(base)
 }
 
-/** The same slug in SQL, over the `filename` column of a read_ndjson_objects scan. Must agree with slugOf. */
-export const SLUG_SQL = `CASE WHEN filename LIKE '%/subagents/%'
-    THEN regexp_extract(filename, '([^/]+)/[^/]+/subagents/[^/]+$', 1)
-    ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1) END`
-
 /** The project name: the slug without the git worktree suffix (a worktree is not a project of its own). */
 export function projectName(slug: string): string {
   return slug.replace(/(-{1,2}claude-worktrees-|-{2}worktrees-).*$/, '') || '(unknown)'
 }
 
-/** One file per query, read with the same typed read_json as transcriptUsage.ts. Known defect (report 3.1): read_json drops unparseable lines, so the
- *  physical line number). The scalars of each line are projected before the window; the physical line number is a row_number
- *  over that one file. */
+/** The same slug in SQL, over the `filename` column of a scan. Must agree with slugOf. */
+export const SLUG_SQL = `CASE WHEN filename LIKE '%/subagents/%'
+    THEN regexp_extract(filename, '([^/]+)/[^/]+/subagents/[^/]+$', 1)
+    ELSE regexp_extract(filename, '([^/]+)/[^/]+$', 1) END`
+
+/** The raw scan of one file: one row per physical line (see the header). Each line is parsed once into a struct (json_transform). */
+function scanSql(file: string): string {
+  const struct = '{"type":"VARCHAR","timestamp":"VARCHAR","requestId":"VARCHAR","message":{"id":"VARCHAR","model":"VARCHAR","content":[{"type":"VARCHAR","name":"VARCHAR"}],"usage":{"input_tokens":"BIGINT","output_tokens":"BIGINT","cache_read_input_tokens":"BIGINT","cache_creation_input_tokens":"BIGINT","cache_creation":{"ephemeral_1h_input_tokens":"BIGINT"}}}}'
+  return `WITH raw AS (
+  SELECT filename, line, TRY_CAST(line AS JSON) AS j
+  FROM read_csv(${sqPath(file)}, header=false, columns={'line':'VARCHAR'}, delim=chr(31), quote='', escape='', auto_detect=false, ignore_errors=true, filename=true, maximum_line_size=67108864)
+),
+scal AS (
+  SELECT filename,
+    json_transform(j, '${struct}') AS m,
+    (j IS NULL AND (line IS NULL OR trim(line) = '')) AS isBlank,
+    (j IS NULL AND NOT (line IS NULL OR trim(line) = '')) AS isTorn
+  FROM raw
+)`
+}
+
+/** Torn (non-blank, no JSON) and blank physical lines of one file, from the same scan as the numbering. */
+function statsSql(file: string): string {
+  return `${scanSql(file)}
+SELECT sum(CASE WHEN isTorn THEN 1 ELSE 0 END)::BIGINT AS tornN, sum(CASE WHEN isBlank THEN 1 ELSE 0 END)::BIGINT AS blankN FROM scal`
+}
+
+/** The message rows of one file. The physical line number is row_number() over the raw scan; scalars are projected before the window. */
 function messageSql(file: string, opts: MessageOpts): string {
   const window = [
     opts.sinceIso !== undefined ? `AND CAST(tsRaw AS TIMESTAMPTZ) >= CAST(${sq(opts.sinceIso)} AS TIMESTAMPTZ)` : '',
     opts.untilIso !== undefined ? `AND CAST(tsRaw AS TIMESTAMPTZ) < CAST(${sq(opts.untilIso)} AS TIMESTAMPTZ)` : '',
   ].filter(s => s !== '').join('\n    ')
-  return `WITH scal AS (
-  SELECT filename,
-    type AS typ,
-    "timestamp" AS tsRaw,
-    coalesce(requestId, '') AS rid,
-    coalesce(json_extract_string(message, '$.id'), '') AS mid,
-    json_extract_string(message, '$.model') AS model,
-    json_extract_string(message, '$.usage.output_tokens') AS outRaw,
-    coalesce(TRY_CAST(json_extract_string(message, '$.usage.output_tokens') AS BIGINT), 0) AS outTok,
-    coalesce(TRY_CAST(json_extract_string(message, '$.usage.input_tokens') AS BIGINT), 0) AS inTok,
-    coalesce(TRY_CAST(json_extract_string(message, '$.usage.cache_read_input_tokens') AS BIGINT), 0) AS crTok,
-    coalesce(TRY_CAST(json_extract_string(message, '$.usage.cache_creation.ephemeral_1h_input_tokens') AS BIGINT), 0) AS cw1Tok,
-    coalesce(TRY_CAST(json_extract_string(message, '$.usage.cache_creation_input_tokens') AS BIGINT), 0) AS cwAllTok,
-    CASE WHEN type = 'assistant' AND json_type(message, '$.content') = 'ARRAY'
-      THEN to_json(list_transform(
-        list_filter(CAST(json_extract(message, '$.content') AS JSON[]), x -> json_extract_string(x, '$.type') = 'tool_use'),
-        x -> json_extract_string(x, '$.name')))
-      ELSE CAST('[]' AS JSON) END AS tools
-  FROM read_json(${sqPath(file)}, format='newline_delimited',
-      columns={type:'VARCHAR', timestamp:'VARCHAR', requestId:'VARCHAR', message:'JSON'},
-      maximum_object_size=${MAX_OBJECT_SIZE}, ignore_errors=true, filename=true)
-),
+  return `${scanSql(file)},
 numbered AS (
   SELECT row_number() OVER () AS lineNo, * FROM scal
+),
+flat AS (
+  SELECT filename, lineNo,
+    m."type" AS typ,
+    m."timestamp" AS tsRaw,
+    coalesce(m.requestId, '') AS rid,
+    coalesce(m.message.id, '') AS mid,
+    m.message.model AS model,
+    m.message.usage.output_tokens AS outRaw,
+    coalesce(m.message.usage.output_tokens, 0) AS outTok,
+    coalesce(m.message.usage.input_tokens, 0) AS inTok,
+    coalesce(m.message.usage.cache_read_input_tokens, 0) AS crTok,
+    coalesce(m.message.usage.cache_creation.ephemeral_1h_input_tokens, 0) AS cw1Tok,
+    coalesce(m.message.usage.cache_creation_input_tokens, 0) AS cwAllTok,
+    list_transform(list_filter(m.message.content, x -> x."type" = 'tool_use'), x -> x.name) AS tools
+  FROM numbered
 )
 SELECT filename, mid, rid,
   max(model) AS model,
@@ -109,7 +134,7 @@ SELECT filename, mid, rid,
   max(cwAllTok) AS cwAllTok,
   max(outTok) AS outTok,
   to_json(list(tools ORDER BY lineNo)) AS toolLists
-FROM numbered
+FROM flat
 WHERE typ = 'assistant'
   AND outRaw IS NOT NULL
   AND model LIKE 'claude-%'
@@ -128,7 +153,7 @@ function toCall(r: Record<string, unknown>): MessageCall {
   const priced = lookupRates(model) !== null
   // Same call as transcriptUsage.ts: the 5m and 1h write split, no atIso (today's rate).
   const usd = priced ? calcTokenCostUsd(input, cacheRead, cw5 + cw1, output, model, cw1) : 0
-  const tools = (JSON.parse(String(r.toolLists)) as string[][]).flat()
+  const tools = (JSON.parse(String(r.toolLists)) as unknown[]).flat().filter((x): x is string => typeof x === 'string')
   return {
     file,
     project: projectName(slugOf(file)),
@@ -149,23 +174,28 @@ function toCall(r: Record<string, unknown>): MessageCall {
   }
 }
 
-/** Loads one record per API message of the given transcripts, priced. No server: DuckDB in-process.
- *  One fresh DuckDB instance per file, one thread: the physical line numbers need a window over a whole file, and the memory of
- *  a scan is not given back between queries of one instance (one instance for all files ran out of memory on a week of
- *  transcripts, 5.5 GB of JSONL). One thread keeps the file read in order, so the row_number is the physical line. */
-export async function loadMessageCalls(opts: MessageOpts): Promise<MessageCall[]> {
-  const calls: MessageCall[] = []
+/** Loads one record per API message of the given transcripts, priced, plus the torn and blank line counts of the same files.
+ *  No server: DuckDB in-process, one fresh instance and one thread per file (one instance for all files ran out of memory). */
+export async function loadMessageCallsWithStats(opts: MessageOpts): Promise<MessageLoad> {
+  const out: MessageLoad = { calls: [], tornLines: 0, blankLines: 0 }
   for (const file of opts.files) {
     const { inst, con } = await openDuck()
     try {
       await con.run('SET threads = 1')
-      // insertion order is kept (DuckDB default): the row_number in messageSql must follow the file order
+      const stats = (await con.runAndReadAll(statsSql(file))).getRowObjects()[0] as Record<string, unknown>
+      out.tornLines += Number(stats.tornN ?? 0)
+      out.blankLines += Number(stats.blankN ?? 0)
       const rows = (await con.runAndReadAll(messageSql(file, opts))).getRowObjects()
-      for (const r of rows) calls.push(toCall(r as Record<string, unknown>))
+      for (const r of rows) out.calls.push(toCall(r as Record<string, unknown>))
     } finally {
       con.closeSync()
       inst.closeSync()
     }
   }
-  return calls
+  return out
+}
+
+/** The message records only (see loadMessageCallsWithStats). */
+export async function loadMessageCalls(opts: MessageOpts): Promise<MessageCall[]> {
+  return (await loadMessageCallsWithStats(opts)).calls
 }
