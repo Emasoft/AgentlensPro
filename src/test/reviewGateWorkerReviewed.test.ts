@@ -145,6 +145,7 @@ suite('reviewGate — a reviewed worker write does not re-arm at a later notific
     const refusal = JSON.stringify({ type: 'user', timestamp: TR, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_R', is_error: true, content: 'PreToolUse:Agent hook error: denied' }] } })
     const result = scanTranscriptLines([refusedSpawn, refusal])
     assert.strictEqual(result.roles.review, -1)
+    assert.strictEqual(scanTranscriptLines([refusedSpawn]).roles.review, 0)
   })
 
   test('a reviewed return covers nothing when the sidecars are only candidates by spawn id', () => {

@@ -382,6 +382,7 @@ suite('TRDD-IB3SE3R5 R1: the actions array (tool, argv, target, class)', () => {
 
   test('fastedit create takes its target after the value of --content-file, not the temp file (issue 45)', () => {
     assert.deepStrictEqual(commandActions('fastedit create --content-file /tmp/abc.XYZ123 src/n.ts', CWD)[0].target, { path: 'src/n.ts' })
+    assert.deepStrictEqual(commandActions('fastedit create src/n.ts --content-file /tmp/x', CWD)[0].target, { path: 'src/n.ts' })
   })
 
   test('tool_use blocks: an edit is work with its path, a scratch edit and a read are nothing, a decision carries its input as key=value argv', () => {
