@@ -289,11 +289,11 @@ suite('cost-by-project — one message counted once, percent, HTML, usage errors
       const now = Date.now()
       const logFile = path.join(tmp, 'account-state.ndjson')
       const labelled = JSON.stringify({ ts: now - 3 * 3600e3, accountId: 'acc-alice', email: 'alice@example.com', label: 'work', mode: 'subscription', plan: 'Max 5x', authRegime: 'subscription', ttlMinutes: 60, ttlSource: 'doc-matrix' })
-      fs.writeFileSync(logFile, [labelled, accountRecord(now - 3600e3, 'acc-bobby', 'bobby@example.com'), accountRecord(now - 20 * 60e3, 'acc-alfred', 'alfred@example.com')].join('\\n') + '\\n')
+      fs.writeFileSync(logFile, [labelled, accountRecord(now - 3600e3, 'acc-bobby', 'bobby@example.com'), accountRecord(now - 20 * 60e3, 'acc-alfred', 'alfred@example.com')].join('\n') + '\n')
       for (const [slug, at, id] of [[ALPHA, now - 2 * 3600e3, 'msg_alice'], [BETA, now - 30 * 60e3, 'msg_bobby']] as Array<[string, number, string]>) {
         const folder = path.join(tmp, 'claude', 'projects', slug)
         fs.mkdirSync(folder, { recursive: true })
-        fs.writeFileSync(path.join(folder, 's1.jsonl'), JSON.stringify(callAt(new Date(at).toISOString(), id, 'req_' + id, USAGE)) + '\\n')
+        fs.writeFileSync(path.join(folder, 's1.jsonl'), JSON.stringify(callAt(new Date(at).toISOString(), id, 'req_' + id, USAGE)) + '\n')
       }
       process.env['AGENTLENS_ACCOUNT_STATE_LOG'] = logFile
       process.env['CLAUDE_CONFIG_DIR'] = path.join(tmp, 'claude')
@@ -323,7 +323,7 @@ suite('cost-by-project — one message counted once, percent, HTML, usage errors
       const user = JSON.stringify({ type: 'user', timestamp: AT, message: { role: 'user', content: 'x'.repeat(3000) } })
       const msg = JSON.stringify(call('msg_long', 'req_long', USAGE))
       const file = path.join(dir, 's1.jsonl')
-      fs.writeFileSync(file, [user, msg, ''].join('\\n'))
+      fs.writeFileSync(file, [user, msg, ''].join('\n'))
       const load = await loadMessageCallsWithStats({ files: [file], sinceIso: SINCE, untilIso: UNTIL, maxLineBytes: 1024 })
       assert.strictEqual(load.oversizeLines, 1, 'the line over the cap is counted')
       assert.strictEqual(load.tornLines, 0, 'it is not a torn line')
