@@ -4,7 +4,7 @@ title: Burn investigation Dec 2026 - open items checklist (advisor, caps, sonnet
 column: dev
 status: tasked
 created: 2026-12-15T11:20:13+0100
-updated: 2026-12-15T11:26:36+0100
+updated: 2026-12-15T11:36:41+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: audit
@@ -32,7 +32,7 @@ Owner order 2026-12-15 (verbatim): continue the investigation and keep track of 
 - [ ] 6. Opus-resolved sonnet-worker mechanism: older fable-advisor versions 1.12-1.15 pre_agent, CLAUDE_CODE_FORK_SUBAGENT, gate --stamp output, Claude Code 2.1.339 behavior; compare meta fields of Opus runs vs Sonnet runs
 - [ ] 7. Cumulative cost timeline per account: at what cumulative cost did each window hit 100 percent
 - [ ] 8. Heartbeat cost: 508 USD (about 12 percent) in ipazia window; cadence and context size per fire
-- [ ] 9. Rerun non-advisor shares on one boundary (16:00Z) and state the earlier 2.9k bounds from its own SQL
+- [x] 9. Rerun non-advisor shares on one boundary (16:00Z) and state the earlier 2.9k bounds from its own SQL
 - [ ] 10. Update card 8PBKEEBC STATE and the memory note with final findings (note already marked superseded in part)
 - [ ] 11. File Emasoft/AgentlensPro issue: investigate_burn, get_cost_rollup and other cost views ignore usage.iterations advisor_message
 - [ ] 12. Report fable-advisor behaviors to the owner (plugin not Emasoft-owned: no upstream post)
