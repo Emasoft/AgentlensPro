@@ -77,6 +77,10 @@ fn start(tag: &str) -> (Child, std::path::PathBuf, u16) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if TcpStream::connect(("127.0.0.1", otlp)).is_ok() {
+            // The 5 s flush interval fires its FIRST tick immediately, but only once its task is scheduled, which
+            // on a slow runner can be after the port accepts. Let it pass over an empty buffer before a test
+            // posts, or that tick flushes the span and reads as a per-payload flush (issue 55).
+            std::thread::sleep(Duration::from_secs(1));
             return (child, data_dir, otlp);
         }
         std::thread::sleep(Duration::from_millis(50));
