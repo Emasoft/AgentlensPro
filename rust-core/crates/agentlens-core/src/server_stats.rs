@@ -71,6 +71,20 @@ fn mcp_port_from_env(raw: Option<&str>) -> u16 {
     raw.and_then(|s| s.trim().parse().ok()).filter(|p| *p > 0).unwrap_or(4316)
 }
 
+#[test]
+fn mcp_port_from_env_matches_envport_rule() {
+    for (raw, want) in [
+        (Some("0"), 4316),
+        (Some(""), 4316),
+        (Some("0x50"), 4316),
+        (Some("+8080"), 8080),
+        (Some(" 8080 "), 8080),
+        (Some("65536"), 4316),
+    ] {
+        assert_eq!(mcp_port_from_env(raw), want, "MCP_PORT={raw:?}");
+    }
+}
+
 /// `package.json` `version`, resolved once — the build that is answering (server.ts
 /// SERVER_VERSION). Embedded at compile time: the binary cannot read the repo at run time.
 pub fn package_version() -> &'static str {
