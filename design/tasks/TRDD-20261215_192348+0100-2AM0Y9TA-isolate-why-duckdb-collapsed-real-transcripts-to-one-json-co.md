@@ -1,10 +1,10 @@
 ---
 trdd-id: 2AM0Y9TA
 title: Isolate why DuckDB collapsed real transcripts to one json column - the 200-key cause of 5F1AUV0B is not established
-column: todo
+column: dev
 status: tasked
 created: 2026-12-15T19:23:48+0100
-updated: 2026-12-15T19:23:48+0100
+updated: 2026-12-16T06:31:35+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
