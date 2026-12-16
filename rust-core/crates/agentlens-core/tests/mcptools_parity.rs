@@ -248,6 +248,19 @@ fn the_empty_result_message_is_scoped_to_an_actual_filter() {
     assert_eq!(keys(&none), vec!["message"], "{none}");
 }
 
+/// Issue 57: no captured window must read as BLIND, and a captured one must not.
+#[test]
+fn window_tools_say_blind_only_when_no_window_was_captured() {
+    let empty = serde_json::json!({ "accountWindows": [], "window": {} });
+    let seen = serde_json::json!({ "accountWindows": [{ "accountUuid": "a1" }], "window": {} });
+    for (burn, blind) in [(&empty, true), (&seen, false)] {
+        let budget = agentlens_core::mcp_tools::get_window_budget(Some(burn), None, None);
+        let status = agentlens_core::mcp_tools::get_account_status(None, Some(burn), None, None);
+        assert_eq!(budget.get("blind").is_some(), blind, "get_window_budget: {budget}");
+        assert_eq!(status.get("blind").is_some(), blind, "get_account_status: {status}");
+    }
+}
+
 /// `get_lifecycle_events` exists as a shaper for ONE reason: the note. An empty `events` list is
 /// ambiguous on its own — it reads identically whether nothing happened or the hooks were never
 /// installed — so the payload must say which, and the note text is a wire contract shared with the
