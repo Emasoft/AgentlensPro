@@ -182,10 +182,10 @@ export async function runTranscriptSql(opts: RunTranscriptSqlOptions = {}): Prom
   try {
     // Paths come from OUR directory walk (never from the caller); the quote-escape is belt-and-braces.
     const list = files.map((f) => `'${f.path.replace(/'/g, "''")}'`).join(',')
-    // map_inference_threshold=-1 (measured 2026-12-15, TRDD-5F1AUV0B): with DuckDB's default map inference, 2 of 10 recent real
-    // transcripts (49.9 MB and 411 MB) collapsed to one opaque 'json' column, so the view lost every column and the probe
-    // below failed. Turning map inference off gave 167 columns and all 20,860 rows typed on the 49.9 MB file. The exact
-    // trigger is NOT isolated: a bisect broke at line 484 of that file, and a threshold of 100000 did not help.
+    // map_inference_threshold=-1: with DuckDB's default map inference, real transcripts collapse to one opaque 'json' column
+    // and the view loses every column. DuckDB reads an object as a MAP when the average share of records that carry each
+    // key is below field_appearance_threshold (default 0.1), so one rare new key can flip a file (measured 2026-12-16 on a
+    // real 484-line prefix: 0.10117 typed, 0.09999 collapsed; TRDD-2AM0Y9TA). Raising the key-count threshold does not help.
     await con.run(
       `CREATE VIEW transcripts AS SELECT * FROM read_ndjson_auto([${list}], ` +
       `union_by_name=true, ignore_errors=true, filename=true, maximum_object_size=${MAX_OBJECT_SIZE}, map_inference_threshold=-1)`,
