@@ -1465,7 +1465,7 @@ const stepOtel: StepDef = {
   },
 }
 
-const stepOldPackage: StepDef = {
+export const stepOldPackage: StepDef = {
   name: 'old-package',
   async run(ctx) {
     // agentlens-dashboard is the pre-fork generation; its resident server would fight this
@@ -1485,6 +1485,12 @@ const stepOldPackage: StepDef = {
       // Mutating the GLOBAL npm tree without explicit consent is out of bounds — report and
       // let the user opt in with --yes (non-interactive contract).
       return { result: { step: this.name, found, action: 'skipped (needs --yes)', verify: 'SKIP', detail: 'run `agentlenspro setup --yes` or `npm rm -g agentlens-dashboard`' }, acted: false }
+    }
+    // WHY (TRDD-22BOPTBU): npm rm -g mutates the GLOBAL npm tree of the account, and a fake HOME does not isolate it.
+    // A run whose HOME is not the real home of the account (tests, isolated instances) must never uninstall the real
+    // machine's package, so it reports and leaves npm alone. The real home is os.userInfo().homedir, which ignores HOME.
+    if (path.resolve(ctx.home) !== path.resolve(os.userInfo().homedir)) {
+      return { result: { step: this.name, found, action: 'skipped (isolated HOME)', verify: 'SKIP', detail: 'HOME is not the real home of the account; the global npm tree is not touched' }, acted: false }
     }
     try {
       execFileSync('npm', ['rm', '-g', 'agentlens-dashboard'], { stdio: 'pipe', timeout: 120_000, env: { ...process.env, PATH: ctx.pathEnv } })
