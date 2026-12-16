@@ -35,6 +35,15 @@ fn free_port() -> u16 {
     l.local_addr().unwrap().port()
 }
 
+struct KillOnDrop(Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn tmp(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("al-shutdown-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -60,12 +69,12 @@ fn trace_payload() -> String {
 }
 
 /// Spawn alcore on its own data dir + ports and wait until the OTLP listener accepts.
-fn start(tag: &str) -> (Child, std::path::PathBuf, u16) {
+fn start(tag: &str) -> (KillOnDrop, std::path::PathBuf, u16) {
     let data_dir = tmp(&format!("{tag}-data"));
     let media_dir = tmp(&format!("{tag}-media"));
     std::fs::write(media_dir.join("index.html"), "<html></html>").unwrap();
     let otlp = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_alcore"))
+    let child = Command::new(env!("CARGO_BIN_EXE_alcore"))
         .args([
             "serve",
             "--data-dir",
@@ -82,6 +91,7 @@ fn start(tag: &str) -> (Child, std::path::PathBuf, u16) {
         ])
         .spawn()
         .expect("alcore spawns");
+    let mut child = KillOnDrop(child);
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if TcpStream::connect(("127.0.0.1", otlp)).is_ok() {
@@ -93,8 +103,8 @@ fn start(tag: &str) -> (Child, std::path::PathBuf, u16) {
             let flushed_by = Instant::now() + Duration::from_secs(30);
             while !id_on_disk(&data_dir, WARMUP_ID) {
                 if Instant::now() > flushed_by {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    let _ = child.0.kill();
+                    let _ = child.0.wait();
                     panic!("the periodic flush never wrote the warm-up span");
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -104,8 +114,8 @@ fn start(tag: &str) -> (Child, std::path::PathBuf, u16) {
         std::thread::sleep(Duration::from_millis(50));
     }
     // Reap before failing — a panic that leaks the child leaves a server holding the port.
-    let _ = child.kill();
-    let _ = child.wait();
+    let _ = child.0.kill();
+    let _ = child.0.wait();
     panic!("alcore never bound the OTLP port {otlp}");
 }
 
@@ -159,7 +169,7 @@ fn sigterm_flushes_the_buffered_spans_before_exit() {
     // shutdown flush.
     std::thread::sleep(Duration::from_millis(300));
     assert!(!span_on_disk(&data_dir), "the HTTP path must NOT flush per payload — that was root cause 1");
-    signal_and_wait(&mut child, "-TERM");
+    signal_and_wait(&mut child.0, "-TERM");
     assert!(span_on_disk(&data_dir), "SIGTERM must run the shutdown flush (`agentlenspro server stop` sends it)");
 }
 
@@ -169,6 +179,6 @@ fn sigkill_loses_the_buffer_which_is_what_makes_the_sigterm_case_meaningful() {
     let (mut child, data_dir, otlp) = start("kill");
     post_span(otlp);
     std::thread::sleep(Duration::from_millis(300));
-    signal_and_wait(&mut child, "-KILL");
+    signal_and_wait(&mut child.0, "-KILL");
     assert!(!span_on_disk(&data_dir), "SIGKILL cannot be caught — a span here would mean the test proves nothing");
 }
