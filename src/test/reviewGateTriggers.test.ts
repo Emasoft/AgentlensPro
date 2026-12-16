@@ -278,6 +278,8 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['gh api graphql -F query=@q.graphql', 'gh api (mutating)'],          // a graphql query read from a file
     ['gh api repos/a/b/issues -f title=x --jq graphql', 'gh api (mutating)'], // a flag VALUE of graphql is not the graphql endpoint
     ['gh api -X GET -X DELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'], // the last method flag wins
+    ['gh api repos/a/b/issues -if title=x', 'gh api (mutating)'],  // a grouped short flag that carries -f
+    ['gh api -iXDELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'],  // a grouped short flag that carries -X
     ['gh workflow run publish.yml', 'gh workflow run'],
     ['agentlenspro --install-hooks', 'agentlenspro config write'],
     ['agentlenspro setup', 'agentlenspro config write'],
@@ -308,6 +310,7 @@ suite('review-gate triggers: write-shaped commands', () => {
     'gh api -X GET repos/a/b', 'gh api -X get repos/a/b', 'gh api -XGET repos/a/b',   // explicit GET is a READ
     'gh api --method GET repos/a/b', 'gh api --method=GET repos/a/b',                 // spaced + attached spellings
     'gh api -X GET repos/a/b/issues -f state=open',                                  // an explicit GET with fields stays a READ
+    'gh api -iX GET repos/a/b',                                                       // a grouped short flag carrying an explicit GET stays a READ
     'gh api graphql -f query=\'query{viewer{login}}\'',                              // a graphql POST that only reads
     'agentlenspro statusline-history project 2>&1 | distill "A -> B"', 'memgrep recall "x" dir',
     'sed -n \'1,45p\' f', 'perl -ne \'print\' f', 'node -e \'console.log(1)\'', 'python3 -c "print(1)"',
