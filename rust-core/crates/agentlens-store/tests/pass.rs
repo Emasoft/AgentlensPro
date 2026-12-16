@@ -546,6 +546,7 @@ fn different_size_refusals_are_bounded_per_pass_and_do_not_starve_a_healthy_stra
     // The bound is 3 refusals per pass: refused0..2 are attempted, refused3 and refused4 are not read.
     let refused = r.failed.iter().filter(|m| m.contains("destination exists with different bytes")).count();
     assert_eq!(refused, 3, "different-size refusals are bounded per pass: {:?}", r.failed);
+    assert!(r.failed.iter().any(|m| m.contains("2 stranded relocate(s) skipped this pass")), "the skipped files are reported once: {:?}", r.failed);
     assert_eq!(r.stranded_relocated, 1, "the healthy file relocates past the refusals: {:?}", r.failed);
     assert!(!bodies.join("healthy.request.json").exists(), "the healthy file left the spool");
     assert_eq!(fs::read_to_string(dest.join("healthy.request.json")).unwrap(), healthy_raw);
