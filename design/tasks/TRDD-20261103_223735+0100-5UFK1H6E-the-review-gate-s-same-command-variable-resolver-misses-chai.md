@@ -4,7 +4,7 @@ title: The review gate's same-command variable resolver misses chained assignmen
 column: todo
 status: tasked
 created: 2026-11-03T22:37:35+0100
-updated: 2026-11-03T22:37:35+0100
+updated: 2026-12-16T17:03:36+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -41,3 +41,7 @@ Split from TRDD-PV5BIND2 (cancelled). That card's statement that both cases used
 ## Approval log
 
 - 2026-11-03T22:37:35+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Findings 2026-12-16
+
+- Attempted and withdrawn, nothing kept. Text-matching the two rules opened false releases found in review: a second command inside a quoted date substitution, expansion of a single-quoted variable, and a date format that expands to a dot-dot component. Needs a parser that keeps quote kind, same prerequisite as TRDD-6OM9SMLC.
