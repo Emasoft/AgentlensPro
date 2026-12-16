@@ -15,7 +15,7 @@ eht: []
 implementation-commits: []
 relevant-rules: []
 created: 2026-09-09T12:19:31+0200
-updated: 2026-09-09T12:23:20+0200
+updated: 2026-12-16T17:31:54+0100
 ---
 
 # A worktree test run leaked a debug alcore on an al-shutdown fixture that survived three days
@@ -42,3 +42,7 @@ Next: grep `al-shutdown` under `rust-core/crates/*/tests/` FIRST (a DEBUG build 
 ## Notes and lessons learned
 
 ## Approval log
+
+## Findings 2026-12-16
+
+- The suite is rust-core/crates/agentlens-core/tests/shutdown_flush.rs; it had no kill-on-drop guard, now it has one. Verified by reading the code; only the passing path ran (2 tests). Still open: a SIGKILLed or interrupted test binary skips Drop, so an orphan remains possible. pid 2218 was not running on 2026-12-16.
