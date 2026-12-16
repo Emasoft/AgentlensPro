@@ -374,8 +374,38 @@ fn fsync_path(p: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Relocate refusals allowed per pass (TRDD-75TTFD5U). A destination that holds different bytes does not
+/// clear by waiting, so it gets its own budget and cannot use up the failure budget that protects the
+/// other stranded files. Once the cap is reached, a stranded file whose destination exists waits for a
+/// later pass and is not read again in this one.
+const RELOCATE_REFUSAL_LIMIT: u32 = 3;
+
+/// Why `relocate_stranded_file` failed. Typed, not matched on message text, because the caller charges
+/// a refusal and an ordinary failure against different budgets.
+#[derive(Debug)]
+enum RelocateErr {
+    /// The destination already holds different bytes.
+    DestinationDiffers(String),
+    /// Any other failure: an I/O error, a verify mismatch, or a source that changed under the copy.
+    Other(String),
+}
+
+impl From<String> for RelocateErr {
+    fn from(s: String) -> Self {
+        Self::Other(s)
+    }
+}
+
+impl std::fmt::Display for RelocateErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DestinationDiffers(s) | Self::Other(s) => f.write_str(s),
+        }
+    }
+}
+
 /// TS `relocateStrandedFile`: verify-before-unlink, mtime preserved (the capture record).
-fn relocate_stranded_file(f: &BodyFile, dest_dir: &Path) -> Result<(), String> {
+fn relocate_stranded_file(f: &BodyFile, dest_dir: &Path) -> Result<(), RelocateErr> {
     relocate_stranded_file_with(f, dest_dir, || {})
 }
 
@@ -385,7 +415,7 @@ fn relocate_stranded_file_with(
     f: &BodyFile,
     dest_dir: &Path,
     before_recheck: impl FnOnce(),
-) -> Result<(), String> {
+) -> Result<(), RelocateErr> {
     let dst = dest_dir.join(&f.name);
     let raw = fs::read(&f.p).map_err(|e| e.to_string())?;
     // Whether THIS call created the destination. WHY: only a copy this call made may be set aside;
@@ -394,7 +424,7 @@ fn relocate_stranded_file_with(
     if dst.exists() {
         let existing = fs::read(&dst).map_err(|e| e.to_string())?;
         if existing != raw {
-            return Err("destination exists with different bytes".into());
+            return Err(RelocateErr::DestinationDiffers("destination exists with different bytes".into()));
         }
     } else {
         fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
@@ -406,7 +436,7 @@ fn relocate_stranded_file_with(
         let back = fs::read(&dst).map_err(|e| e.to_string())?;
         if back != raw {
             let _ = fs::remove_file(&dst);
-            return Err("destination verify mismatch after copy".into());
+            return Err(RelocateErr::Other("destination verify mismatch after copy".into()));
         }
         fsync_path(&dst).map_err(|e| e.to_string())?;
     }
@@ -422,19 +452,23 @@ fn relocate_stranded_file_with(
         Ok(now) if now == raw => Ok(()),
         Ok(_) => Err("source changed before unlink, source kept".to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("source vanished before unlink, copy kept at the destination ({e})"));
+            return Err(RelocateErr::Other(format!(
+                "source vanished before unlink, copy kept at the destination ({e})"
+            )));
         }
-        Err(e) => return Err(format!("source re-read before unlink failed, source kept ({e})")),
+        Err(e) => {
+            return Err(RelocateErr::Other(format!("source re-read before unlink failed, source kept ({e})")));
+        }
     };
     if let Err(msg) = recheck {
         if created_dst {
             if let Err(e) = retire_created_destination(&dst, &f.name, &raw) {
-                return Err(format!("{msg}; the copy this call made was kept ({e})"));
+                return Err(RelocateErr::Other(format!("{msg}; the copy this call made was kept ({e})")));
             }
         }
-        return Err(msg);
+        return Err(RelocateErr::Other(msg));
     }
-    fs::remove_file(&f.p).map_err(|e| e.to_string())
+    fs::remove_file(&f.p).map_err(|e| RelocateErr::Other(e.to_string()))
 }
 
 /// Set aside the destination THIS call created, after its source changed under it: rename it to the
@@ -537,6 +571,7 @@ pub fn ingest_pass_observed_with(
 ) -> PassResult {
     let mut res = PassResult::default();
     let mut relocate_failures = 0u32;
+    let mut relocate_refusals = 0u32;
     // One span cache for the WHOLE pass — later settle chunks mostly re-reference the spans
     // earlier chunks already store-proved (consecutive turns dedup against each other), so this
     // turns the per-chunk full-blob-corpus scan into a handful per pass (measured 17min → see
@@ -773,14 +808,22 @@ pub fn ingest_pass_observed_with(
         }
         if stranded_names.contains(&f.name) {
             if let Some(dest) = &opts.relocate_stranded_to {
-                if relocate_failures < 3 {
+                // TRDD-75TTFD5U: a refusal (destination exists with different bytes) is bounded per pass by
+                // RELOCATE_REFUSAL_LIMIT and never counts toward the failure budget that protects the other
+                // stranded files. Past that cap, a file whose destination exists is not read again this pass.
+                let held = dest.join(&f.name).exists();
+                if relocate_failures < 3 && (!held || relocate_refusals < RELOCATE_REFUSAL_LIMIT) {
                     match relocate_stranded_file(&f, dest) {
                         Ok(()) => {
                             res.stranded_relocated += 1;
                             res.bytes_freed += f.size;
                         }
                         Err(e) => {
-                            relocate_failures += 1;
+                            if matches!(e, RelocateErr::DestinationDiffers(_)) {
+                                relocate_refusals += 1;
+                            } else {
+                                relocate_failures += 1;
+                            }
                             res.failed.push(format!("{}: stranded relocate failed — kept on spool ({e})", f.name));
                         }
                     }
@@ -1611,7 +1654,7 @@ mod tests {
         let err = relocate_stranded_file_with(&f, &dest_dir, || {
             fs::write(&p, "the new bytes, written after the read").unwrap();
         })
-        .expect_err("a source re-written before the unlink must not be unlinked");
+        .expect_err("a source re-written before the unlink must not be unlinked").to_string();
         assert!(err.contains("source changed before unlink, source kept"), "{err}");
         assert_eq!(fs::read_to_string(&p).unwrap(), "the new bytes, written after the read");
         assert!(!dest_dir.join("body.json").exists(), "the destination path is freed for a retry");
@@ -1654,13 +1697,13 @@ mod tests {
         let err = relocate_stranded_file_with(&f, &dest_dir, || {
             fs::write(&p, "the new bytes, written after the read").unwrap();
         })
-        .expect_err("a source re-written before the unlink must not be unlinked");
+        .expect_err("a source re-written before the unlink must not be unlinked").to_string();
         assert!(err.contains("source changed before unlink, source kept"), "{err}");
         assert_eq!(fs::read_to_string(&p).unwrap(), "the new bytes, written after the read");
         assert_eq!(fs::read_to_string(&dst).unwrap(), "the old bytes", "a destination this call did not create is kept");
         // OPEN CASE, not fixed here: the old-bytes destination stays, so a retry is refused until it is removed.
         let again = relocate_stranded_file(&f, &dest_dir)
-            .expect_err("a retry against an old-bytes destination is refused");
+            .expect_err("a retry against an old-bytes destination is refused").to_string();
         assert!(again.contains("destination exists with different bytes"), "{again}");
         assert!(p.exists(), "the source is kept by the refused retry");
         fs::remove_dir_all(&dir).ok();
@@ -1701,7 +1744,7 @@ mod tests {
         // Unlink then re-create with DIFFERENT bytes: the retry is refused, and the source is kept.
         fs::write(&p, "the new bytes, re-emitted after the unlink").unwrap();
         let again = relocate_stranded_file(&f, &dest_dir)
-            .expect_err("a re-emitted source cannot relocate over the old-bytes copy");
+            .expect_err("a re-emitted source cannot relocate over the old-bytes copy").to_string();
         assert!(again.contains("destination exists with different bytes"), "{again}");
         assert!(p.exists(), "the re-emitted source is kept");
         fs::remove_dir_all(&dir).ok();
@@ -1725,7 +1768,7 @@ mod tests {
             fs::remove_file(&p).unwrap();
             fs::create_dir(&p).unwrap(); // a directory cannot be read as bytes
         })
-        .expect_err("an unreadable source is not relocated");
+        .expect_err("an unreadable source is not relocated").to_string();
         assert!(err.contains("source re-read before unlink failed"), "{err}");
         assert_eq!(
             fs::read_to_string(dest_dir.join("body.json")).unwrap(),
@@ -1761,7 +1804,7 @@ mod tests {
         let err = relocate_stranded_file_with(&f, &dest_dir, || {
             fs::write(&p, "the new bytes, written after the read").unwrap();
         })
-        .expect_err("a source re-written before the unlink must not be unlinked");
+        .expect_err("a source re-written before the unlink must not be unlinked").to_string();
         assert!(err.contains("source changed before unlink, source kept"), "{err}");
         assert!(!dest_dir.join("body.json").exists(), "the duplicate copy is removed");
         assert_eq!(fs::read_to_string(&sup).unwrap(), "the old bytes", "the identical set-aside copy is kept");
@@ -1791,7 +1834,7 @@ mod tests {
         let err = relocate_stranded_file_with(&f, &dest_dir, || {
             fs::write(&p, "the new bytes, written after the read").unwrap();
         })
-        .expect_err("a source re-written before the unlink must not be unlinked");
+        .expect_err("a source re-written before the unlink must not be unlinked").to_string();
         assert!(err.contains("source changed before unlink, source kept"), "{err}");
         assert!(err.contains("exists with different bytes"), "{err}");
         assert_eq!(
