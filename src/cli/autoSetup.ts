@@ -443,7 +443,10 @@ export async function ensureInstalled(trigger: Trigger, verb: string, deps: Auto
       // start a collector from inside a collector start. The server trigger falls through to the per-piece repairs
       // below, which install everything except the server (which the verb itself is starting).
       if (nothingInstalled && trigger === "launch" && verb !== "") {
-        const res = await (deps.fullSetup ?? defaultFullSetup)(ctx)
+        // A throw is a failed first run: left to the outer catch it would print "auto-repair failed".
+        const res = await Promise.resolve()
+          .then(() => (deps.fullSetup ?? defaultFullSetup)(ctx))
+          .catch((e: unknown) => ({ ok: false, failed: `setup: ${e instanceof Error ? e.message : String(e)}` }))
         const ok = res.ok
         say(ok
           ? "agentlenspro: first run — nothing was installed; ran setup (skills, agents, hooks 120s, telemetry env, server)"
