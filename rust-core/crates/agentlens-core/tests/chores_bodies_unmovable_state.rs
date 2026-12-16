@@ -87,5 +87,6 @@ fn bodies_pass_skips_and_counts_an_unmovable_state() {
         let guard = state.lock().unwrap();
         let stats = agentlens_core::server_stats::server_stats(&guard, agentlens_core::now_ms());
         assert_eq!(stats["bodies"]["stateLoadFails"], 0, "server_stats must show the cleared count");
+        assert_eq!(stats["bodies"]["lastStateLoadFailAt"], last_at, "a readable tick keeps the last failure time");
     }
 }
