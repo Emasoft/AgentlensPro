@@ -367,9 +367,18 @@ pub fn index_api_calls(
         } else {
             ev.tier_5m_tokens
         };
+        // WHY (M6SVB8UY): the weight must split cache_creation the way cost_usd does (calc_token_cost_usd clamps
+        // the 1h tier to [0, cache_creation]). Raw counts above cache_creation, or tiers not summing to it, priced
+        // the weight at a different split. Clamp only when a tier is > 0 AND cache_creation > 0; cache_creation 0 with a tier > 0 stays unclamped. The both-zero flat-total path above is unchanged.
+        let (weight_tier_5m, weight_tier_1h) = if (ev.tier_5m_tokens > 0.0 || ev.tier_1h_tokens > 0.0) && ev.cache_creation_tokens > 0.0 {
+            let t1h = ev.tier_1h_tokens.max(0.0).min(ev.cache_creation_tokens);
+            (ev.cache_creation_tokens - t1h, t1h)
+        } else {
+            (weight_tier_5m, ev.tier_1h_tokens)
+        };
         let weight = billable_weight(
             weight_tier_5m,
-            ev.tier_1h_tokens,
+            weight_tier_1h,
             ev.cache_read_tokens,
             ev.output_tokens,
             ev.input_tokens,

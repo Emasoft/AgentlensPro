@@ -630,7 +630,13 @@ export function apiCallParams(ev: ApiCallEvent, spawn: ResolvedSpawn, now: numbe
   // tier_5m_tokens column below is left as-is — only the weight computation gets the synthesized value.
   const weightTier5m = (ev.tier5mTokens === 0 && ev.tier1hTokens === 0 && ev.cacheCreationTokens > 0)
     ? ev.cacheCreationTokens : ev.tier5mTokens
-  const weight = billableWeight(weightTier5m, ev.tier1hTokens, ev.cacheReadTokens, ev.outputTokens, ev.inputTokens, model)
+  // WHY (M6SVB8UY): the weight must split cacheCreation the way cost_usd does (calcTokenCostUsd clamps the 1h
+  // tier to [0, cacheCreation]). Raw counts above cacheCreation, or tiers not summing to it, priced the weight
+  // at a different split. Clamp only when a tier is > 0 AND cacheCreation > 0; a row with cacheCreation 0 and a tier > 0 stays unclamped. The both-zero flat-total path above is unchanged.
+  const clampTiers = (ev.tier5mTokens > 0 || ev.tier1hTokens > 0) && ev.cacheCreationTokens > 0
+  const weightTier1h = clampTiers ? Math.max(0, Math.min(ev.tier1hTokens, ev.cacheCreationTokens)) : ev.tier1hTokens
+  const weightTier5mFinal = clampTiers ? ev.cacheCreationTokens - weightTier1h : weightTier5m
+  const weight = billableWeight(weightTier5mFinal, weightTier1h, ev.cacheReadTokens, ev.outputTokens, ev.inputTokens, model)
   return {
     ':call_id': ev.callId, ':response_ref': ev.responseRef, ':request_ref': ev.requestRef ?? null, ':ts': ev.ts,
     ':session_id': ev.sessionId ?? null, ':account_uuid': ev.accountUuid ?? null, ':model': model, ':effort': ev.effort,
