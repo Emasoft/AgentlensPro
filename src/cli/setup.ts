@@ -39,7 +39,7 @@ import { effectiveBodiesDir, RAW_BODIES_KEY } from '../captureConfig'
 import { alstoreBin as resolveAlstoreBin, rustIngestPass, type RustPassResult } from '../rustStorePass'
 import { safeConfigEdit, type SafeEditOp } from '../safeConfigEdit'
 import { DEFAULT_MAX_BYTES_PER_PASS } from '../store/ingestPass'
-import { envPort, sleep } from './cliCore'
+import { envPort, sleep, warnIfPortRejected } from './cliCore'
 import { dataDirFrom } from '../dataDir'
 import { packageVersion } from '../packageVersion'
 import {
@@ -130,8 +130,11 @@ export function resolveCtx(opts: SetupOptions): Ctx {
   // Same resolution as the server start (serverControl.alcoreServeArgs): env first, then the
   // ports the running server recorded in ports.json (honoured only while its pidfile is live),
   // then the canonical default — so detection, probes and the self-test dial where the clients do.
-  const port = (raw: string | undefined, key: 'otlp' | 'ui' | 'mcp', fallback: number): number =>
-    Number(envPort(raw, readChosenPort(dataDir, key) ?? fallback))
+  const port = (raw: string | undefined, key: 'otlp' | 'ui' | 'mcp', fallback: number): number => {
+    const used = envPort(raw, readChosenPort(dataDir, key) ?? fallback)
+    warnIfPortRejected(`${key.toUpperCase()}_PORT`, raw, used)
+    return Number(used)
+  }
   return {
     dryRun: !!opts.dryRun,
     yes: !!opts.yes,
