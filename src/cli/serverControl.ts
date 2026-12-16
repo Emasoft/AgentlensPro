@@ -198,8 +198,8 @@ export function alcoreServeArgs(env: NodeJS.ProcessEnv = process.env, dir: strin
   // Unset env falls back to the ports the last `server start` bound (ports.json), so the spawn
   // paths that cannot probe (hook revive, setup) rebind what the clients already dial.
   const port = (raw: string | undefined, key: 'otlp' | 'ui' | 'mcp', fallback: number): string => {
-    if (ports) return String(ports[key])
-    const used = envPort(raw, readChosenPort(dir, key) ?? fallback)
+    // Warn on both paths: `server start` passes `ports`, and a rejected variable is just as ignored there.
+    const used = ports ? String(ports[key]) : envPort(raw, readChosenPort(dir, key) ?? fallback)
     warnIfPortRejected(`${key.toUpperCase()}_PORT`, raw, used)
     return used
   }
