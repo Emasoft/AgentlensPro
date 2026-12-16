@@ -452,11 +452,19 @@ function ghApiIsMutating(args: string[]): boolean {
     const a = args[i]
     // The LAST method flag wins, as in gh's flag parser: `-X GET ... -X DELETE` is a DELETE.
     // A trailing `-X` with no value keeps the method seen before it (gh itself rejects that call).
-    if (a === '-X' || a === '--method') { if (args[i + 1] !== undefined) method = args[i + 1] }
-    else if (a.startsWith('-X')) method = a.slice(2)
+    // A single-dash token is read one letter at a time: the first letter other than i takes the rest of the token as its value, or else the next argument, so -tXGET is -t with the value XGET and not a method.
+    const sf = shortFlagOf(a)
+    if (sf !== undefined) {
+      const value = sf.rest !== '' ? sf.rest : args[i + 1]
+      if (sf.letter === 'X' && value !== undefined) method = value
+      if (sf.letter === 'f' || sf.letter === 'F') hasParams = true
+      if (sf.rest === '') i++
+      continue
+    }
+    if (a === '--method') { if (args[i + 1] !== undefined) method = args[i + 1] }
     else if (a.startsWith('--method=')) method = a.slice('--method='.length)
     if (a === '--input' || a.startsWith('--input=')) hasInput = true
-    else if (/^(-f|-F|--field|--raw-field)$/.test(a) || /^-[fF]./.test(a) || /^--(field|raw-field)=/.test(a)) hasParams = true
+    else if (a === '--field' || a === '--raw-field' || /^--(field|raw-field)=/.test(a)) hasParams = true
     if (GH_API_VALUE_FLAGS.has(a)) i++
     else if (endpoint === undefined && !a.startsWith('-')) endpoint = a
   }
@@ -466,6 +474,17 @@ function ghApiIsMutating(args: string[]): boolean {
   // value was the word graphql (`-f title=x --jq graphql`) down the graphql branch, where it passed as a read.
   if (endpoint === 'graphql') return hasInput || args.some((a) => /\bmutation\b/.test(a) || /=@/.test(a))
   return true
+}
+
+// The short flag a single-dash token names, and the rest of that token: -if x is f with an empty rest (its value is the next argument), -tXGET is t with the rest XGET.
+// -i is the only boolean short flag of gh api, so the first other letter after it is the flag.
+function shortFlagOf(a: string): { letter: string; rest: string } | undefined {
+  if (!a.startsWith('-') || a.startsWith('--')) return undefined
+  for (let k = 1; k < a.length; k++) {
+    if (a[k] === 'i') continue
+    return /[A-Za-z]/.test(a[k]) ? { letter: a[k], rest: a.slice(k + 1) } : undefined
+  }
+  return undefined
 }
 // Prefix words that are not the command: wrappers, and the shell keywords that head a compound
 // body or condition (`for …; do git commit; done` put `do` in command position and released the

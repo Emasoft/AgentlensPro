@@ -658,12 +658,32 @@ fn write_prompts_file_and_branch_dump() {
     }
 
     // write-prompts-file: first entry creates the header; a second appends; a malformed body is
-    // logged and STILL 200 empty. The file lands in the server's cwd.
-    // WHY the guard: the test writes into the real cwd, which is in the repo tree. The old cross-volume
-    // rename into temp_dir failed silently, so the file accumulated a pair per run and from the second
-    // run on header creation was never exercised (TRDD-KBPB3UMH). The leftover removal below and the
-    // drop guard keep every run on the header path, and the guard also covers a failed assertion.
-    let file = std::env::current_dir().unwrap().join("agentlens-prompts-claude.md");
+    // logged and STILL 200 empty. The route writes into the process cwd, which is the crate directory in the
+    // repo tree, so this test runs with the cwd set to a fresh, empty temp dir. The old cross-volume rename into
+    // temp_dir failed silently, so the file accumulated a pair per run and header creation was never exercised
+    // (TRDD-KBPB3UMH). The fresh empty dir keeps every run on the header path; the drop guard covers a failed assertion.
+    // RestoreCwd restores the cwd and removes that dir when the test returns or unwinds (not on an abort or SIGKILL).
+    let crate_dir = std::env::current_dir().unwrap();
+    let prompts_dir = std::env::temp_dir().join(format!("al-prompts-cwd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&prompts_dir);
+    std::fs::create_dir_all(&prompts_dir).unwrap();
+    std::env::set_current_dir(&prompts_dir).unwrap();
+    // A failed restore is reported and the dir is kept, so no later test runs in a deleted cwd.
+    struct RestoreCwd(std::path::PathBuf, std::path::PathBuf);
+    impl Drop for RestoreCwd {
+        fn drop(&mut self) {
+            // A panic while already unwinding aborts the whole test binary, so only report then.
+            match std::env::set_current_dir(&self.0) {
+                Ok(()) => {
+                    let _ = std::fs::remove_dir_all(&self.1);
+                }
+                Err(e) if std::thread::panicking() => eprintln!("restore the cwd to {}: {e} (not panicking again: already unwinding)", self.0.display()),
+                Err(e) => panic!("restore the cwd to {}: {e}", self.0.display()),
+            }
+        }
+    }
+    let _cwd_guard = RestoreCwd(crate_dir.clone(), prompts_dir.clone());
+    let file = prompts_dir.join("agentlens-prompts-claude.md");
     match std::fs::remove_file(&file) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -686,6 +706,7 @@ fn write_prompts_file_and_branch_dump() {
     assert!(r.starts_with("HTTP/1.1 200") && body_of(&r).is_empty(), "fire-and-forget: {r}");
     drop(_guard);
     assert!(!file.exists(), "the drop guard removed the prompts file");
+    drop(_cwd_guard);
 
     // branch-dump: a fixture HOME with one project dir; CLAUDE_CONFIG_DIR steers discovery.
     let home = std::env::temp_dir().join(format!("al-branchdump-{}", std::process::id()));
