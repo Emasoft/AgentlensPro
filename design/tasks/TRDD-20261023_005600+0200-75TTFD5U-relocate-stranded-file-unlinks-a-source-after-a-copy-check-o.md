@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-16T13:44:47+0100
+updated: 2026-12-16T17:03:34+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -28,3 +28,4 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 ## Findings 2026-12-16
 
 - b1dcb17d or its neighbour (pass.rs re-check) leaves three open items, to decide before a release: the race between the re-check and remove_file is still open; three persistently refused files older than the healthy ones use the per-pass failure cap and stop newer relocations; .superseded-* files have no cleanup. Detail: reports_dev/fanout/75TTFD5U-fix-r5.md.
+- Starvation by refused files is bounded for different-size destinations only. Open: same-size conflicts with different bytes are read and refused on every pass, the race before remove_file, and cleanup of .superseded-* files.
