@@ -1868,7 +1868,7 @@ mod tests {
         let old = r#"{"model":"claude-opus-5","messages":[{"role":"user","content":"already"}],"n":1}"#;
         let src = bodies.join("s.request.json");
         fs::write(&src, old).unwrap();
-        let mut store = crate::open_store(&store_dir, "1GB", 4).expect("open");
+        let mut store = crate::open_store(&store_dir, "1GB", crate::cores::duckdb_threads()).expect("open");
         let mut skip = ingest_as_durable(&mut store, &bodies, "s.request.json");
         fs::write(dest.join("s.request.json"), old).unwrap();
         let relocate = PassOptions {
@@ -1922,7 +1922,7 @@ mod tests {
         let old = r#"{"model":"claude-opus-5","messages":[{"role":"user","content":"unchanged"}],"n":1}"#;
         let src = bodies.join("s.request.json");
         fs::write(&src, old).unwrap();
-        let mut store = crate::open_store(&store_dir, "1GB", 4).expect("open");
+        let mut store = crate::open_store(&store_dir, "1GB", crate::cores::duckdb_threads()).expect("open");
         let mut skip = ingest_as_durable(&mut store, &bodies, "s.request.json");
         fs::write(dest.join("s.request.json"), old).unwrap();
         let relocate = PassOptions {
@@ -1961,7 +1961,7 @@ mod tests {
         let old = r#"{"model":"claude-opus-5","messages":[{"role":"user","content":"moved"}],"n":1}"#;
         let src = bodies.join("s.request.json");
         fs::write(&src, old).unwrap();
-        let mut store = crate::open_store(&store_dir, "1GB", 4).expect("open");
+        let mut store = crate::open_store(&store_dir, "1GB", crate::cores::duckdb_threads()).expect("open");
         let mut skip = ingest_as_durable(&mut store, &bodies, "s.request.json");
         let opts = PassOptions {
             bodies_dir: bodies.clone(),
@@ -2015,7 +2015,7 @@ mod tests {
             fs::write(bodies.join(&name), format!("{{\"n\":{i}}}")).unwrap();
             stranded.insert(name);
         }
-        let mut store = crate::open_store(&store_dir, "1GB", 4).expect("open");
+        let mut store = crate::open_store(&store_dir, "1GB", crate::cores::duckdb_threads()).expect("open");
         let opts = PassOptions {
             bodies_dir: bodies.clone(),
             relocate_stranded_to: Some(dest.clone()),
