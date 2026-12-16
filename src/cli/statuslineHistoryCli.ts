@@ -35,7 +35,8 @@ views:
               the current directory unless --project or --session says otherwise
   sessions    (default) one row per session: context fill, cost, samples, span
   subagents   per-subagent context history from subagentStatusLine — tokenCount vs
-              contextWindowSize, effort, model, and the cwd that marks a worktree agent
+              contextWindowSize, effort, model, and the cwd that marks a worktree agent. The status is
+              the last one SAMPLED: an agent that left the status line without a final sample stays running
   windows     rate-limit 5h/7d window history (full float precision, per session)
   peaks       the largest context/cost jumps between consecutive samples — "what spiked, when"
               (read the 'gap s'/'span' columns: a delta across an idle gap is an INTERVAL total,
@@ -354,7 +355,7 @@ export const VIEWS: Record<string, ViewSpec> = {
     sql: (limit, f) => `
       SELECT agent_id,
              any_value(task) AS task, any_value(model) AS model,
-             any_value(effort) AS effort, any_value(status) AS status,
+             any_value(effort) AS effort, arg_max(status, ts) AS status,
              max(token_count)                                     AS peak_tokens,
              100.0 * max(token_count) / nullif(any_value(ctx_size), 0) AS fill_pct,
              count(*) AS samples, max(ts) AS last_ts, any_value(cwd) AS cwd
@@ -373,7 +374,7 @@ export const VIEWS: Record<string, ViewSpec> = {
       { key: 'task', label: 'task', fmt: v => String(v ?? '-').slice(0, 34) },
       { key: 'model', label: 'model', fmt: v => String(v ?? '-').replace(/^claude-/, '') },
       { key: 'effort', label: 'effort' },
-      { key: 'status', label: 'status' },
+      { key: 'status', label: 'last status' },
       { key: 'peak_tokens', label: 'peak tok', fmt: fmtNum },
       { key: 'fill_pct', label: 'fill%', fmt: fmtNum },
       { key: 'last_ts', label: 'last', fmt: fmtTime },
