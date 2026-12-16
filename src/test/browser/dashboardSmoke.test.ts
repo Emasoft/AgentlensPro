@@ -212,6 +212,9 @@ const TAB_CONTENT: Array<{ id: string; contentSel: string }> = [
 
     const chromePath = resolveChrome()
     if (!chromePath) {
+      if (process.env['AGENTLENS_REQUIRE_BROWSER'] !== '0') {
+        throw new Error('no Chrome/Chromium executable found: browser tests did not run (set AGENTLENS_REQUIRE_BROWSER=0 to skip on purpose)')
+      }
       // Honest skip: the suite needs a real local Chrome/Chromium. Point CHROME_PATH at one to run it.
       // eslint-disable-next-line no-console
       console.log('[browser-smoke] SKIPPED — no Chrome/Chromium executable found (set CHROME_PATH or install Google Chrome/Chromium)')
