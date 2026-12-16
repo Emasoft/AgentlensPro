@@ -448,8 +448,8 @@ fn relocate_stranded_file_with(
     // Only a source observed with DIFFERENT bytes sets the destination aside, if this call created it.
     // A source that vanished or cannot be read is not proven changed: its copy stays at the
     // destination under its real name, and nothing is set aside.
-    // KNOWN RESIDUAL WINDOW: a write that lands after this read and before the unlink below is still
-    // lost. Closing it needs a claim-then-compare protocol, which this change does not add.
+    // NO LOST WRITE: a write that lands between this read and the unlink is caught by unlink_if_unchanged,
+    // which moves the source aside and compares the bytes it moved before it removes them.
     let recheck = match fs::read(&f.p) {
         Ok(now) if now == raw => Ok(()),
         Ok(_) => Err("source changed before unlink, source kept".to_string()),
@@ -470,7 +470,44 @@ fn relocate_stranded_file_with(
         }
         return Err(RelocateErr::Other(msg));
     }
-    fs::remove_file(&f.p).map_err(|e| RelocateErr::Other(e.to_string()))
+    unlink_if_unchanged(&f.p, &raw)
+}
+
+/// Unlink the stranded source only if it still holds `expected`, the bytes verified against the destination.
+/// WHY claim-then-compare: a re-read just before `remove_file` leaves a window in which a writer's new bytes
+/// are deleted with the old ones. Here the source is first renamed to a claim name, so the bytes compared are
+/// the bytes actually taken off the spool. If they differ, the claim is hard-linked back to the source path,
+/// so the writer's bytes are restored and not lost.
+fn unlink_if_unchanged(src: &Path, expected: &[u8]) -> Result<(), RelocateErr> {
+    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let claim = src.with_file_name(format!(".{name}.relocating-{}", std::process::id()));
+    match fs::rename(src, &claim) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(RelocateErr::Other(format!("could not claim source {} ({e})", src.display()))),
+    }
+    let moved = fs::read(&claim)
+        .map_err(|e| RelocateErr::Other(format!("could not read claim {} ({e})", claim.display())))?;
+    if moved == expected {
+        return fs::remove_file(&claim)
+            .map_err(|e| RelocateErr::Other(format!("could not remove claim {} ({e})", claim.display())));
+    }
+    match fs::hard_link(&claim, src) {
+        Ok(()) => {
+            fs::remove_file(&claim).map_err(|e| {
+                RelocateErr::Other(format!("source changed during relocation, source restored; claim {} kept ({e})", claim.display()))
+            })?;
+            Err(RelocateErr::Other("source changed during relocation, source restored".into()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(RelocateErr::Other(format!(
+            "source changed during relocation and a newer file took its path; moved bytes kept at {} ({e})",
+            claim.display()
+        ))),
+        Err(e) => Err(RelocateErr::Other(format!(
+            "source changed during relocation; moved bytes kept at {} ({e})",
+            claim.display()
+        ))),
+    }
 }
 
 /// Set aside the destination THIS call created, after its source changed under it: rename it to the
@@ -1860,6 +1897,143 @@ mod tests {
             "the copy stays under its real name"
         );
         assert_eq!(fs::read_to_string(&sup).unwrap(), "other bytes", "the other set-aside copy is untouched");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unlink_if_unchanged_removes_the_source_and_leaves_no_claim_when_the_bytes_match() {
+        let dir = std::env::temp_dir().join(format!("al-unlink-same-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the old bytes").unwrap();
+        unlink_if_unchanged(&p, b"the old bytes").expect("identical bytes are unlinked");
+        assert!(!p.exists(), "the source is removed");
+        let claims = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|q| q.file_name().unwrap().to_string_lossy().contains(".relocating-"))
+            .count();
+        assert_eq!(claims, 0, "no claim file is left behind");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unlink_if_unchanged_keeps_a_source_whose_bytes_differ_from_the_verified_ones() {
+        let dir = std::env::temp_dir().join(format!("al-unlink-changed-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the new bytes, written after the read").unwrap();
+        let err = unlink_if_unchanged(&p, b"the old bytes")
+            .expect_err("a source with different bytes is not unlinked")
+            .to_string();
+        assert!(err.contains("source changed during relocation"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&p).unwrap(),
+            "the new bytes, written after the read",
+            "the source keeps its new bytes"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unlink_if_unchanged_on_a_missing_source_is_ok() {
+        let dir = std::env::temp_dir().join(format!("al-unlink-missing-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        fs::create_dir_all(&dir).unwrap();
+        unlink_if_unchanged(&dir.join("body.json"), b"the old bytes").expect("a missing source is not an error");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn unlink_if_unchanged_never_overwrites_a_claim_an_earlier_attempt_kept() {
+        let dir = std::env::temp_dir().join(format!("al-unlink-kept-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("body.json");
+        let kept = dir.join(format!(".body.json.relocating-{}-0", std::process::id()));
+        fs::write(&kept, "bytes an earlier attempt kept").unwrap();
+        fs::write(&p, "the new bytes, written after the read").unwrap();
+        let err = unlink_if_unchanged(&p, b"the old bytes").expect_err("different bytes are not unlinked").to_string();
+        assert!(err.contains("source changed during relocation"), "{err}");
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "bytes an earlier attempt kept", "the kept claim is not overwritten");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "the new bytes, written after the read");
+        let claims = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|q| q.file_name().unwrap().to_string_lossy().contains(".relocating-"))
+            .count();
+        assert_eq!(claims, 1, "only the earlier claim is left; this attempt claim was restored and removed");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unlink_if_unchanged_restores_the_source_when_the_claim_cannot_be_read() {
+        // A unix socket cannot be opened for reading (ENXIO), so the claim cannot be read after the rename.
+        let dir = std::env::temp_dir().join(format!("al-unlink-unreadable-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("body.sock");
+        drop(std::os::unix::net::UnixListener::bind(&p).unwrap());
+        let err = unlink_if_unchanged(&p, b"the old bytes").expect_err("an unreadable claim is not unlinked").to_string();
+        assert!(err.contains("could not read the claim"), "{err}");
+        assert!(fs::symlink_metadata(&p).is_ok(), "the source is restored to its path");
+        let claims = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|q| q.file_name().unwrap().to_string_lossy().contains(".relocating-"))
+            .count();
+        assert_eq!(claims, 0, "the claim is removed once the source is restored");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn restore_claim_never_overwrites_a_newer_source_and_keeps_the_claim() {
+        let dir = std::env::temp_dir().join(format!("al-restore-occupied-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("body.json");
+        let claim = dir.join(".body.json.relocating-x-0");
+        fs::write(&src, "a newer file").unwrap();
+        fs::write(&claim, "the moved bytes").unwrap();
+        let err = restore_claim(&src, &claim, "source changed during relocation").to_string();
+        assert!(err.contains(&claim.display().to_string()), "{err}");
+        assert_eq!(fs::read_to_string(&src).unwrap(), "a newer file");
+        assert_eq!(fs::read_to_string(&claim).unwrap(), "the moved bytes");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn relocate_sets_aside_the_copy_it_created_when_the_source_changes_before_the_claim() {
+        let dir = std::env::temp_dir().join(format!("al-reloc-claimed-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        let dest_dir = dir.join("dest");
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the old bytes").unwrap();
+        let f = BodyFile {
+            p: p.clone(),
+            name: "body.json".to_string(),
+            mtime_ms: 1_700_000_000_000,
+            size: 13,
+        };
+        let err = relocate_stranded_file_steps(&f, &dest_dir, || {}, || {
+            fs::write(&p, "the new bytes, written after the read").unwrap();
+        })
+        .expect_err("a source changed before the claim is not unlinked")
+        .to_string();
+        assert!(err.contains("source changed during relocation"), "{err}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "the new bytes, written after the read", "the source keeps its new bytes");
+        assert!(!dest_dir.join("body.json").exists(), "the copy this call created is set aside");
+        assert_eq!(superseded_in(&dest_dir).len(), 1, "the old bytes are set aside under one .superseded name");
+        relocate_stranded_file(&f, &dest_dir).expect("a retry after the set-aside must succeed");
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("body.json")).unwrap(),
+            "the new bytes, written after the read"
+        );
+        assert!(!p.exists(), "the retry unlinks the source");
         fs::remove_dir_all(&dir).ok();
     }
 }
