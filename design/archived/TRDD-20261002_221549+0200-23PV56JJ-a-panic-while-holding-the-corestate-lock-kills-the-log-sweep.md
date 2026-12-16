@@ -1,10 +1,10 @@
 ---
 trdd-id: 23PV56JJ
 title: A panic while holding the CoreState lock kills the log sweeper permanently
-column: todo
-status: tasked
+column: superseded
+status: archived
 created: 2026-10-02T22:15:49+0200
-updated: 2026-10-02T22:18:00+0200
+updated: 2026-12-16T12:25:10+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -15,6 +15,7 @@ mandated-by: none
 approved: true
 approval-judge: main-agent@agentlenspro
 approval-datetime: 2026-10-02T22:15:49+0200
+superseded-by: [3RVTC1HY]
 ---
 
 # A panic while holding the CoreState lock kills the log sweeper permanently
@@ -23,6 +24,7 @@ approval-datetime: 2026-10-02T22:15:49+0200
 
 - 2026-10-02T22:15:49+0200 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
 - 2026-10-02T22:16:07+0200 — column → todo by main-agent@agentlenspro. real production risk: silent permanent loss of log ingestion
+- 2026-12-16T12:25:10+0100 — SUPERSEDED by main-agent@agentlenspro. Already covered by TRDD-3RVTC1HY (542ceca2): install_exit_on_panic at bin/alcore.rs:66-94 exits the process on a panic on any thread, so a poisoned CoreState lock is not observed by the sweeper and the revive or supervisor restarts it. Recovering the guard with into_inner was rejected there..
 
 ## Problem
 
