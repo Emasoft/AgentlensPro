@@ -478,6 +478,9 @@ pub fn get_window_budget(burn: Option<&Value>, account: Option<&crate::burn::acc
             m.insert("message".into(), Value::String(format!("No consumption recorded for account {id} in the rolling windows.")));
         }
     }
+    if let Some(b) = blind_note(Some(burn)) {
+        m.insert("blind".into(), b);
+    }
     Value::Object(m)
 }
 
@@ -688,7 +691,19 @@ pub fn get_account_status(
     if let Some(n) = note {
         m.insert("note".into(), n.into());
     }
+    if let Some(b) = blind_note(burn) {
+        m.insert("blind".into(), b);
+    }
     Value::Object(m)
+}
+
+/// Issue 57: with no captured window at all, the zeros and `n/a` of the window tools are not a
+/// measurement (a freshly restarted collector reads the same as an idle machine), so say so.
+fn blind_note(burn: Option<&Value>) -> Option<Value> {
+    let windows = burn?.get("accountWindows")?.as_array()?;
+    windows.is_empty().then(|| {
+        "BLIND: the collector has captured no consumption in the rolling windows, so a zero or n/a here is not a measurement of usage. See `agentlenspro get_account_status --all` or the session transcripts.".into()
+    })
 }
 
 /// `sessionCost` — the four token buckets are DISJOINT, so each bills at its own rate and nothing is
