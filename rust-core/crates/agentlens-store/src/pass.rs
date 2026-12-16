@@ -374,11 +374,12 @@ fn fsync_path(p: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Relocate refusals allowed per pass (TRDD-75TTFD5U). A destination that holds different bytes does not
-/// clear by waiting, so it gets its own budget and cannot use up the failure budget that protects the
-/// other stranded files. Once the cap is reached, a stranded file whose destination has a different size
-/// is skipped without a read. One whose destination has the same size is still tried, so an identical
-/// copy is always reclaimed.
+/// Relocate refusals per pass (TRDD-75TTFD5U). A destination that holds different bytes does not clear by
+/// waiting, so its refusals may not use up the failure budget that protects the other stranded files. Once
+/// RELOCATE_REFUSAL_LIMIT refusals are counted in a pass, a different-size destination is skipped without a read.
+/// A same-size destination with different bytes is still read and refused whenever its attempt runs, and that is
+/// not bounded (open residual). An identical copy is reclaimed when its attempt runs; the failure limit or the
+/// byte throttle can prevent that attempt first.
 const RELOCATE_REFUSAL_LIMIT: u32 = 3;
 
 /// Why `relocate_stranded_file` failed. Typed, not matched on message text, because the caller charges
@@ -810,11 +811,12 @@ pub fn ingest_pass_observed_with(
         }
         if stranded_names.contains(&f.name) {
             if let Some(dest) = &opts.relocate_stranded_to {
-                // TRDD-75TTFD5U: a refusal (destination exists with different bytes) is bounded per pass by
-                // RELOCATE_REFUSAL_LIMIT and never counts toward the failure budget that protects the other
-                // stranded files. Past that cap, a destination of a different size is skipped unread, since its
-                // bytes cannot equal the source. A destination of the same size is still tried, so an identical
-                // copy left by an interrupted relocate is always reclaimed.
+                // TRDD-75TTFD5U: a refusal (destination exists with different bytes) never counts toward the failure
+                // budget that protects the other stranded files. Once RELOCATE_REFUSAL_LIMIT refusals are counted in
+                // the pass, a different-size destination is skipped unread (its bytes cannot equal the source). A
+                // same-size destination with different bytes is still read and refused whenever its attempt runs, and
+                // that is not bounded. An identical copy is reclaimed when its attempt runs; the failure limit (3) or
+                // the byte throttle can stop that attempt first, and the size test uses the listed size.
                 let dst_len = fs::metadata(dest.join(&f.name)).ok().map(|m| m.len());
                 let skip_known_conflict =
                     relocate_refusals >= RELOCATE_REFUSAL_LIMIT && dst_len.is_some_and(|n| n != f.size);

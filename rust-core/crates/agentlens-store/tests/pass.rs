@@ -515,3 +515,83 @@ fn a_reemitted_body_whose_name_was_dropped_is_reclaimed_in_the_pass_that_sees_it
     assert_eq!(r2.reclaimed_reemitted, 1, "counted as a reclaim: {:?}", r2.failed);
     assert_eq!(r2.deleted, 1);
 }
+
+/// TRDD-75TTFD5U: past the refusal cap, a different-size destination is skipped unread, so refusals of different-size conflicts are bounded per pass.
+/// More refused files than the bound must not stop a healthy stranded file behind them from relocating.
+#[test]
+fn different_size_refusals_are_bounded_per_pass_and_do_not_starve_a_healthy_stranded_file() {
+    let (bodies, store_dir) = fixture("refusal-bound");
+    let dest = store_dir.join("legacy");
+    fs::create_dir_all(&dest).expect("mkdir");
+    let mut stranded: HashSet<String> = HashSet::new();
+    // Five refused files, oldest first (the pass sorts oldest first). Each destination holds other bytes.
+    for (i, &age_ms) in [300_000i64, 290_000, 280_000, 270_000, 260_000].iter().enumerate() {
+        let name = format!("refused{i}.request.json");
+        write_body(&bodies, &name, &body(&format!("refused{i}")), age_ms);
+        fs::write(dest.join(&name), "other bytes held at the destination").expect("write destination");
+        stranded.insert(name);
+    }
+    // One healthy stranded file, the newest, with no destination yet.
+    let healthy_raw = body("healthy");
+    write_body(&bodies, "healthy.request.json", &healthy_raw, 60_000);
+    stranded.insert("healthy.request.json".to_owned());
+    let mut store = agentlens_store::open_store(&store_dir, "1GB", 4).expect("open");
+    let opts = PassOptions {
+        bodies_dir: bodies.clone(),
+        relocate_stranded_to: Some(dest.clone()),
+        ..Default::default()
+    };
+    let (mut skip, mut fsynced) = (HashSet::new(), HashSet::new());
+    let r = ingest_pass(&mut store, &opts, &mut skip, &mut stranded, &mut fsynced);
+    // The bound is 3 refusals per pass: refused0..2 are attempted, refused3 and refused4 are not read.
+    let refused = r.failed.iter().filter(|m| m.contains("destination exists with different bytes")).count();
+    assert_eq!(refused, 3, "different-size refusals are bounded per pass: {:?}", r.failed);
+    assert_eq!(r.stranded_relocated, 1, "the healthy file relocates past the refusals: {:?}", r.failed);
+    assert!(!bodies.join("healthy.request.json").exists(), "the healthy file left the spool");
+    assert_eq!(fs::read_to_string(dest.join("healthy.request.json")).unwrap(), healthy_raw);
+    for i in 0..5 {
+        let name = format!("refused{i}.request.json");
+        assert!(bodies.join(&name).exists(), "{name} is kept on the spool");
+        assert_eq!(fs::read_to_string(dest.join(&name)).unwrap(), "other bytes held at the destination");
+    }
+}
+
+/// TRDD-75TTFD5U: past the refusal cap, a destination of the same size is still tried, so an identical copy
+/// left by an interrupted relocate is reclaimed when its attempt runs, even while different-size conflicts sort ahead of it.
+#[test]
+fn an_identical_copy_past_the_refusal_limit_is_still_reclaimed() {
+    let (bodies, store_dir) = fixture("identical-past-cap");
+    let dest = store_dir.join("legacy");
+    fs::create_dir_all(&dest).expect("mkdir");
+    let mut stranded: HashSet<String> = HashSet::new();
+    // Four conflicts, oldest first. The first three are read and refused, which reaches the cap. The fourth
+    // is past the cap with a destination of a different size, so it is skipped unread.
+    for (i, &age_ms) in [300_000i64, 290_000, 280_000, 250_000].iter().enumerate() {
+        let name = format!("conflict{i}.request.json");
+        write_body(&bodies, &name, &body(&format!("conflict{i}")), age_ms);
+        fs::write(dest.join(&name), "other bytes held at the destination").expect("write destination");
+        stranded.insert(name);
+    }
+    // An identical copy, newer than the conflicts: its destination holds exactly its bytes.
+    let identical_raw = body("identical");
+    write_body(&bodies, "identical.request.json", &identical_raw, 200_000);
+    fs::write(dest.join("identical.request.json"), &identical_raw).expect("write identical copy");
+    stranded.insert("identical.request.json".to_owned());
+    let mut store = agentlens_store::open_store(&store_dir, "1GB", 4).expect("open");
+    let opts = PassOptions {
+        bodies_dir: bodies.clone(),
+        relocate_stranded_to: Some(dest.clone()),
+        ..Default::default()
+    };
+    let (mut skip, mut fsynced) = (HashSet::new(), HashSet::new());
+    let r = ingest_pass(&mut store, &opts, &mut skip, &mut stranded, &mut fsynced);
+    assert_eq!(r.stranded_relocated, 1, "the identical copy past the cap is reclaimed: {:?}", r.failed);
+    assert!(!bodies.join("identical.request.json").exists(), "the identical copy left the spool");
+    assert_eq!(fs::read_to_string(dest.join("identical.request.json")).unwrap(), identical_raw);
+    assert!(bodies.join("conflict3.request.json").exists(), "the skipped conflict is kept on the spool");
+    assert!(
+        r.failed.iter().any(|m| m.starts_with("1 stranded relocate")),
+        "the skipped conflict is reported in one summary entry: {:?}",
+        r.failed
+    );
+}
