@@ -683,10 +683,18 @@ export async function runSpoolMigration(ctx: Ctx, deps: SpoolMigrationDeps): Pro
         res = await deps.drain(path.join(ctx.dataDir, 'store'), path.join(SPOOL_VOLUME, 'otel-bodies'), path.join(ctx.dataDir, 'otel-bodies'))
       } catch (e) { drainErr = e as Error }
       if (drainErr || !res) {
+        // The message is "<prefix with full command line> ... — <alstore's stderr>": the reason is at
+        // the END, so keep the tail. The full text goes to stderr, where nothing is cut.
+        let why = ' (another pass owns the store)'
+        if (drainErr) {
+          const msg = drainErr.message
+          if (msg.length > 500) console.error(`spool-migration: drain failed: ${msg}`)
+          why = `: ${msg.length > 500 ? `…${msg.slice(-500)}` : msg}`
+        }
         return {
           result: {
             step: 'spool-migration', found: artifacts, action: 'refused', verify: 'FAIL',
-            detail: `drain failed${drainErr ? `: ${drainErr.message.slice(0, 120)}` : ' (another pass owns the store)'} — RAM disk left mounted; nothing detached, nothing rewritten. Fix and re-run setup.`,
+            detail: `drain failed${why} — RAM disk left mounted; nothing detached, nothing rewritten. Fix and re-run setup.`,
           },
           acted: false,
         }
