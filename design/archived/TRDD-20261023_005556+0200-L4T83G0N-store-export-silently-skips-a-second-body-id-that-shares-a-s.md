@@ -1,10 +1,10 @@
 ---
 trdd-id: L4T83G0N
 title: Store export silently skips a second body_id that shares a src_name
-column: todo
-status: tasked
+column: complete
+status: archived
 created: 2026-10-23T00:55:56+0200
-updated: 2026-10-23T00:59:54+0200
+updated: 2026-12-16T12:42:06+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -24,3 +24,8 @@ body_archive.rs:171 skips a body when out.exists(), so when pass.rs:726 re-inges
 ## Approval log
 
 - 2026-10-23T00:55:56+0200 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-16T12:42:06+0100 — COMPLETE by main-agent@agentlenspro. 633f38cd plus two unit tests in body_archive.rs; cargo test -p agentlens-core --lib body_archive:: 2 passed on 2026-12-16..
+
+## Acceptance criteria
+
+- [x] a second body under the same src_name is reported, a re-export is not
