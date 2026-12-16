@@ -179,6 +179,26 @@ suite('statusline-history — every view must actually EXECUTE', () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 
+  test('subagents reports the status of the LATEST sample, not an arbitrary one (issue 25)', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-laststatus-'))
+    try {
+      const s = new StatuslineStore({ root, autoTimer: false })
+      const now = Date.now()
+      // Many `running` samples first, one `completed` last: an any_value() over them answers `running`.
+      for (let i = 0; i < 20; i++) {
+        s.append({
+          session_id: SESSIONS[0],
+          tasks: [{ id: 'a1', type: 'local_agent', status: i < 19 ? 'running' : 'completed', description: 'finishes', startTime: now, model: 'claude-sonnet-5', contextWindowSize: 1_000_000, tokenCount: 1000 + i }],
+        }, 'subagent', now - (20 - i) * 1000)
+      }
+      s.flush()
+
+      const rows = await queryStatusline(root, 'subagent', VIEWS.subagents.sql(40, {}), { sinceMs: now - 3_600_000 })
+      assert.ok(rows)
+      assert.strictEqual(rows.length, 1)
+      assert.strictEqual(String(rows[0].status), 'completed')
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
   test('peaks reports the DELTA between consecutive samples, not the running total', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-peaks-'))
     try {
