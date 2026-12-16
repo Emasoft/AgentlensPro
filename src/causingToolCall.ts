@@ -95,7 +95,7 @@ function resolveTranscripts(opts: CausingCallsOptions): string[] {
     const out: string[] = []
     for (const base of bases) {
       let subs: string[]
-      try { subs = fs.readdirSync(base) } catch { continue }
+      try { subs = fs.readdirSync(base).sort() } catch { continue }
       for (const sub of subs) {
         const p = path.join(base, sub, `${opts.sessionId}.jsonl`)
         if (fs.existsSync(p)) out.push(p)
@@ -115,7 +115,7 @@ function resolveTranscripts(opts: CausingCallsOptions): string[] {
     for (const base of bases) for (const slug of slugs) {
       const dir = path.join(base, slug)
       let names: string[]
-      try { names = fs.readdirSync(dir) } catch { continue }
+      try { names = fs.readdirSync(dir).sort() } catch { continue }
       for (const n of names) {
         if (!n.endsWith('.jsonl')) continue
         const p = path.join(dir, n)
@@ -161,7 +161,7 @@ export async function causingToolCalls(opts: CausingCallsOptions): Promise<Causi
 
   // filename=true tags each row with its source file so a multi-session workspace scan knows WHICH
   // session issued each call. json_extract(... '$.content[*]') returns a LIST that UNNEST flattens to
-  // one row per content block; ORDER BY ts ASC gives the numbered, oldest-first burst timeline.
+  // one row per content block; ORDER BY ts ASC, filename ASC gives the numbered, oldest-first burst timeline, equal timestamps ordered by file.
   const readJson = transcriptReadSpec(files)
   const sql = `
     WITH lines AS (
@@ -180,7 +180,7 @@ export async function causingToolCalls(opts: CausingCallsOptions): Promise<Causi
     FROM blocks
     WHERE json_extract_string(block, '$.type') = 'tool_use'
       AND json_extract_string(block, '$.name') IN (${toolList})
-    ORDER BY timestamp ASC;`
+    ORDER BY timestamp ASC, filename ASC;`
 
   const inst = await duck.DuckDBInstance.create(':memory:')
   const con = await inst.connect()

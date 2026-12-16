@@ -52,7 +52,9 @@ pub fn resolve_project_slugs(path_or_slug: &str, roots: &[PathBuf]) -> Vec<Strin
     let mut found: Vec<String> = Vec::new();
     for root in roots {
         let Ok(rd) = std::fs::read_dir(root) else { continue };
-        for name in rd.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)) {
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for name in entries.iter().filter_map(|e| e.file_name().to_str().map(str::to_owned)) {
             let chars: Vec<char> = name.chars().collect();
             let hashed = chars.len() > SLUG_MAX_LEN && chars[SLUG_MAX_LEN] == '-' && name.starts_with(&head);
             if (name == naive || hashed) && !found.contains(&name) {
@@ -117,7 +119,9 @@ fn resolve_transcripts(opts: &CausingCallsOptions) -> Vec<PathBuf> {
         let mut out = Vec::new();
         for base in &opts.projects_dirs {
             let Ok(rd) = std::fs::read_dir(base) else { continue };
-            for sub in rd.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)) {
+            let mut entries: Vec<_> = rd.flatten().collect();
+            entries.sort_by_key(|e| e.file_name());
+            for sub in entries.iter().filter_map(|e| e.file_name().to_str().map(str::to_owned)) {
                 let p = base.join(sub).join(format!("{sid}.jsonl"));
                 if std::fs::metadata(&p).is_ok() {
                     out.push(p);
@@ -135,7 +139,9 @@ fn resolve_transcripts(opts: &CausingCallsOptions) -> Vec<PathBuf> {
             for slug in &slugs {
                 let dir = base.join(slug);
                 let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-                for name in rd.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)) {
+                let mut entries: Vec<_> = rd.flatten().collect();
+                entries.sort_by_key(|e| e.file_name());
+                for name in entries.iter().filter_map(|e| e.file_name().to_str().map(str::to_owned)) {
                     if !name.ends_with(".jsonl") {
                         continue;
                     }
@@ -177,7 +183,7 @@ pub fn causing_tool_calls(opts: &CausingCallsOptions) -> Value {
 
     let tools: Vec<&str> = opts.tools.map(<[&str]>::to_vec).unwrap_or_else(|| SPAWN_TOOLS.to_vec());
     // (timestamp, tool, subagent_type, model, input, sessionId) per matching content block.
-    let mut rows: Vec<(String, Value)> = Vec::new();
+    let mut rows: Vec<(String, String, Value)> = Vec::new();
     let mut total_lines = 0u64;
     let mut with_type = 0u64;
     for file in &files {
@@ -219,12 +225,12 @@ pub fn causing_tool_calls(opts: &CausingCallsOptions) -> Value {
                 // CAST(json_extract(...) AS VARCHAR) — the input serialized back, verbatim.
                 r.insert("input".into(), input.to_string().into());
                 r.insert("sessionId".into(), opts.session_id.map_or_else(|| session_from_file.clone(), str::to_owned).into());
-                rows.push((ts.to_owned(), Value::Object(r)));
+                rows.push((ts.to_owned(), file.to_string_lossy().into_owned(), Value::Object(r)));
             }
         });
     }
-    // ORDER BY timestamp ASC — stable, so equal timestamps keep file/line order.
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    // ORDER BY timestamp ASC, then file path: equal timestamps are ordered by file path.
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
     let torn = total_lines.saturating_sub(with_type);
     let note = (torn > 0).then(|| format!("{torn} line(s) unparseable and excluded."));
@@ -233,7 +239,7 @@ pub fn causing_tool_calls(opts: &CausingCallsOptions) -> Value {
         Value::Array(
             rows.into_iter()
                 .enumerate()
-                .map(|(i, (_, mut r))| {
+                .map(|(i, (_, _, mut r))| {
                     let obj = r.as_object_mut().expect("row object");
                     // `n` leads the wire object (the TS literal's key order).
                     let mut with_n = Map::new();
