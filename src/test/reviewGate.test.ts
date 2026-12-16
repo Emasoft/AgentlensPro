@@ -1196,6 +1196,15 @@ suite('reviewGate — scanTranscriptLines', () => {
     assert.deepStrictEqual(scan.work, { index: 0, cause: 'write-shaped command', detail: 'git commit' })
   })
 
+  test('a read-only Bash ls -la /tmp does not arm the gate, while a write-shaped control git commit does', () => {
+    const readOnly = scanTranscriptLines([assistantLine([bashBlock('ls -la /tmp')])], CWD)
+    assert.strictEqual(readOnly.work, null)
+    assert.strictEqual(decideGate(readOnly), null)
+    const control = scanTranscriptLines([assistantLine([bashBlock('git commit -m x')])], CWD)
+    assert.deepStrictEqual(control.work, { index: 0, cause: 'write-shaped command', detail: 'git commit' })
+    assert.notStrictEqual(decideGate(control), null)
+  })
+
   test('an Edit under /tmp does not arm (work null)', () => {
     const tmpEdit = { type: 'tool_use', name: 'Edit', input: { file_path: '/tmp/x' } }
     const scan = scanTranscriptLines([assistantLine([tmpEdit])], CWD)
@@ -1528,6 +1537,13 @@ suite('reviewGate — messages', () => {
     assert.ok(sub.includes(ARM_CAUSE_TEXT.edit))
     assert.ok(sub.includes('Edit a.ts'))
     assert.ok(sub.trim().endsWith('a quoted copy will not count).'), sub)
+  })
+
+  test('mainBlockReason with a write-shaped command names that cause text and not the edit text', () => {
+    const reason = mainBlockReason('write-shaped command', 'Bash: rm a.ts', 'review')
+    assert.ok(reason.includes(ARM_CAUSE_TEXT['write-shaped command']))
+    assert.ok(reason.includes('Bash: rm a.ts'))
+    assert.strictEqual(reason.includes(ARM_CAUSE_TEXT.edit), false, reason)
   })
 
   test('REVIEW_GATE_DIRECTIVE carries PROPOSAL_MARKER, both role rules, `[janitor-heartbeat]`, `interrupted`, `ai-maestro-janitor` and every NO_REVIEW_SENTINEL_EXAMPLES entry', () => {

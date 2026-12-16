@@ -5,7 +5,7 @@ import * as path from 'path'
 import {
   commandWriteReason, isEphemeralTarget, shellWords, textArms, PROPOSAL_MARKER,
   GIT_WRITE_SUBCOMMANDS, GH_MUTATING_VERBS, PKG_WRITE_VERBS, ALL_ARGS_ARE_TARGETS, LAST_ARG_IS_TARGET,
-  scriptRunnerReason, isNeverGatedTarget, isNoReviewSentinel,
+  scriptRunnerReason, isNeverGatedTarget, isNoReviewSentinel, NO_REVIEW_SENTINEL, NO_REVIEW_SENTINEL_EXAMPLES,
   commandWriteReasons, commandActions,
 } from '../cli/reviewGateTriggers'
 import { stripHeredocBodies, recordWrite } from '../cli/reviewGateTriggers'
@@ -918,5 +918,11 @@ suite('review-loop: isNoReviewSentinel (moved from reviewGate.ts, behaviour unch
     assert.strictEqual(isNoReviewSentinel('REVIEW-GATE: NO REVIEW POSSIBLE'), false)
     assert.strictEqual(isNoReviewSentinel('REVIEW-GATE: NO REVIEW POSSIBLE — ab'), false)
     assert.strictEqual(isNoReviewSentinel('prose quoting REVIEW-GATE: NO REVIEW POSSIBLE — rate-limited'), false)
+  })
+
+  test('a 7-character reason is refused, an 8-character one is accepted, and every NO_REVIEW_SENTINEL_EXAMPLES entry is accepted', () => {
+    assert.strictEqual(isNoReviewSentinel(NO_REVIEW_SENTINEL + ' — abcdefg'), false)
+    assert.strictEqual(isNoReviewSentinel(NO_REVIEW_SENTINEL + ' — abcdefgh'), true)
+    for (const ex of NO_REVIEW_SENTINEL_EXAMPLES) assert.strictEqual(isNoReviewSentinel(NO_REVIEW_SENTINEL + ' — ' + ex), true, ex)
   })
 })
