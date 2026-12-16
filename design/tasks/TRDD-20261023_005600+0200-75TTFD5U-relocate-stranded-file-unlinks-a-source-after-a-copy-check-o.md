@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-16T19:23:08+0100
+updated: 2026-12-16T19:25:53+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -31,3 +31,4 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 - Starvation by refused files is bounded for different-size destinations only. Open: same-size conflicts with different bytes are read and refused on every pass, the race before remove_file, and cleanup of .superseded-* files.
 - Release blocker from the review of the race fix: the fix moves the source to a hidden .name.relocating-* claim file, and nothing finds or restores a claim left behind by a crash or a failed hard_link. Needs recovery of leftover claims with a test before a release.
 - Second open item from the review of the race fix: when the source is proven changed and the hard_link that restores it fails, the outcome is classed Failed, so the copy created at the destination keeps its real name and a later file of that name is refused. On a filesystem without hard links the body stays under the hidden claim name. Needs a fix and a test with the leftover-claim recovery.
+- Both open items above, leftover claim files and the failed restore after a proven change, are release blockers. The failed-restore defect is confirmed in committed code at pass.rs:575. The race-fix commits 479d1807 and 617e1c8a are not to be pushed until both are fixed and tested.
