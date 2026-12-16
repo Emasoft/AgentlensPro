@@ -4,7 +4,7 @@
 //!   alstore reconstruct <storeDir> <bodyId>                print the exact original bytes
 //!   alstore verify <storeDir> <src_name> <body.json> [--ts-ms N]
 //!   alstore pass <storeDir> <bodiesDir> [--no-delete] [--durable-source]
-//!       [--max-bytes N] [--max-age-ms N] [--relocate-to DIR]   one throttled ingest pass;
+//!       [--max-bytes N] [--max-age-ms N] [--relocate-to DIR]   one throttled ingest pass; DIR must be on the same filesystem as bodiesDir (a rename, no copy), so on a volatile spool the relocated files stay on that volume;
 //!       skip/stranded state persists in <storeDir>/.pass-state.json across invocations
 //!   alstore unpark <storeDir> --names-file FILE   remove names (one per line) from the
 //!       persisted stranded set, under the pass lock (TRDD-8TM7I49X) — run AFTER the ts rows

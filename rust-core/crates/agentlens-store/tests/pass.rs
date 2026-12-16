@@ -558,9 +558,9 @@ fn different_size_refusals_are_bounded_per_pass_and_do_not_starve_a_healthy_stra
 }
 
 /// TRDD-75TTFD5U: past the refusal cap, a destination of the same size is still tried, so an identical copy
-/// left by an interrupted relocate is reclaimed when its attempt runs, even while different-size conflicts sort ahead of it.
+/// is unparked and left in place when its attempt runs, even while different-size conflicts sort ahead of it.
 #[test]
-fn an_identical_copy_past_the_refusal_limit_is_still_reclaimed() {
+fn an_identical_copy_past_the_refusal_limit_is_unparked_and_left_in_place() {
     let (bodies, store_dir) = fixture("identical-past-cap");
     let dest = store_dir.join("legacy");
     fs::create_dir_all(&dest).expect("mkdir");
@@ -586,8 +586,15 @@ fn an_identical_copy_past_the_refusal_limit_is_still_reclaimed() {
     };
     let (mut skip, mut fsynced) = (HashSet::new(), HashSet::new());
     let r = ingest_pass(&mut store, &opts, &mut skip, &mut stranded, &mut fsynced);
-    assert_eq!(r.stranded_relocated, 1, "the identical copy past the cap is reclaimed: {:?}", r.failed);
-    assert!(!bodies.join("identical.request.json").exists(), "the identical copy left the spool");
+    assert_eq!(r.stranded_relocated, 0, "an identical copy is not moved: {:?}", r.failed);
+    assert_eq!(
+        r.stranded_already_relocated,
+        vec!["identical.request.json".to_owned()],
+        "the identical copy is counted as already relocated: {:?}",
+        r.failed
+    );
+    assert!(!stranded.contains("identical.request.json"), "the identical copy is unparked");
+    assert!(bodies.join("identical.request.json").exists(), "the identical source is left in place");
     assert_eq!(fs::read_to_string(dest.join("identical.request.json")).unwrap(), identical_raw);
     assert!(bodies.join("conflict3.request.json").exists(), "the skipped conflict is kept on the spool");
     assert!(
