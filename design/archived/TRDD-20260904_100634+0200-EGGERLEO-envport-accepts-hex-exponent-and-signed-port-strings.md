@@ -1,9 +1,9 @@
 ---
 trdd-id: EGGERLEO
 title: envPort accepts hex exponent and signed forms that nobody types as a port
-column: todo
+column: complete
 created: 2026-09-04T10:06:34+0200
-updated: 2026-10-04T14:25:24+0200
+updated: 2026-12-16T06:50:44+0100
 current-owner: main-session
 task-type: bugfix
 project-id: agentlenspro
@@ -17,6 +17,10 @@ npt: []
 eht: []
 implementation-commits: []
 external-refs: []
+status: archived
+approved: true
+approval-judge: main-agent@agentlenspro
+approval-datetime: 2026-12-16T06:50:44+0100
 ---
 
 # `envPort` validates the range but not the SHAPE, so `0x1F80` is a valid port
@@ -216,3 +220,8 @@ when the shape is earned.
 
 2026-10-04 DECISION (main agent, under the owner instruction "decide the rest by yourself based on tests and verified facts"): REJECT non-decimal literals. Reason: the Rust server already rejects these spellings (server_stats.rs mcp_port_from_env parses u16), so the change makes the two engines agree rather than choosing a new policy. Guard is the card's corrected /^\+?\d+$/ on the trimmed value because Rust accepts a leading plus. Affected callers: clientPort (UI/MCP URLs), alcoreServeArgs, setup resolveCtx, resolveServerPorts, telemetryConfig; a previously accepted spelling now falls back to the default port.
 2026-10-04 DONE: envPort guard in src/cli/cliCore.ts; warnIfPortRejected prints one stderr warning per variable and value (wired in clientPort only). Tests: cliCoreUrls.test.ts suite 'envPort agrees with the server' (18 rows from the Rust table plus card vectors, plus the warn-once test), setupPortEnv.test.ts 3e3/0x50/0b11 now REJECTED and +8080 ACCEPTED; red with the old parser 13 failing, green 68 passing. OWED: warning calls in alcoreServeArgs (serverControl.ts) and the setup.ts port closure, outside this slice.
+2026-12-16: owed item done. alcoreServeArgs (f2adcd24) and the setup.ts port closure (916b6c50) call warnIfPortRejected; test 3f811182 covers alcoreServeArgs. cliCoreUrls 25 passing, setupPortEnv 49 passing, check-types exit 0. The setup.ts warning has no dedicated assertion.
+
+## Approval log
+
+- 2026-12-16T06:50:44+0100 — COMPLETE by main-agent@agentlenspro. owed warning calls landed; decision recorded 2026-10-04.
