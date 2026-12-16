@@ -79,6 +79,14 @@ fn bodies_pass_skips_and_counts_an_unmovable_state() {
         assert_eq!(stats["bodies"]["stateLoadFails"], 1, "server_stats must count the skipped tick");
         assert_eq!(stats["bodies"]["lastStateLoadFailAt"], last_at, "server_stats must report the skip time");
     }
+    // A second skipped tick: without it a flag stuck at 1 would pass for a consecutive count.
+    bodies_pass(&state, agentlens_core::now_ms() as f64);
+    let (_, last_at) = state_load_failures();
+    {
+        let guard = state.lock().unwrap();
+        let stats = agentlens_core::server_stats::server_stats(&guard, agentlens_core::now_ms());
+        assert_eq!(stats["bodies"]["stateLoadFails"], 2, "the count must rise on every consecutive skipped tick");
+    }
     std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::remove_file(&state_file).unwrap();
     bodies_pass(&state, agentlens_core::now_ms() as f64);
