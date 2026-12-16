@@ -175,6 +175,27 @@ suite('setup spool-migration — the REAL flow with stubbed seams (order + refus
     } finally { fs.rmSync(f.dir, { recursive: true, force: true }); fs.rmSync(s.volume, { recursive: true, force: true }) }
   })
 
+  test('a failed drain shows the tail of a long error, where alstore puts its reason, and logs the full text', async () => {
+    const f = ctxFixture({ OTEL_LOG_RAW_API_BODIES: SPOOL_VALUE })
+    const s = stubDeps({ volumeMounted: true })
+    const full = `alstore pass failed (/stub/alstore): Command failed: /stub/alstore pass ${'/long/path'.repeat(100)} — store is read-only`
+    s.deps.drain = async () => { throw new Error(full) }
+    const realError = console.error
+    const logged: string[] = []
+    console.error = (...a: unknown[]) => { logged.push(a.map(String).join(' ')) }
+    try {
+      plistFixture(s.deps.plistPath)
+      const { result } = await runSpoolMigration(f.ctx, s.deps)
+      assert.strictEqual(result.verify, 'FAIL')
+      assert.ok((result.detail ?? '').includes('store is read-only'), result.detail)
+      assert.ok((result.detail ?? '').length < 700, String(result.detail?.length))
+      assert.ok(logged.some(l => l.includes(full)), logged.join('\n'))
+    } finally {
+      console.error = realError
+      fs.rmSync(f.dir, { recursive: true, force: true }); fs.rmSync(s.volume, { recursive: true, force: true })
+    }
+  })
+
   test('an incomplete drain (failed bodies or throttled) refuses before detach', async () => {
     const f = ctxFixture({ OTEL_LOG_RAW_API_BODIES: SPOOL_VALUE })
     const s = stubDeps({ volumeMounted: true, drainResult: { failed: ['b-003.json'], throttled: false } })
