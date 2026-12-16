@@ -434,6 +434,18 @@ suite('autoSetup — every launch checks presence + drift and repairs only what 
     } finally { empty.cleanup() }
   })
 
+  test('a throw during a forced first-run setup over a foreign setting exits CONFIG, like a setup that fails without throwing (TRDD-QOKZ7RIL)', async () => {
+    const empty = makeFx()
+    try {
+      // In the managed file: a foreign value in settings.json would make the machine not `nothingInstalled`.
+      fs.mkdirSync(path.dirname(empty.managedPath), { recursive: true })
+      fs.writeFileSync(empty.managedPath, JSON.stringify({ env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'https://gw.corp.example/otlp' } }))
+      let full = 0
+      const code = await maybeAutoSetup(['budget'], { ctx: empty.ctx, forceInstall: true, repair: recorder().repair, fullSetup: async () => { full++; throw new Error('disk on fire') }, stderr: lines().say })
+      assert.strictEqual(full, 1, 'the first-run branch must have been reached')
+      assert.strictEqual(code, EXIT.CONFIG)
+    } finally { empty.cleanup() }
+  })
   test('source guard: autoSetup.ts never writes settings.json itself (every mutation is safeConfigEdit, inside the setup steps)', () => {
     const src = fs.readFileSync(path.resolve(REPO_ROOT, 'src', 'cli', 'autoSetup.ts'), 'utf8')
     assert.ok(!/writeFile/.test(src), 'no writeFile anywhere in autoSetup.ts')
