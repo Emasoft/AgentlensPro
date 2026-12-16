@@ -2,7 +2,7 @@
 name: claude-code-transcript-turn-shapes
 description: "how do I find the start of a turn in a Claude Code transcript / what record starts a turn / turnPosition is an object / turnOrigin scheduled heartbeat cron prompt record shape / is a heartbeat a user record or an attachment / task notification turn / queued_command attachment / Stop hook feedback is not a new turn / isSidechain subagent transcript / origin kind human / isMeta user record / compact summary turn start / transcript parser counts turns wrong / tool results carry no turnPosition / isMeta must not exclude a turn start / does an attachment ever start a turn"
 ocd: 2026-10-14
-lmd: 2026-10-14
+lmd: 2026-12-16
 metadata:
   node_type: memory
   type: project
@@ -11,6 +11,21 @@ publish-globally: false
 ---
 
 # Claude Code transcript turn shapes
+
+
+^ATOM-WY82-EX6U [desc: "a promptId can resume after rows of another turn, so 'scan until the first foreign promptId' misses rows of the turn; search vetoes in every run", keywords: promptId_not_contiguous promptId_resumes interleaved_turns rows_of_one_turn scan_stops_at_first_foreign_promptId review_gate_skipped_an_unreviewed_turn review_gate_stood_down self_review_veto_missed reviewModLive stop_hook_summary_no_promptId has_NO_harness_review turn_window_boundary widen_transcript_tail_window, type: project, ocd: 2026-12-16, lmd: 2026-12-16]
+
+The rows of one turn are NOT contiguous in a Claude Code transcript: a `promptId` can resume after rows of another turn. Measured 2026-12-16 in one real main transcript: 2418 contiguous runs for 2376 distinct promptIds. Some rows carry no `promptId` at all (hook attachments, the `system` / `stop_hook_summary` row).
+
+So "find the first row of the turn and read until the first row of another promptId" reads only the FIRST run of the turn. In `src/cli/reviewModLive.ts` (shipped from v2.35.0 through v2.37.2) that loop ended at the first foreign row, so a "could not review" veto written in a later run was never seen and the review gate stood down on a turn nobody had reviewed. Every test fixture was contiguous, so the suite stayed green.
+
+How to apply, for any reader that decides something from "the rows of this turn":
+- evidence that PERMITS skipping a check may be counted narrowly (the mod's marker counts only in the first run);
+- evidence that FORBIDS skipping must be searched in every run of the promptId, and in promptId-less rows up to the last row of that id;
+- write an interleaved fixture (`A, B, A`) beside the contiguous one;
+- do not fix a miss by widening the read window before measuring that the window is the cause: a wider window can also reach a permitting row that a boundary rule then pairs with a run whose veto is still unseen.
+
+Not measured: where Claude Code places a `stop_hook_summary` row relative to an interleaved turn. The fix treats it as belonging to the judged turn, which can only cause an extra review.
 
 ## Superseded
 
