@@ -4,7 +4,7 @@ title: Stranded relocation can move a re-emitted body that was never ingested
 column: todo
 status: tasked
 created: 2026-12-16T23:05:20+0100
-updated: 2026-12-17T00:30:01+0100
+updated: 2026-12-17T00:32:02+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -31,3 +31,4 @@ Found 2026-12-16 reviewing the rename fix for TRDD-75TTFD5U (70c309da). relocate
 
 - agentlenspro setup also relocates (setup.ts:683), but across volumes, which takes the copy path. This card is about the same-volume rename, so it is reached through alstore --relocate-to on one volume. Not a release blocker on that basis: it deletes nothing.
 - The rename that motivated this card is reverted. The case remains in the shipped copy path, including for setup: a parked body rewritten between two passes is relocated without being ingested. It predates this release, and no bytes are deleted.
+- Correction: that it happens through setup is not established. setup relocates into <data>/otel-bodies, which the ordinary pass drains, and the code comment at pass.rs:845 says a legacy parked body is routed to the normal gate there, so it is probably ingested later. Not tested.

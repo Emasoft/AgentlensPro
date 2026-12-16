@@ -1,10 +1,10 @@
 ---
 trdd-id: D2KY0ZR9
 title: No gate stopped seven commits that pushed the store-opener counts over the caps
-column: dev
+column: testing
 status: tasked
 created: 2026-10-17T12:08:11+0200
-updated: 2026-12-16T22:13:45+0100
+updated: 2026-12-17T00:32:01+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: infra
