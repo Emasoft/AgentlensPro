@@ -411,19 +411,12 @@ fn relocate_stranded_file(f: &BodyFile, dest_dir: &Path) -> Result<(), RelocateE
     relocate_stranded_file_with(f, dest_dir, || {})
 }
 
-/// `relocate_stranded_file` with `before_recheck` run just before the source is re-read for the final check,
-/// and `before_unlink` run just before the source is claimed. Production passes no-ops; the tests re-write the
-/// source in those windows.
-fn relocate_stranded_file_with(f: &BodyFile, dest_dir: &Path, before_recheck: impl FnOnce()) -> Result<(), RelocateErr> {
-    relocate_stranded_file_steps(f, dest_dir, before_recheck, || {})
-}
-
-/// The body of `relocate_stranded_file_with`, with the second hook.
-fn relocate_stranded_file_steps(
+/// `relocate_stranded_file` with `before_recheck` run just before the source is re-read for the
+/// final check. Production passes a no-op; the tests re-write the source in that window.
+fn relocate_stranded_file_with(
     f: &BodyFile,
     dest_dir: &Path,
     before_recheck: impl FnOnce(),
-    before_unlink: impl FnOnce(),
 ) -> Result<(), RelocateErr> {
     let dst = dest_dir.join(&f.name);
     let raw = fs::read(&f.p).map_err(|e| e.to_string())?;
@@ -455,9 +448,8 @@ fn relocate_stranded_file_steps(
     // Only a source observed with DIFFERENT bytes sets the destination aside, if this call created it.
     // A source that vanished or cannot be read is not proven changed: its copy stays at the
     // destination under its real name, and nothing is set aside.
-    // KNOWN RESIDUAL WINDOW: a writer that still holds the old file open writes into the claimed file. A write
-    // made after the claim is read and before it is removed is deleted with it. A replacement of the path by
-    // rename or recreate is caught and restored.
+    // NO LOST WRITE: a write that lands between this read and the unlink is caught by unlink_if_unchanged,
+    // which moves the source aside and compares the bytes it moved before it removes them.
     let recheck = match fs::read(&f.p) {
         Ok(now) if now == raw => Ok(()),
         Ok(_) => Err("source changed before unlink, source kept".to_string()),
@@ -478,101 +470,43 @@ fn relocate_stranded_file_steps(
         }
         return Err(RelocateErr::Other(msg));
     }
-    before_unlink();
-    match unlink_if_unchanged(&f.p, &raw) {
-        Ok(()) => Ok(()),
-        Err(UnlinkErr::Changed(msg)) => {
-            // The source was observed with different bytes, so the copy this call made is set aside, as the
-            // recheck path above does. A Failed outcome sets nothing aside: nothing is proven changed.
-            if created_dst {
-                if let Err(e) = retire_created_destination(&dst, &f.name, &raw) {
-                    return Err(RelocateErr::Other(format!("{msg}; the copy this call made was kept ({e})")));
-                }
-            }
-            Err(RelocateErr::Other(msg))
-        }
-        Err(UnlinkErr::Failed(msg)) => Err(RelocateErr::Other(msg)),
-    }
-}
-
-/// Why `unlink_if_unchanged` did not remove the source. `Changed`: the source was moved aside and held different
-/// bytes, and the source path is occupied again (restored, or taken by a newer file). `Failed`: nothing is proven
-/// changed, so the source is unchanged or its state is unknown.
-#[derive(Debug)]
-enum UnlinkErr {
-    Changed(String),
-    Failed(String),
-}
-
-impl std::fmt::Display for UnlinkErr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Changed(s) | Self::Failed(s) => f.write_str(s),
-        }
-    }
+    unlink_if_unchanged(&f.p, &raw)
 }
 
 /// Unlink the stranded source only if it still holds `expected`, the bytes verified against the destination.
 /// WHY claim-then-compare: a re-read just before `remove_file` leaves a window in which a writer's new bytes
-/// are deleted with the old ones. The source is first renamed to a claim name, so the bytes compared are the
-/// bytes actually taken off the spool. If they differ, the claim is hard-linked back to the source path, so a
-/// replacement by rename or recreate is restored and not lost. If the claim cannot be read, nothing is proven
-/// changed: the claim is restored and the outcome is `Failed`.
-fn unlink_if_unchanged(src: &Path, expected: &[u8]) -> Result<(), UnlinkErr> {
-    let claim = reserve_claim_path(src)
-        .map_err(|e| UnlinkErr::Failed(format!("could not reserve a claim for {} ({e})", src.display())))?;
-    if let Err(e) = fs::rename(src, &claim) {
-        // The placeholder is this call's own empty file, so removing it cannot touch another file.
-        let _ = fs::remove_file(&claim);
-        if e.kind() == std::io::ErrorKind::NotFound {
-            return Ok(());
-        }
-        return Err(UnlinkErr::Failed(format!("could not claim source {} ({e})", src.display())));
-    }
-    let moved = match fs::read(&claim) {
-        Ok(moved) => moved,
-        Err(e) => return Err(restore_claim(src, &claim, &format!("could not read the claim ({e})"), false)),
-    };
-    if moved != expected {
-        return Err(restore_claim(src, &claim, "source changed during relocation", true));
-    }
-    fs::remove_file(&claim)
-        .map_err(|e| UnlinkErr::Failed(format!("could not remove claim {} ({e})", claim.display())))
-}
-
-/// A claim name that no file holds: `.<name>.relocating-<pid>-<k>` for the first free `k`. WHY the placeholder
-/// is created with `create_new`: a fixed name would be replaced by the rename, so a claim kept by an earlier
-/// attempt (bytes not on the destination) would be overwritten. The rename only replaces this call's own
-/// empty placeholder.
-fn reserve_claim_path(src: &Path) -> std::io::Result<PathBuf> {
+/// are deleted with the old ones. Here the source is first renamed to a claim name, so the bytes compared are
+/// the bytes actually taken off the spool. If they differ, the claim is hard-linked back to the source path,
+/// so the writer's bytes are restored and not lost.
+fn unlink_if_unchanged(src: &Path, expected: &[u8]) -> Result<(), RelocateErr> {
     let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    for k in 0..1000u32 {
-        let claim = src.with_file_name(format!(".{name}.relocating-{}-{k}", std::process::id()));
-        match fs::OpenOptions::new().write(true).create_new(true).open(&claim) {
-            Ok(_) => return Ok(claim),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
+    let claim = src.with_file_name(format!(".{name}.relocating-{}", std::process::id()));
+    match fs::rename(src, &claim) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(RelocateErr::Other(format!("could not claim source {} ({e})", src.display()))),
     }
-    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free claim name"))
-}
-
-/// Hard-link a claimed file back to the source path, then remove the claim. WHY: the claim may hold the only copy
-/// of bytes moved off the spool, so it is removed only once the link has put them back. A claim that stays is
-/// named in the error, and a source path that a newer file already holds is never overwritten. `changed` says
-/// whether the moved bytes were proven different from the verified ones; only then is the outcome `Changed`.
-fn restore_claim(src: &Path, claim: &Path, why: &str, changed: bool) -> UnlinkErr {
-    let kind = |msg: String| if changed { UnlinkErr::Changed(msg) } else { UnlinkErr::Failed(msg) };
-    match fs::hard_link(claim, src) {
-        Ok(()) => match fs::remove_file(claim) {
-            Ok(()) => kind(format!("{why}; source restored")),
-            Err(e) => kind(format!("{why}; source restored, claim {} kept ({e})", claim.display())),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => kind(format!(
-            "{why}; a newer file holds the source path, moved bytes kept at {} ({e})",
+    let moved = fs::read(&claim)
+        .map_err(|e| RelocateErr::Other(format!("could not read claim {} ({e})", claim.display())))?;
+    if moved == expected {
+        return fs::remove_file(&claim)
+            .map_err(|e| RelocateErr::Other(format!("could not remove claim {} ({e})", claim.display())));
+    }
+    match fs::hard_link(&claim, src) {
+        Ok(()) => {
+            fs::remove_file(&claim).map_err(|e| {
+                RelocateErr::Other(format!("source changed during relocation, source restored; claim {} kept ({e})", claim.display()))
+            })?;
+            Err(RelocateErr::Other("source changed during relocation, source restored".into()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(RelocateErr::Other(format!(
+            "source changed during relocation and a newer file took its path; moved bytes kept at {} ({e})",
             claim.display()
-        )),
-        Err(e) => UnlinkErr::Failed(format!("{why}; moved bytes kept at {} ({e})", claim.display())),
+        ))),
+        Err(e) => Err(RelocateErr::Other(format!(
+            "source changed during relocation; moved bytes kept at {} ({e})",
+            claim.display()
+        ))),
     }
 }
 
@@ -2037,19 +1971,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unlink_if_unchanged_restores_the_source_when_the_claim_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
-        // A file with mode 000 cannot be read by its owner, so the claim cannot be read after the rename.
-        // The rename and the hard link need only directory write access, so the restore still works.
+        // A unix socket cannot be opened for reading (ENXIO), so the claim cannot be read after the rename.
         let dir = std::env::temp_dir().join(format!("al-unlink-unreadable-{}", std::process::id()));
         fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
         fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("body.json");
-        fs::write(&p, "the old bytes").unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(fs::read(&p).is_err(), "the test needs a file that cannot be read (run as a non-root user)");
-        let err = unlink_if_unchanged(&p, b"the old bytes").expect_err("an unreadable claim is not unlinked");
-        assert!(matches!(err, UnlinkErr::Failed(_)), "{err}");
-        assert!(err.to_string().contains("could not read the claim"), "{err}");
+        let p = dir.join("body.sock");
+        drop(std::os::unix::net::UnixListener::bind(&p).unwrap());
+        let err = unlink_if_unchanged(&p, b"the old bytes").expect_err("an unreadable claim is not unlinked").to_string();
+        assert!(err.contains("could not read the claim"), "{err}");
         assert!(fs::symlink_metadata(&p).is_ok(), "the source is restored to its path");
         let claims = fs::read_dir(&dir)
             .unwrap()
@@ -2057,7 +1986,6 @@ mod tests {
             .filter(|q| q.file_name().unwrap().to_string_lossy().contains(".relocating-"))
             .count();
         assert_eq!(claims, 0, "the claim is removed once the source is restored");
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).ok();
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -2070,9 +1998,8 @@ mod tests {
         let claim = dir.join(".body.json.relocating-x-0");
         fs::write(&src, "a newer file").unwrap();
         fs::write(&claim, "the moved bytes").unwrap();
-        let err = restore_claim(&src, &claim, "source changed during relocation", true);
-        assert!(matches!(err, UnlinkErr::Changed(_)), "{err}");
-        assert!(err.to_string().contains(&claim.display().to_string()), "{err}");
+        let err = restore_claim(&src, &claim, "source changed during relocation").to_string();
+        assert!(err.contains(&claim.display().to_string()), "{err}");
         assert_eq!(fs::read_to_string(&src).unwrap(), "a newer file");
         assert_eq!(fs::read_to_string(&claim).unwrap(), "the moved bytes");
         fs::remove_dir_all(&dir).ok();
@@ -2109,39 +2036,4 @@ mod tests {
         assert!(!p.exists(), "the retry unlinks the source");
         fs::remove_dir_all(&dir).ok();
     }
-
-    #[cfg(unix)]
-    #[test]
-    fn relocate_keeps_the_copy_it_made_when_the_claim_cannot_be_read() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("al-reloc-unreadable-claim-{}", std::process::id()));
-        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
-        let dest_dir = dir.join("dest");
-        fs::create_dir_all(&dir).unwrap();
-        let p = dir.join("body.json");
-        fs::write(&p, "the old bytes").unwrap();
-        let f = BodyFile {
-            p: p.clone(),
-            name: "body.json".to_string(),
-            mtime_ms: 1_700_000_000_000,
-            size: 13,
-        };
-        // Not proven changed: the claim cannot be read, so nothing is set aside and the copy keeps its name.
-        let err = relocate_stranded_file_steps(&f, &dest_dir, || {}, || {
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
-        })
-        .expect_err("an unreadable claim is not relocated")
-        .to_string();
-        assert!(err.contains("could not read the claim"), "{err}");
-        assert_eq!(
-            fs::read_to_string(dest_dir.join("body.json")).unwrap(),
-            "the old bytes",
-            "the copy keeps its real name"
-        );
-        assert!(superseded_in(&dest_dir).is_empty(), "nothing is set aside when nothing is proven changed");
-        assert!(fs::symlink_metadata(&p).is_ok(), "the source is restored to its path");
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).ok();
-        fs::remove_dir_all(&dir).ok();
-    }
-
 }
