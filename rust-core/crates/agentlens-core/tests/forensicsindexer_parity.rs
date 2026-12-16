@@ -263,3 +263,52 @@ fn a_db_that_never_completed_a_run_is_not_fresh() {
         "an un-run DB was treated as fresh"
     );
 }
+
+/// TRDD-M6SVB8UY: the weight must split cache_creation the way cost_usd does, so a 1h tier larger than
+/// cache_creation is clamped to it before pricing (TS twin: src/test/forensicsIndex.test.ts). The control
+/// row, both tiers 0, is still priced as all-5m.
+#[test]
+fn m6svb8uy_a_1h_tier_larger_than_cache_creation_is_clamped_before_weighting() {
+    let dir = tmp("m6svb8uy");
+    let bodies = dir.join("otel-bodies");
+    std::fs::create_dir_all(&bodies).unwrap();
+    let main = main_db(&dir);
+    let respond = |n: u32, id: &str, cc: f64, e5m: f64, e1h: f64| {
+        let p = bodies.join(format!("{n}.response.json"));
+        let body = json!({
+            "id": id,
+            "model": "claude-opus-4-8",
+            "usage": {
+                "input_tokens": 300, "output_tokens": 50, "cache_read_input_tokens": 200,
+                "cache_creation_input_tokens": cc,
+                "cache_creation": { "ephemeral_5m_input_tokens": e5m, "ephemeral_1h_input_tokens": e1h },
+            },
+        });
+        std::fs::write(&p, body.to_string()).unwrap();
+        let mtime = filetime::FileTime::from_unix_time(((NOW_MS - 60_000.0) / 1000.0) as i64, 0);
+        filetime::set_file_mtime(&p, mtime).unwrap();
+    };
+    // Clamp row: cache_creation 100, but the 1h tier reports 1000 (larger than the total).
+    respond(1, "msg_M6_CLAMP", 100.0, 0.0, 1000.0);
+    // Control row: both tiers 0, flat total 100 (no clamp; priced as all-5m).
+    respond(2, "msg_M6_FLAT", 100.0, 0.0, 0.0);
+    let mut conn = open_forensics_db(&default_forensics_db(&dir), NOW_MS).unwrap();
+    index_api_calls(&mut conn, &opts_for(&bodies), &main, true, NOW_MS).unwrap();
+
+    let weight_of = |call_id: &str| -> f64 {
+        conn.query_row("SELECT billable_weight FROM api_calls WHERE call_id = ?1", [call_id], |r| r.get(0)).unwrap()
+    };
+    let model = Some("claude-opus-4-8");
+    let clamped = agentlens_core::forensics_db::billable_weight(0.0, 100.0, 200.0, 50.0, 300.0, model, NOW_MS);
+    let unclamped = agentlens_core::forensics_db::billable_weight(0.0, 1000.0, 200.0, 50.0, 300.0, model, NOW_MS);
+    // A model with no rate prices every row at 0.0, which would make the equalities below vacuous.
+    assert!(clamped > 0.0, "no rate for the model: the clamp cannot be checked");
+    // Clamped split: 1h = min(1000, 100) = 100, 5m = 100 - 100 = 0.
+    assert_eq!(weight_of("msg_M6_CLAMP"), clamped);
+    assert_ne!(weight_of("msg_M6_CLAMP"), unclamped, "the raw 1h tier was priced: no clamp");
+    // Control: flat total (both tiers 0) equals the all-5m split.
+    assert_eq!(
+        weight_of("msg_M6_FLAT"),
+        agentlens_core::forensics_db::billable_weight(100.0, 0.0, 200.0, 50.0, 300.0, model, NOW_MS)
+    );
+}
