@@ -4,7 +4,7 @@ title: an unmovable unreadable pass state stops the drain with only one log line
 column: todo
 status: tasked
 created: 2026-10-29T02:03:42+0100
-updated: 2026-10-29T02:04:43+0100
+updated: 2026-12-16T17:32:25+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -28,5 +28,9 @@ Found by the review of 805eea34. TRDD-FINMFYDE: when .pass-state.json cannot be 
 
 ## Acceptance criteria
 
-- [ ] /api/server-stats reports the consecutive skipped-tick count and the last time (test forcing a read failure plus a failed rename through bodies_pass).
+- [x] /api/server-stats reports the consecutive skipped-tick count and the last time (test forcing a read failure plus a failed rename through bodies_pass).
 - [ ] the test fails when the count is not exposed (mutation-checked).
+
+## Findings 2026-12-16
+
+- Box 1: tests/chores_bodies_unmovable_state.rs (unix only, needs a non-root user). Box 2, the mutation check, has not been run.
