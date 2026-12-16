@@ -98,6 +98,9 @@ jobs:
       - name: Check the distribution package carries compiled artifacts only
         run: node scripts/check-dist-contents.js
 
+      - name: Check store openers and duckdb-only
+        run: node scripts/check-duckdb-only.js
+
       # Bundles MUST be built BEFORE the unit suite: the server integration
       # tests boot the bundled standalone/server.js, which is an esbuild output
       # (only the .ts sources are tracked). Running mocha first fails with
