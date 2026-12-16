@@ -98,7 +98,8 @@ function isVeto(entry: Record<string, unknown>): boolean {
  *  1. Anchor: the FIRST entry of the window whose promptId is the judged prompt id. Stop and SubagentStop (and the supervisor on Stop) judge the stdin
  *     prompt_id; the supervisor on UserPromptSubmit judges the turn that just ended: the promptId of the latest entry whose promptId differs from the stdin one.
  *  2. The window runs from the anchor to the first entry of another turn (a different promptId) or the end of the tail. Stand down iff the window holds a
- *     mod attachment (isModAttachment) and no veto row (isVeto: the mod blocked a stop with its self-review text).
+ *     mod attachment (isModAttachment) and no veto row (isVeto: the mod blocked a stop with its self-review text) exists in the window or in any LATER run of
+ *     the same promptId (an id can resume after rows of another turn).
  *  3. No prompt_id, anchor outside the window, unreadable transcript, anything else: false. */
 export function reviewModLive(input: unknown, tail: TailReader): boolean {
   try {
@@ -123,17 +124,23 @@ export function reviewModLive(input: unknown, tail: TailReader): boolean {
     const anchor = entries.findIndex(e => idOf(e) === judged)
     if (anchor < 0) return false
     let sawMod = false
+    // A promptId can RESUME after rows of another turn. The attachment counts only in the first run (the supervisor on UserPromptSubmit judges the turn that
+    // just ended and must not count the attachment of the NEW prompt; anything later is a double review, the accepted failure), but a veto counts in EVERY run:
+    // stopping the scan at the first foreign row hid a self-review block in a later run and stood the gate down on a turn nobody reviewed.
+    let inJudged = true
+    let firstRun = true
     for (let i = anchor + 1; i < entries.length; i++) {
       const e = entries[i]
-      // The attachment belongs to the turn it follows: an entry of ANOTHER turn (a different promptId) ends the judged turn. Without this the supervisor on
-      // UserPromptSubmit, which judges the turn that just ended, would count the attachment of the NEW prompt for it. Stricter than contract rule 2 read
-      // literally (any line after the anchor); the only effect is a double review where the attachment sits after a foreign entry.
-      const other = idOf(e)
-      if (other !== null && other !== judged) break
-      if (e === null) continue
-      // The loop runs to the window end (no early return on the attachment): the mod block of a Stop it could not review lands AFTER the attachment.
+      // A row with no promptId (the attachment, a stop_hook_summary) belongs to the run it follows.
+      const id = idOf(e)
+      if (id !== null) {
+        inJudged = id === judged
+        if (!inJudged) firstRun = false
+      }
+      if (e === null || !inJudged) continue
+      // No early return on the attachment: the mod block of a Stop it could not review lands AFTER it.
       if (isVeto(e)) return false
-      if (isModAttachment(e)) sawMod = true
+      if (firstRun && isModAttachment(e)) sawMod = true
     }
     return sawMod
   } catch {
