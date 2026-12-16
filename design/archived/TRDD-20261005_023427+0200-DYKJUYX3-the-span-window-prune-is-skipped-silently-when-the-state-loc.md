@@ -1,10 +1,10 @@
 ---
 trdd-id: DYKJUYX3
 title: The span window prune is skipped silently when the state lock is busy
-column: todo
-status: tasked
+column: cancelled
+status: archived
 created: 2026-10-05T02:34:27+0200
-updated: 2026-10-05T03:18:11+0200
+updated: 2026-12-16T12:39:33+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -24,6 +24,7 @@ Follow-up of TRDD-YILE6N3T (completed 2026-10-05). The chore that prunes the spa
 ## Approval log
 
 - 2026-10-05T02:34:27+0200 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-16T12:39:33+0100 — CANCELLED by main-agent@agentlenspro. Premise does not hold on current main: prune_window has one caller, the 5 s tick at chores.rs:1658, which takes the state lock with the blocking lock_timed. A busy lock delays the prune; there is no path that skips it. Searched window.prune( and .prune_window( over agentlens-core/src 2026-12-16..
 
 ## Correction 2026-10-05
 
