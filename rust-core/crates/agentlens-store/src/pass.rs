@@ -376,8 +376,21 @@ fn fsync_path(p: &Path) -> std::io::Result<()> {
 
 /// TS `relocateStrandedFile`: verify-before-unlink, mtime preserved (the capture record).
 fn relocate_stranded_file(f: &BodyFile, dest_dir: &Path) -> Result<(), String> {
+    relocate_stranded_file_with(f, dest_dir, || {})
+}
+
+/// `relocate_stranded_file` with `before_recheck` run just before the source is re-read for the
+/// final check. Production passes a no-op; the tests re-write the source in that window.
+fn relocate_stranded_file_with(
+    f: &BodyFile,
+    dest_dir: &Path,
+    before_recheck: impl FnOnce(),
+) -> Result<(), String> {
     let dst = dest_dir.join(&f.name);
     let raw = fs::read(&f.p).map_err(|e| e.to_string())?;
+    // Whether THIS call created the destination. WHY: only a copy this call made may be set aside;
+    // a destination that already held these bytes belongs to an earlier pass and is left untouched.
+    let mut created_dst = false;
     if dst.exists() {
         let existing = fs::read(&dst).map_err(|e| e.to_string())?;
         if existing != raw {
@@ -389,6 +402,7 @@ fn relocate_stranded_file(f: &BodyFile, dest_dir: &Path) -> Result<(), String> {
         fs::write(&tmp, &raw).map_err(|e| e.to_string())?;
         set_mtime_ms(&tmp, f.mtime_ms).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &dst).map_err(|e| e.to_string())?;
+        created_dst = true;
         let back = fs::read(&dst).map_err(|e| e.to_string())?;
         if back != raw {
             let _ = fs::remove_file(&dst);
@@ -396,7 +410,54 @@ fn relocate_stranded_file(f: &BodyFile, dest_dir: &Path) -> Result<(), String> {
         }
         fsync_path(&dst).map_err(|e| e.to_string())?;
     }
+    before_recheck();
+    // WHY re-read the source here: the corpus is live, and the source may have been re-written
+    // after `raw` was read. Unlinking it then would delete bytes the destination does not hold.
+    // Only a source observed with DIFFERENT bytes sets the destination aside, if this call created it.
+    // A source that vanished or cannot be read is not proven changed: its copy stays at the
+    // destination under its real name, and nothing is set aside.
+    // KNOWN RESIDUAL WINDOW: a write that lands after this read and before the unlink below is still
+    // lost. Closing it needs a claim-then-compare protocol, which this change does not add.
+    let recheck = match fs::read(&f.p) {
+        Ok(now) if now == raw => Ok(()),
+        Ok(_) => Err("source changed before unlink, source kept".to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("source vanished before unlink, copy kept at the destination ({e})"));
+        }
+        Err(e) => return Err(format!("source re-read before unlink failed, source kept ({e})")),
+    };
+    if let Err(msg) = recheck {
+        if created_dst {
+            if let Err(e) = retire_created_destination(&dst, &f.name, &raw) {
+                return Err(format!("{msg}; the copy this call made was kept ({e})"));
+            }
+        }
+        return Err(msg);
+    }
     fs::remove_file(&f.p).map_err(|e| e.to_string())
+}
+
+/// Set aside the destination THIS call created, after its source changed under it: rename it to the
+/// sibling `<name>.superseded-<12 hex of sha256(raw)>`. WHY rename and not delete: the old bytes are
+/// the copy the store verified, so they stay on disk, while the destination path is freed and a retry
+/// is not blocked by "destination exists with different bytes". WHY no scanner ingests it: the name
+/// does not end in `.request.json` or `.response.json`, the only suffixes `body_files` lists. If the
+/// sibling already holds the same bytes, the duplicate `dst` is removed; if it holds different bytes,
+/// `dst` is left in place and an error is returned.
+fn retire_created_destination(dst: &Path, name: &str, raw: &[u8]) -> std::io::Result<()> {
+    // Lossy text form: equal to sha256(raw) for valid UTF-8; the byte check below guards the rest.
+    let hash = crate::sections::sha256_hex(&String::from_utf8_lossy(raw));
+    let sup = dst.with_file_name(format!("{name}.superseded-{}", &hash[..12]));
+    if sup.exists() {
+        if fs::read(&sup)?.as_slice() == raw {
+            return fs::remove_file(dst);
+        }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("{} exists with different bytes", sup.display()),
+        ));
+    }
+    fs::rename(dst, &sup)
 }
 
 /// mtime via utimensat-style std API (stable since 1.75: File::set_times).
@@ -1528,6 +1589,217 @@ mod tests {
             err.to_string().contains(&state.display().to_string()),
             "{err}"
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn relocate_keeps_a_source_rewritten_before_the_unlink_and_sets_aside_the_copy_it_created() {
+        // TRDD-75TTFD5U: the source is re-written after it was read and before the unlink. The
+        // destination did not exist, so this call created it and must set it aside, keeping the old bytes.
+        let dir = std::env::temp_dir().join(format!("al-reloc-created-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        let dest_dir = dir.join("dest");
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the old bytes").unwrap();
+        let f = BodyFile {
+            p: p.clone(),
+            name: "body.json".to_string(),
+            mtime_ms: 1_700_000_000_000,
+            size: 13,
+        };
+        let err = relocate_stranded_file_with(&f, &dest_dir, || {
+            fs::write(&p, "the new bytes, written after the read").unwrap();
+        })
+        .expect_err("a source re-written before the unlink must not be unlinked");
+        assert!(err.contains("source changed before unlink, source kept"), "{err}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "the new bytes, written after the read");
+        assert!(!dest_dir.join("body.json").exists(), "the destination path is freed for a retry");
+        let superseded: Vec<PathBuf> = fs::read_dir(&dest_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|q| q.file_name().unwrap().to_string_lossy().starts_with("body.json.superseded-"))
+            .collect();
+        assert_eq!(superseded.len(), 1, "the old bytes are set aside under exactly one .superseded name");
+        assert_eq!(fs::read_to_string(&superseded[0]).unwrap(), "the old bytes");
+        // The set-aside is what lets a retry succeed: the destination path is free, so the same
+        // relocate now copies the new bytes and unlinks the source.
+        relocate_stranded_file(&f, &dest_dir).expect("a retry after the set-aside must succeed");
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("body.json")).unwrap(),
+            "the new bytes, written after the read"
+        );
+        assert!(!p.exists(), "the retry unlinks the source");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn relocate_keeps_a_source_rewritten_before_the_unlink_and_a_destination_it_did_not_create() {
+        // TRDD-75TTFD5U: same race, but the destination already held the old bytes, so this call
+        // did not create it and it must stay.
+        let dir = std::env::temp_dir().join(format!("al-reloc-preexisting-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        let dest_dir = dir.join("dest");
+        fs::create_dir_all(&dest_dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the old bytes").unwrap();
+        let dst = dest_dir.join("body.json");
+        fs::write(&dst, "the old bytes").unwrap();
+        let f = BodyFile {
+            p: p.clone(),
+            name: "body.json".to_string(),
+            mtime_ms: 1_700_000_000_000,
+            size: 13,
+        };
+        let err = relocate_stranded_file_with(&f, &dest_dir, || {
+            fs::write(&p, "the new bytes, written after the read").unwrap();
+        })
+        .expect_err("a source re-written before the unlink must not be unlinked");
+        assert!(err.contains("source changed before unlink, source kept"), "{err}");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "the new bytes, written after the read");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "the old bytes", "a destination this call did not create is kept");
+        // OPEN CASE, not fixed here: the old-bytes destination stays, so a retry is refused until it is removed.
+        let again = relocate_stranded_file(&f, &dest_dir)
+            .expect_err("a retry against an old-bytes destination is refused");
+        assert!(again.contains("destination exists with different bytes"), "{again}");
+        assert!(p.exists(), "the source is kept by the refused retry");
+        fs::remove_dir_all(&dir).ok();
+    }
+    fn superseded_in(dir: &Path) -> Vec<PathBuf> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|q| q.file_name().unwrap().to_string_lossy().contains(".superseded-"))
+            .collect()
+    }
+
+    #[test]
+    fn relocate_keeps_the_copy_when_the_source_vanishes_before_the_unlink() {
+        let dir = std::env::temp_dir().join(format!("al-reloc-vanished-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        let dest_dir = dir.join("dest");
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the old bytes").unwrap();
+        let f = BodyFile {
+            p: p.clone(),
+            name: "body.json".to_string(),
+            mtime_ms: 1_700_000_000_000,
+            size: 13,
+        };
+        let err = relocate_stranded_file_with(&f, &dest_dir, || {
+            fs::remove_file(&p).unwrap();
+        })
+        .expect_err("a source that vanished before the unlink is not relocated");
+        assert!(err.contains("source vanished before unlink"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("body.json")).unwrap(),
+            "the old bytes",
+            "the copy stays under its real name"
+        );
+        assert!(superseded_in(&dest_dir).is_empty(), "nothing is set aside for a vanished source");
+        // Unlink then re-create with DIFFERENT bytes: the retry is refused, and the source is kept.
+        fs::write(&p, "the new bytes, re-emitted after the unlink").unwrap();
+        let again = relocate_stranded_file(&f, &dest_dir)
+            .expect_err("a re-emitted source cannot relocate over the old-bytes copy");
+        assert!(again.contains("destination exists with different bytes"), "{again}");
+        assert!(p.exists(), "the re-emitted source is kept");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn relocate_keeps_the_copy_when_the_source_becomes_unreadable_before_the_unlink() {
+        let dir = std::env::temp_dir().join(format!("al-reloc-unreadable-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        let dest_dir = dir.join("dest");
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the old bytes").unwrap();
+        let f = BodyFile {
+            p: p.clone(),
+            name: "body.json".to_string(),
+            mtime_ms: 1_700_000_000_000,
+            size: 13,
+        };
+        let err = relocate_stranded_file_with(&f, &dest_dir, || {
+            fs::remove_file(&p).unwrap();
+            fs::create_dir(&p).unwrap(); // a directory cannot be read as bytes
+        })
+        .expect_err("an unreadable source is not relocated");
+        assert!(err.contains("source re-read before unlink failed"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("body.json")).unwrap(),
+            "the old bytes",
+            "the copy stays at the destination"
+        );
+        assert!(
+            superseded_in(&dest_dir).is_empty(),
+            "an unreadable source is not proven changed, so nothing is set aside"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn relocate_removes_the_copy_it_made_when_an_identical_superseded_copy_exists() {
+        let dir = std::env::temp_dir().join(format!("al-reloc-dup-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        let dest_dir = dir.join("dest");
+        fs::create_dir_all(&dest_dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the old bytes").unwrap();
+        let sup = dest_dir.join(format!(
+            "body.json.superseded-{}",
+            &crate::sections::sha256_hex("the old bytes")[..12]
+        ));
+        fs::write(&sup, "the old bytes").unwrap();
+        let f = BodyFile {
+            p: p.clone(),
+            name: "body.json".to_string(),
+            mtime_ms: 1_700_000_000_000,
+            size: 13,
+        };
+        let err = relocate_stranded_file_with(&f, &dest_dir, || {
+            fs::write(&p, "the new bytes, written after the read").unwrap();
+        })
+        .expect_err("a source re-written before the unlink must not be unlinked");
+        assert!(err.contains("source changed before unlink, source kept"), "{err}");
+        assert!(!dest_dir.join("body.json").exists(), "the duplicate copy is removed");
+        assert_eq!(fs::read_to_string(&sup).unwrap(), "the old bytes", "the identical set-aside copy is kept");
+        assert_eq!(fs::read_to_string(&p).unwrap(), "the new bytes, written after the read");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn relocate_keeps_the_copy_it_made_when_a_superseded_name_holds_other_bytes() {
+        let dir = std::env::temp_dir().join(format!("al-reloc-other-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
+        let dest_dir = dir.join("dest");
+        fs::create_dir_all(&dest_dir).unwrap();
+        let p = dir.join("body.json");
+        fs::write(&p, "the old bytes").unwrap();
+        let sup = dest_dir.join(format!(
+            "body.json.superseded-{}",
+            &crate::sections::sha256_hex("the old bytes")[..12]
+        ));
+        fs::write(&sup, "other bytes").unwrap();
+        let f = BodyFile {
+            p: p.clone(),
+            name: "body.json".to_string(),
+            mtime_ms: 1_700_000_000_000,
+            size: 13,
+        };
+        let err = relocate_stranded_file_with(&f, &dest_dir, || {
+            fs::write(&p, "the new bytes, written after the read").unwrap();
+        })
+        .expect_err("a source re-written before the unlink must not be unlinked");
+        assert!(err.contains("source changed before unlink, source kept"), "{err}");
+        assert!(err.contains("exists with different bytes"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dest_dir.join("body.json")).unwrap(),
+            "the old bytes",
+            "the copy stays under its real name"
+        );
+        assert_eq!(fs::read_to_string(&sup).unwrap(), "other bytes", "the other set-aside copy is untouched");
         fs::remove_dir_all(&dir).ok();
     }
 }
