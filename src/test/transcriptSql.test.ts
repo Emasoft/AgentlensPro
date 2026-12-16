@@ -293,4 +293,18 @@ suite('runTranscriptSql — bounded DuckDB SQL over the transcripts (TRDD-YJQXLH
     assert.strictEqual(Number((r.rows ?? [])[0]?.n), 300)
     assert.ok(!/Torn-line check skipped/.test(r.coverage.note), r.coverage.note)
   })
+
+  // TRDD-2AM0Y9TA: the real break. DuckDB also reads an object as a MAP when the average share of records that
+  // carry each key is below 0.1, at any key count. 42 root keys here (far under 200), average about 0.07.
+  test('sparse root keys (average appearance below 0.1) still give one column per key', async () => {
+    const root = tmpProjects()
+    const proj = path.join(root, '-Users-x-sparse')
+    fs.mkdirSync(proj, { recursive: true })
+    const lines = Array.from({ length: 200 }, (_, i) => JSON.stringify({ type: 'user', uuid: 'u' + i, ['key_' + (i % 40)]: i }))
+    fs.writeFileSync(path.join(proj, 'sparse.jsonl'), lines.join('\n') + '\n')
+    const r = await runTranscriptSql({ projectsDirs: [root], sql: 'SELECT count(type) AS n FROM transcripts' })
+    assert.strictEqual(r.error, undefined, r.error)
+    assert.strictEqual(Number((r.rows ?? [])[0]?.n), 200)
+    assert.ok(!/Torn-line check skipped/.test(r.coverage.note), r.coverage.note)
+  })
 })
