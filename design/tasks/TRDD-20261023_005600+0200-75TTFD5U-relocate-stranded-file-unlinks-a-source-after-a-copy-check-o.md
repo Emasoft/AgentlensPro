@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-16T19:30:47+0100
+updated: 2026-12-16T19:50:26+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -33,3 +33,4 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 - Second open item from the review of the race fix: when the source is proven changed and the hard_link that restores it fails, the outcome is classed Failed, so the copy created at the destination keeps its real name and a later file of that name is refused. On a filesystem without hard links the body stays under the hidden claim name. Needs a fix and a test with the leftover-claim recovery.
 - Both open items above, leftover claim files and the failed restore after a proven change, are release blockers. The failed-restore defect is confirmed in committed code at pass.rs:575. The race-fix commits 479d1807 and 617e1c8a are not to be pushed until both are fixed and tested.
 - Still open after the recovery sweep now being written: a claim whose name is taken by a file with different bytes is kept and logged, but the scanner skips claim names, so that body is never ingested. It needs a restore under a new name the scanner reads, with a test. Also, removing an empty claim can delete a body that a writer with a descriptor opened before the rename is still going to fill, so young empty claims should be kept.
+- Decision: the claim-based race fix is reverted on main and kept on local branch keep/75TTFD5U-race. It kept growing and each review round found a new defect. The race itself stays open. It predates 2026-12-16, so it does not block a push; the re-check added by b1dcb17d only narrows it. Unfixed on the branch when parked: prune runs before the claim sweep, two leftover claims for one name can restore the older bytes, lock contention is reported as a pass failure. A new attempt should start from a design that never unlinks by path.
