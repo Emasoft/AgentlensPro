@@ -1,10 +1,10 @@
 ---
 trdd-id: 2AM0Y9TA
 title: Isolate why DuckDB collapsed real transcripts to one json column - the 200-key cause of 5F1AUV0B is not established
-column: dev
-status: tasked
+column: complete
+status: archived
 created: 2026-12-15T19:23:48+0100
-updated: 2026-12-16T06:31:35+0100
+updated: 2026-12-16T06:46:13+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -37,10 +37,17 @@ Default map inference collapsed 2 of 10 recent real transcripts (49.9 MB and 411
 
 ## Acceptance checklist
 
-- [ ] The trigger of the collapse is named from a measurement, or marked not isolatable with the evidence
-- [ ] A test reproduces the real shape (fails without map_inference_threshold=-1)
-- [ ] One query over the 411 MB main transcript is timed and its memory noted
+- [x] The trigger of the collapse is named from a measurement, or marked not isolatable with the evidence
+- [x] A test reproduces the real shape (fails without map_inference_threshold=-1)
+- [x] One query over the 411 MB main transcript is timed and its memory noted
 
 ## Approval log
 
 - 2026-12-15T19:23:48+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-16T06:46:13+0100 — COMPLETE by main-agent@agentlenspro. archived as complete (from column dev).
+
+## Result 2026-12-16
+
+Trigger: DuckDB infers an object as a MAP when average field appearance (mean over keys of records-with-key / records) is below field_appearance_threshold, default 0.1. Real prefix 483: 0.10117 typed; 484: 0.09999 collapsed. Measured by a worker, evidence in reports_dev/2AM0Y9TA/findings.md (gitignored). The boundary at exactly 0.1 is unstable. Separate key-count rule seen only for uniform string-valued objects.
+Test: sparse root keys case in src/test/transcriptSql.test.ts; run by the main agent: 19 pass, fails without map_inference_threshold=-1 with the real Binder error, passes again after restore.
+418 MB main transcript of session c3f13bb1, one count query with the fix: 2.26 s wall, about 1.0 GB max RSS, 161154 of 161154 rows typed. One run, warm machine.
