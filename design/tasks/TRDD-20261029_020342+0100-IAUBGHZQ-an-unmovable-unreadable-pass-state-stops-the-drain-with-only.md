@@ -4,7 +4,7 @@ title: an unmovable unreadable pass state stops the drain with only one log line
 column: todo
 status: tasked
 created: 2026-10-29T02:03:42+0100
-updated: 2026-12-16T17:32:25+0100
+updated: 2026-12-16T17:33:36+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -28,9 +28,10 @@ Found by the review of 805eea34. TRDD-FINMFYDE: when .pass-state.json cannot be 
 
 ## Acceptance criteria
 
-- [x] /api/server-stats reports the consecutive skipped-tick count and the last time (test forcing a read failure plus a failed rename through bodies_pass).
+- [ ] /api/server-stats reports the consecutive skipped-tick count and the last time (test forcing a read failure plus a failed rename through bodies_pass).
 - [ ] the test fails when the count is not exposed (mutation-checked).
 
 ## Findings 2026-12-16
 
 - Box 1: tests/chores_bodies_unmovable_state.rs (unix only, needs a non-root user). Box 2, the mutation check, has not been run.
+- Correction: box 1 unticked. The test shows the count rises and the time is set. chores.rs resets STATE_LOAD_FAILS to 0 at lines 711 and 751, but no test pins that the count is consecutive. Needed: a test that a successful tick after a skip brings it back to 0.
