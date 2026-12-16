@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'child_process'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { apiRequest, ApiRequestError, dataDir, dashboardUrl, envPort, fmtGb, fmtMb, init, mcpEndpoint, sleep, CONNECT_TIMEOUT_MS, PROBE_TIMEOUT_MS, STATUS_TIMEOUT_MS } from './cliCore'
+import { apiRequest, ApiRequestError, dataDir, dashboardUrl, envPort, fmtGb, fmtMb, init, mcpEndpoint, sleep, warnIfPortRejected, CONNECT_TIMEOUT_MS, PROBE_TIMEOUT_MS, STATUS_TIMEOUT_MS } from './cliCore'
 import { dataDirSource, dataPath } from '../dataDir'
 import { agentlensDisabled, noRevivePath, reviveBraked, STARTED_BY_ENV } from './killSwitch'
 // resetReviveBackoff/reviveBackoffStatus (TRDD-JJLI6GEH) — a deliberate `server start`/`restart`
@@ -197,8 +197,12 @@ export function ingestArgs(env: NodeJS.ProcessEnv, alcore: string | null): strin
 export function alcoreServeArgs(env: NodeJS.ProcessEnv = process.env, dir: string = dataDir(), ports?: { otlp: number; ui: number; mcp: number }): string[] {
   // Unset env falls back to the ports the last `server start` bound (ports.json), so the spawn
   // paths that cannot probe (hook revive, setup) rebind what the clients already dial.
-  const port = (raw: string | undefined, key: 'otlp' | 'ui' | 'mcp', fallback: number): string =>
-    ports ? String(ports[key]) : envPort(raw, readChosenPort(dir, key) ?? fallback)
+  const port = (raw: string | undefined, key: 'otlp' | 'ui' | 'mcp', fallback: number): string => {
+    if (ports) return String(ports[key])
+    const used = envPort(raw, readChosenPort(dir, key) ?? fallback)
+    warnIfPortRejected(`${key.toUpperCase()}_PORT`, raw, used)
+    return used
+  }
   const args = [
     'serve',
     '--data-dir', dir,
