@@ -198,6 +198,7 @@ fn get_window_budget_reproduces_the_ts_oracle_exactly() {
             Some(&account),
             case["args"].get("accountId").and_then(Value::as_str),
         );
+        let got = without_blind(got);
         assert_eq!(keys(&got), keys(exp), "{name}: key set/ORDER differs");
         for (k, ev) in exp.as_object().unwrap() {
             assert_eq!(&got[k], ev, "{name}.{k}");
@@ -248,19 +249,26 @@ fn the_empty_result_message_is_scoped_to_an_actual_filter() {
     assert_eq!(keys(&none), vec!["message"], "{none}");
 }
 
-/// Issue 57: no captured window must read as BLIND, and a captured one must not.
+/// Issue 57: BLIND when no window was captured for the account asked about, even if another account has one.
 #[test]
-fn window_tools_say_blind_only_when_no_window_was_captured() {
-    let empty = serde_json::json!({ "accountWindows": [], "window": {} });
-    let seen = serde_json::json!({ "accountWindows": [{ "accountUuid": "a1" }], "window": {} });
-    for (burn, blind) in [(&empty, true), (&seen, false)] {
-        let budget = agentlens_core::mcp_tools::get_window_budget(Some(burn), None, None);
-        let status = agentlens_core::mcp_tools::get_account_status(None, Some(burn), None, None);
-        assert_eq!(budget.get("blind").is_some(), blind, "get_window_budget: {budget}");
+fn window_tools_say_blind_when_the_asked_account_has_no_window() {
+    use agentlens_core::mcp_tools::{get_account_status, get_window_budget};
+    let empty = serde_json::json!({ "accountWindows": [] });
+    let other = serde_json::json!({ "accountWindows": [{ "accountUuid": "a1" }] });
+    // With no account resolved, the status tool matches the unattributed (null uuid) window.
+    let ours = serde_json::json!({ "accountWindows": [{ "accountUuid": null }] });
+    for (burn, blind) in [(&empty, true), (&other, true), (&ours, false)] {
+        let status = get_account_status(None, Some(burn), None, None);
         assert_eq!(status.get("blind").is_some(), blind, "get_account_status: {status}");
+        assert_eq!(status["summary"].as_str().unwrap().contains("BLIND"), blind, "summary: {status}");
     }
+    let rl = serde_json::json!({ "fiveHourUtilization": 12 });
+    assert!(get_account_status(None, Some(&other), None, Some(&rl)).get("blind").is_none(), "real percentages are not blind");
+    assert!(get_window_budget(Some(&empty), None, None).get("blind").is_some());
+    assert!(get_window_budget(Some(&other), None, None).get("blind").is_none());
+    assert!(get_window_budget(Some(&other), None, Some("a1")).get("blind").is_none());
+    assert!(get_window_budget(Some(&other), None, Some("ghost")).get("blind").is_some());
 }
-
 /// `get_lifecycle_events` exists as a shaper for ONE reason: the note. An empty `events` list is
 /// ambiguous on its own — it reads identically whether nothing happened or the hooks were never
 /// installed — so the payload must say which, and the note text is a wire contract shared with the
@@ -303,6 +311,17 @@ fn ttl_of(v: &Value) -> Option<agentlens_core::burn::cache_ttl::TtlContext> {
     })
 }
 
+/// Drops the Rust-only BLIND additions (issue 57) so the rest is still compared with the TS oracle exactly.
+fn without_blind(mut v: Value) -> Value {
+    let o = v.as_object_mut().unwrap();
+    if o.remove("blind").is_some() {
+        if let Some(Value::String(s)) = o.get_mut("summary") {
+            *s = s.replace(" · BLIND: no consumption captured for this account", "");
+        }
+    }
+    v
+}
+
 #[test]
 fn get_account_status_reproduces_the_ts_oracle_exactly() {
     let o = oracle();
@@ -321,6 +340,7 @@ fn get_account_status_reproduces_the_ts_oracle_exactly() {
             ttl_of(&case["ttl"]).as_ref(),
             case["rl"].as_object().map(|_| &case["rl"]),
         );
+        let got = without_blind(got);
         assert_eq!(keys(&got), keys(exp), "{name}: key set/ORDER differs (the note must be OMITTED when absent)");
         for (k, ev) in exp.as_object().unwrap() {
             assert_eq!(&got[k], ev, "{name}.{k}");

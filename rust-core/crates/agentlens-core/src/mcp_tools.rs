@@ -478,7 +478,7 @@ pub fn get_window_budget(burn: Option<&Value>, account: Option<&crate::burn::acc
             m.insert("message".into(), Value::String(format!("No consumption recorded for account {id} in the rolling windows.")));
         }
     }
-    if let Some(b) = blind_note(Some(burn)) {
+    if let Some(b) = blind_note(burn.get("accountWindows").is_some_and(Value::is_array) && accounts.is_empty()) {
         m.insert("blind".into(), b);
     }
     Value::Object(m)
@@ -691,18 +691,22 @@ pub fn get_account_status(
     if let Some(n) = note {
         m.insert("note".into(), n.into());
     }
-    if let Some(b) = blind_note(burn) {
+    let has_windows = burn.and_then(|b| b.get("accountWindows")).is_some_and(Value::is_array);
+    if let Some(b) = blind_note(has_windows && win.is_none() && cc.is_none()) {
+        if let Some(Value::String(s)) = m.get_mut("summary") {
+            s.push_str(" · BLIND: no consumption captured for this account");
+        }
         m.insert("blind".into(), b);
     }
     Value::Object(m)
 }
 
-/// Issue 57: with no captured window at all, the zeros and `n/a` of the window tools are not a
-/// measurement (a freshly restarted collector reads the same as an idle machine), so say so.
-fn blind_note(burn: Option<&Value>) -> Option<Value> {
-    let windows = burn?.get("accountWindows")?.as_array()?;
-    windows.is_empty().then(|| {
-        "BLIND: the collector has captured no consumption in the rolling windows, so a zero or n/a here is not a measurement of usage. See `agentlenspro get_account_status --all` or the session transcripts.".into()
+/// Issue 57: with no captured window for the account asked about, the zeros and `n/a` of the window
+/// tools are not a measurement (a freshly restarted collector reads the same as an idle account), so say so.
+/// Rust-only key and summary suffix: the parity tests strip both before comparing with the TS oracle.
+fn blind_note(unseen: bool) -> Option<Value> {
+    unseen.then(|| {
+        "BLIND: the collector has captured no consumption for this account in the rolling windows, so a zero or n/a here is not a measurement of usage. See `agentlenspro get_account_status --all` or the session transcripts.".into()
     })
 }
 
