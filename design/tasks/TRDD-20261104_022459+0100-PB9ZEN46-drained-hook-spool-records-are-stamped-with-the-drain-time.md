@@ -4,7 +4,7 @@ title: Drained hook-spool records are stamped with the drain time
 column: todo
 status: tasked
 created: 2026-11-04T02:24:59+0100
-updated: 2026-11-04T02:24:59+0100
+updated: 2026-12-16T12:39:18+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -24,3 +24,7 @@ Found during the TRDD-RBBEX59R step (c) review (spec design/specs/TRDD-RBBEX59R-
 ## Approval log
 
 - 2026-11-04T02:24:59+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Findings 2026-12-16
+
+- Not fixed. Passing the file-name time as now_ms is unsafe: the same value feeds calibrate_on_stop_failure (hook_events.rs:279 and 298), the account cache staleness (burn/runtime.rs:79, can return a previous account) and the statusline append (server receive time). Next step: split the parameter, event time for the stored record only and current time for everything else. Trace record-ts readers and past-day bucket selection first. Detail: reports_dev/fanout/PB9ZEN46.md.
