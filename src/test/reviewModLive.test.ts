@@ -238,6 +238,16 @@ suite("reviewModLive — the veto: a mod Stop block with the self-review text (T
     assert.strictEqual(live(stop(P2)), false, "control: the turn that holds it")
   })
 
+  test("a veto row in a RESUMED run of the judged turn (rows of another turn between) vetoes: no stand down", () => {
+    write([prompt(P1), attachment(), reply(P1), prompt(P2), reply(P2), reply(P1), rowA(P1)])
+    assert.strictEqual(live(stop(P1)), false, "shape A")
+    write([prompt(P1), attachment(), reply(P1), prompt(P2), reply(P2), reply(P1), rowB()])
+    assert.strictEqual(live(stop(P1)), false, "shape B, which has no promptId and belongs to the run it follows")
+    write([prompt(P1), attachment(), reply(P1), prompt(P2), rowB(), reply(P1)])
+    assert.strictEqual(live(stop(P1)), true, "control: a shape B row inside the other turn's run is not ours")
+    write([prompt(P1), reply(P1), prompt(P2), reply(P2), reply(P1), attachment()])
+    assert.strictEqual(live(stop(P1)), false, "control: an attachment only in a resumed run does not count")
+  })
   test("the supervisor on UserPromptSubmit with the veto row in the turn that just ended: no stand down", () => {
     write([prompt(P1), attachment(), reply(P1), rowA(P1), rowB(), prompt(P2)])
     assert.strictEqual(live({ hook_event_name: "UserPromptSubmit", prompt_id: P2, transcript_path: transcript }), false)
