@@ -67,23 +67,6 @@ pub fn acquire_pass_lock(store_dir: &Path) -> Result<fs::File, PassLockErr> {
     Ok(f)
 }
 
-/// The lock on one bodies dir, separate from the store lock. WHY: the store lock is keyed by the store dir, but the
-/// bodies dir is an independent input (alstore takes it as its own argument), so two passes over one bodies dir can
-/// hold two store locks. The claim sweep and every relocation change files in the bodies dir, so they run only under
-/// this lock. It is flock on the directory itself, so no file is created in the spool.
-pub fn acquire_spool_lock(bodies_dir: &Path) -> Result<fs::File, PassLockErr> {
-    use fs2::FileExt;
-    let dir = fs::File::open(bodies_dir).map_err(|e| PassLockErr::Io(format!("bodies dir unreadable ({e})")))?;
-    dir.try_lock_exclusive().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::WouldBlock {
-            PassLockErr::Busy
-        } else {
-            PassLockErr::Io(format!("bodies dir lock failed ({e})"))
-        }
-    })?;
-    Ok(dir)
-}
-
 /// The pass's cross-invocation memory: names already proven stored (`skipNames`) and names whose
 /// body could not be reconstructed (`strandedNames`). It lives in a FILE because a pass is not
 /// always a long-lived process — the `alstore pass` CLI is one pass per process, so without this
@@ -513,9 +496,8 @@ fn relocate_stranded_file_steps(
 }
 
 /// Why `unlink_if_unchanged` did not remove the source. `Changed`: the source was moved aside and held different
-/// bytes. Then either the source path is occupied again (restored, or taken by a newer file), or the hard link
-/// failed and the moved bytes are kept at the claim, where the claim sweep restores them on a later pass. `Failed`:
-/// nothing is proven changed, so the source is unchanged or its state is unknown.
+/// bytes, and the source path is occupied again (restored, or taken by a newer file). `Failed`: nothing is proven
+/// changed, so the source is unchanged or its state is unknown.
 #[derive(Debug)]
 enum UnlinkErr {
     Changed(String),
@@ -575,62 +557,6 @@ fn reserve_claim_path(src: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free claim name"))
 }
 
-/// The original name of a claim file `.<name>.relocating-<pid>-<k>`, or None when the file is not a claim.
-fn claim_original_name(file: &str) -> Option<&str> {
-    const MARK: &str = ".relocating-";
-    let body = file.strip_prefix('.')?;
-    let at = body.rfind(MARK)?;
-    let (orig, tail) = (&body[..at], &body[at + MARK.len()..]);
-    let (pid, k) = tail.split_once('-')?;
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    (!orig.is_empty() && digits(pid) && digits(k)).then_some(orig)
-}
-
-/// Recover the claims a crash or a failed hard link left behind (see `reserve_claim_path`). WHY it is safe: a claim
-/// is made only inside a relocation, and relocation runs only inside a pass that holds the bodies-dir lock
-/// (`acquire_spool_lock`), so no live relocation owns a claim here. Returns one log line per claim kept.
-fn sweep_leftover_claims(dir: &Path) -> Vec<String> {
-    let mut log = Vec::new();
-    // A listing problem is reported by body_files and prune_pass_names, not here. A claim this sweep cannot see
-    // stays where it is and is retried on a later pass.
-    let Ok(entries) = fs::read_dir(dir) else { return log };
-    for entry in entries.flatten() {
-        let Some(file) = entry.file_name().to_str().map(str::to_owned) else { continue };
-        let Some(orig) = claim_original_name(&file) else { continue };
-        let claim = entry.path();
-        if let Err(why) = sweep_one_claim(&claim, &dir.join(orig), orig) {
-            log.push(format!("leftover claim kept: {} ({why})", claim.display()));
-        }
-    }
-    log
-}
-
-/// Recover one claim. A missing name gets the claim hard-linked back, which never replaces a file; a name with
-/// identical bytes lets the claim go. A name with different bytes means a newer body was written after the claim, so
-/// the claim is set aside as a superseded copy: the older bytes must never come back under that name, and no scanner
-/// ingests a `.superseded-` name. Any error leaves both files in place.
-fn sweep_one_claim(claim: &Path, name: &Path, orig: &str) -> Result<(), String> {
-    let moved = fs::read(claim).map_err(|e| format!("claim unreadable ({e})"))?;
-    if moved.is_empty() {
-        return fs::remove_file(claim).map_err(|e| format!("empty claim not removed ({e})"));
-    }
-    match fs::symlink_metadata(name) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            fs::hard_link(claim, name).map_err(|e| format!("name not restored ({e})"))?;
-            fs::remove_file(claim).map_err(|e| format!("name restored, claim not removed ({e})"))
-        }
-        Err(e) => Err(format!("name not inspected ({e})")),
-        Ok(_) => {
-            let now = fs::read(name).map_err(|e| format!("name unreadable ({e})"))?;
-            if now == moved {
-                fs::remove_file(claim).map_err(|e| format!("identical claim not removed ({e})"))
-            } else {
-                retire_created_destination(claim, orig, &moved).map_err(|e| format!("superseded claim kept ({e})"))
-            }
-        }
-    }
-}
-
 /// Hard-link a claimed file back to the source path, then remove the claim. WHY: the claim may hold the only copy
 /// of bytes moved off the spool, so it is removed only once the link has put them back. A claim that stays is
 /// named in the error, and a source path that a newer file already holds is never overwritten. `changed` says
@@ -646,7 +572,7 @@ fn restore_claim(src: &Path, claim: &Path, why: &str, changed: bool) -> UnlinkEr
             "{why}; a newer file holds the source path, moved bytes kept at {} ({e})",
             claim.display()
         )),
-        Err(e) => kind(format!("{why}; moved bytes kept at {} ({e})", claim.display())),
+        Err(e) => UnlinkErr::Failed(format!("{why}; moved bytes kept at {} ({e})", claim.display())),
     }
 }
 
@@ -749,23 +675,6 @@ pub fn ingest_pass_observed_with(
     mut raw_facts_extractor: Option<&mut RawFactsExtractor<'_>>,
 ) -> PassResult {
     let mut res = PassResult::default();
-    // The bodies dir is locked for the whole pass: the claim sweep and every relocation change files in it. A dir that
-    // does not exist takes no lock here; the listing below reports it as it always did.
-    let _spool_lock = if opts.bodies_dir.is_dir() {
-        match acquire_spool_lock(&opts.bodies_dir) {
-            Ok(lock) => Some(lock),
-            Err(PassLockErr::Busy) => {
-                res.failed.push("bodies dir owned by another pass - pass skipped, state kept".to_string());
-                return res;
-            }
-            Err(PassLockErr::Io(e)) => {
-                res.failed.push(format!("{e} - pass skipped, state kept"));
-                return res;
-            }
-        }
-    } else {
-        None
-    };
     let mut relocate_failures = 0u32;
     let mut relocate_refusals = 0u32;
     let mut relocate_skipped = 0u32;
@@ -779,8 +688,6 @@ pub fn ingest_pass_observed_with(
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
     let cutoff = if opts.max_age_ms > 0 { now_ms - opts.max_age_ms } else { i64::MAX };
-    // Leftover claims are recovered under the bodies-dir lock (acquire_spool_lock) before the listing, so a restored name is listed this pass.
-    res.failed.extend(sweep_leftover_claims(&opts.bodies_dir));
     // A listing problem is reported once per tick by prune_pass_names, never here: ingestion reads every
     // file it can, and only a directory that cannot be read at all stops the pass.
     let listing = match body_files(&opts.bodies_dir) {
@@ -2234,81 +2141,6 @@ mod tests {
         assert!(superseded_in(&dest_dir).is_empty(), "nothing is set aside when nothing is proven changed");
         assert!(fs::symlink_metadata(&p).is_ok(), "the source is restored to its path");
         fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).ok();
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn restore_claim_keeps_a_proven_change_changed_when_the_link_fails_for_another_reason() {
-        let dir = std::env::temp_dir().join(format!("al-restore-nolink-{}", std::process::id()));
-        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
-        fs::create_dir_all(&dir).unwrap();
-        let claim = dir.join(".body.json.relocating-x-0");
-        fs::write(&claim, "the moved bytes").unwrap();
-        // The source directory does not exist, so the hard link fails with NotFound, not AlreadyExists.
-        let src = dir.join("missing-dir").join("body.json");
-        let err = restore_claim(&src, &claim, "source changed during relocation", true);
-        assert!(matches!(err, UnlinkErr::Changed(_)), "{err}");
-        assert_eq!(fs::read_to_string(&claim).unwrap(), "the moved bytes", "the claim keeps the moved bytes");
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn sweep_removes_an_empty_claim() {
-        let dir = std::env::temp_dir().join(format!("al-sweep-empty-{}", std::process::id()));
-        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
-        fs::create_dir_all(&dir).unwrap();
-        let claim = dir.join(".body.json.relocating-1-0");
-        fs::write(&claim, "").unwrap();
-        let log = sweep_leftover_claims(&dir);
-        assert!(log.is_empty(), "{log:?}");
-        assert!(!claim.exists(), "the empty claim is removed");
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn sweep_restores_a_claim_whose_name_is_missing() {
-        let dir = std::env::temp_dir().join(format!("al-sweep-missing-{}", std::process::id()));
-        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
-        fs::create_dir_all(&dir).unwrap();
-        let claim = dir.join(".body.json.relocating-1-0");
-        fs::write(&claim, "the moved bytes").unwrap();
-        let log = sweep_leftover_claims(&dir);
-        assert!(log.is_empty(), "{log:?}");
-        assert_eq!(fs::read_to_string(dir.join("body.json")).unwrap(), "the moved bytes", "the name is restored");
-        assert!(!claim.exists(), "the claim is removed once the name is back");
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn sweep_removes_a_claim_identical_to_its_name() {
-        let dir = std::env::temp_dir().join(format!("al-sweep-same-{}", std::process::id()));
-        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
-        fs::create_dir_all(&dir).unwrap();
-        let claim = dir.join(".body.json.relocating-1-0");
-        fs::write(&claim, "the same bytes").unwrap();
-        fs::write(dir.join("body.json"), "the same bytes").unwrap();
-        let log = sweep_leftover_claims(&dir);
-        assert!(log.is_empty(), "{log:?}");
-        assert!(!claim.exists(), "the identical claim is removed");
-        assert_eq!(fs::read_to_string(dir.join("body.json")).unwrap(), "the same bytes");
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn sweep_sets_aside_a_claim_whose_name_holds_newer_bytes() {
-        let dir = std::env::temp_dir().join(format!("al-sweep-diff-{}", std::process::id()));
-        fs::remove_dir_all(&dir).ok(); // robust to a leftover from a crashed earlier run
-        fs::create_dir_all(&dir).unwrap();
-        let claim = dir.join(".body.json.relocating-1-0");
-        fs::write(&claim, "the moved bytes").unwrap();
-        fs::write(dir.join("body.json"), "a newer file").unwrap();
-        let log = sweep_leftover_claims(&dir);
-        assert!(log.is_empty(), "{log:?}");
-        assert!(!claim.exists(), "the older claim leaves the claim namespace");
-        assert_eq!(fs::read_to_string(dir.join("body.json")).unwrap(), "a newer file", "the name keeps its newer bytes");
-        let set_aside = superseded_in(&dir);
-        assert_eq!(set_aside.len(), 1, "the older bytes are set aside once");
-        assert_eq!(fs::read_to_string(&set_aside[0]).unwrap(), "the moved bytes");
         fs::remove_dir_all(&dir).ok();
     }
 
