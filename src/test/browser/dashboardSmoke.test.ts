@@ -9,8 +9,8 @@
 // installed Chrome/Chromium.
 //
 // Gated behind AGENTLENSPRO_BROWSER_TESTS=1 so the default `npx mocha` run is
-// unaffected; skips honestly when no Chrome binary can be resolved (CHROME_PATH
-// env or the standard macOS/Linux install locations).
+// unaffected; FAILS when no Chrome binary can be resolved (CHROME_PATH env or the
+// standard macOS/Linux install locations), unless AGENTLENS_REQUIRE_BROWSER=0.
 //
 // Every page and process opened here is closed in a finally/teardown — the
 // suite must leave zero orphan Chrome or server processes behind.
@@ -41,7 +41,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 // ── Chrome/Chromium resolution ────────────────────────────────────────────────
 // puppeteer-core ships no browser: resolve a local executable from CHROME_PATH
-// or the standard install locations. Returning null → the suite skips honestly.
+// or the standard install locations. Null → the suite fails, or skips if AGENTLENS_REQUIRE_BROWSER=0.
 function resolveChrome(): string | null {
   const envPath = process.env['CHROME_PATH']
   if (envPath && fs.existsSync(envPath)) return envPath
@@ -215,7 +215,7 @@ const TAB_CONTENT: Array<{ id: string; contentSel: string }> = [
       if (process.env['AGENTLENS_REQUIRE_BROWSER'] !== '0') {
         throw new Error('no Chrome/Chromium executable found: browser tests did not run (set AGENTLENS_REQUIRE_BROWSER=0 to skip on purpose)')
       }
-      // Honest skip: the suite needs a real local Chrome/Chromium. Point CHROME_PATH at one to run it.
+      // Skip requested with AGENTLENS_REQUIRE_BROWSER=0. Point CHROME_PATH at a Chrome/Chromium to run the suite.
       // eslint-disable-next-line no-console
       console.log('[browser-smoke] SKIPPED — no Chrome/Chromium executable found (set CHROME_PATH or install Google Chrome/Chromium)')
       this.skip()
