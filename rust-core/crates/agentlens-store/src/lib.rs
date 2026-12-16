@@ -1315,8 +1315,8 @@ pub fn reconstruct_body(store: &Store, body_id: &str) -> Result<String, String> 
     let rows: Vec<(String, Option<String>, Option<String>)> = stmt
         .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?)))
         .map_err(|e| e.to_string())?
-        .flatten()
-        .collect();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     if rows.is_empty() {
         return Err(format!("unknown body {body_id}"));
     }
@@ -1332,7 +1332,8 @@ pub fn reconstruct_body(store: &Store, body_id: &str) -> Result<String, String> 
         let got = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .map_err(|e| e.to_string())?;
-        for g in got.flatten() {
+        for g in got {
+            let g = g.map_err(|e| e.to_string())?;
             spans.insert(g.0, g.1);
         }
     }
@@ -1481,8 +1482,8 @@ fn reconstruct_chunk(
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))
         })
         .map_err(|e| e.to_string())?
-        .flatten()
-        .collect();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
     // Fetch ONLY cache-miss shas, and SKIP the blob query outright when there are none. The blob
     // query is the pass's dominant cost: `WHERE sha IN (…)` gets no zone-map pruning (parts are
     // insertion-ordered, so every row group's sha range spans everything) and therefore
@@ -1505,7 +1506,8 @@ fn reconstruct_chunk(
         let got = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
             .map_err(|e| e.to_string())?;
-        for g in got.flatten() {
+        for g in got {
+            let g = g.map_err(|e| e.to_string())?;
             span_cache.insert(g.0, g.1);
         }
     }
@@ -1630,10 +1632,16 @@ pub fn verify_bodies_in_store_cached_ref(
     {
         let mut stmt = store.con.prepare(&sql).map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)))
             .map_err(|e| e.to_string())?;
-        for r in rows.flatten() {
-            row_map.insert(format!("{} {}", r.0, r.1), r.2);
+        for r in rows {
+            let (body_id, src_name, ts) = r.map_err(|e| e.to_string())?;
+            // A NULL ts (a column missing from an older parquet file reads as NULL under union_by_name) is left out
+            // of the map, so only that item fails as "no body row". As a decode error it would fail the whole chunk
+            // on every pass and its files would never be reclaimed (TRDD-QDTEZD6A).
+            if let Some(ts) = ts {
+                row_map.insert(format!("{body_id} {src_name}"), ts);
+            }
         }
     }
 
