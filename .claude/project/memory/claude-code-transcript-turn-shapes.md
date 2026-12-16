@@ -13,11 +13,14 @@ publish-globally: false
 # Claude Code transcript turn shapes
 
 
-^ATOM-WY82-EX6U [desc: "a promptId can resume after rows of another turn, so 'scan until the first foreign promptId' misses rows of the turn; search vetoes in every run", keywords: promptId_not_contiguous promptId_resumes interleaved_turns rows_of_one_turn scan_stops_at_first_foreign_promptId review_gate_skipped_an_unreviewed_turn review_gate_stood_down self_review_veto_missed reviewModLive stop_hook_summary_no_promptId has_NO_harness_review turn_window_boundary widen_transcript_tail_window, type: project, ocd: 2026-12-16, lmd: 2026-12-16]
+^ATOM-WY82-EX6U [desc: "a promptId can resume after rows of another turn, so reading until the first foreign promptId misses the turn's later rows and their vetoes; reviewModLive shipped that bug", keywords: promptId_not_contiguous promptId_resumes interleaved_turns rows_of_one_turn scan_stops_at_first_foreign_promptId review_gate_skipped_an_unreviewed_turn review_gate_stood_down self_review_veto_missed reviewModLive veto_in_later_run_unseen, type: project, ocd: 2026-12-16, lmd: 2026-12-16]
 
 The rows of one turn are NOT contiguous in a Claude Code transcript: a `promptId` can resume after rows of another turn. Measured 2026-12-16 in one real main transcript: 2418 contiguous runs for 2376 distinct promptIds. Some rows carry no `promptId` at all (hook attachments, the `system` / `stop_hook_summary` row).
 
 So "find the first row of the turn and read until the first row of another promptId" reads only the FIRST run of the turn. In `src/cli/reviewModLive.ts` (shipped from v2.35.0 through v2.37.2) that loop ended at the first foreign row, so a "could not review" veto written in a later run was never seen and the review gate stood down on a turn nobody had reviewed. Every test fixture was contiguous, so the suite stayed green.
+
+
+^ATOM-7GBX-OBYJ [desc: "a reader that decides from one turn's rows counts permitting evidence only in the first run and searches forbidding evidence in every run; add an interleaved A,B,A fixture", keywords: new_method_reader_decides_from_turn_rows permitting_evidence_counted_narrowly forbidding_evidence_searched_every_run interleaved_fixture_A_B_A contiguous_fixture_suite_green widening_window_before_measuring_cause stop_hook_summary_no_promptId has_NO_harness_review turn_window_boundary widen_transcript_tail_window, type: project, ocd: 2026-12-16, lmd: 2026-12-16]
 
 How to apply, for any reader that decides something from "the rows of this turn":
 - evidence that PERMITS skipping a check may be counted narrowly (the mod's marker counts only in the first run);
