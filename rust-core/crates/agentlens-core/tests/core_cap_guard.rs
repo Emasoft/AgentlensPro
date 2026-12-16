@@ -289,9 +289,16 @@ fn bodies_pass_opens_its_store_with_the_store_memory_limit() {
 /// request is what step 3 removed).
 #[test]
 fn body_archive_opens_no_store() {
+    // Unit tests at the bottom of the file open a store to build their fixtures, so only the code
+    // above the test module is checked.
     let calls: Vec<String> = open_store_calls()
         .into_iter()
         .filter(|(file, _, _, _)| file.ends_with("src/body_archive.rs"))
+        .filter(|(file, line_no, _, _)| {
+            let text = fs::read_to_string(file).unwrap();
+            let test_mod = text.lines().position(|l| l == "#[cfg(test)]").map_or(usize::MAX, |i| i + 1);
+            *line_no < test_mod
+        })
         .map(|(file, line_no, line, _)| format!("{}:{line_no}: {line}", file.display()))
         .collect();
     assert!(calls.is_empty(), "body_archive.rs must not call open_store (TRDD-2HRA270Y):\n{}", calls.join("\n"));
