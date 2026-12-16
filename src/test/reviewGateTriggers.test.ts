@@ -291,6 +291,9 @@ suite('review-gate triggers: write-shaped commands', () => {
     ['gh api graphql -f query="$1"', 'gh api (mutating)'],  // a positional parameter is a shell expansion
     ['gh api graphql -f query="$@"', 'gh api (mutating)'],  // all positional parameters are shell expansions
     ['gh api graphql -f query="$Q$R"', 'gh api (mutating)'],  // adjacent shell expansions, a dollar sign right after a name is not a GraphQL variable
+    ['gh api graphql -f query="$Q "', 'gh api (mutating)'],  // a trailing space does not hide a query that is only a shell variable
+    ['gh api graphql -f query=" $Q"', 'gh api (mutating)'],  // a leading space does not either
+    ['gh api -X=DELETE repos/a/b/git/refs/heads/x', 'gh api (mutating)'],  // an equals sign after the short flag does not hide a DELETE
     ['gh workflow run publish.yml', 'gh workflow run'],
     ['agentlenspro --install-hooks', 'agentlenspro config write'],
     ['agentlenspro setup', 'agentlenspro config write'],
@@ -322,10 +325,11 @@ suite('review-gate triggers: write-shaped commands', () => {
     'gh api --method GET repos/a/b', 'gh api --method=GET repos/a/b',                 // spaced + attached spellings
     'gh api -X GET repos/a/b/issues -f state=open',                                  // an explicit GET with fields stays a READ
     'gh api -iX GET repos/a/b',                                                       // a grouped short flag carrying an explicit GET stays a READ
+    'gh api -X=GET repos/a/b', 'gh api -iX=GET repos/a/b',  // an equals sign after the short flag is not part of its value, so an explicit GET stays a READ
     'gh api repos/a/b -HX-GitHub-Api-Version:2022-11-28', 'gh api repos/a/b -HIf-None-Match:x', 'gh api repos/a/b -qfirst',  // attached values of -H and -q are not flags
     'gh api graphql -F owner="${OWNER}" -f query="{viewer{login}}"', 'gh api graphql -H "X: ${V}" -f query="{viewer{login}}"',  // a shell expansion outside the query field is not an unreadable query
     'gh api graphql -f query=\'query{viewer{login}}\'',                              // a graphql POST that only reads
-    'gh api graphql -f query="query($login: String!){viewer{login}}"',  // a GraphQL variable is not a shell variable, so this stays a read
+    'gh api graphql -f query=\'query($login: String!){viewer{login}}\'',  // a GraphQL variable in a single-quoted query stays a read
     'agentlenspro statusline-history project 2>&1 | distill "A -> B"', 'memgrep recall "x" dir',
     'sed -n \'1,45p\' f', 'perl -ne \'print\' f', 'node -e \'console.log(1)\'', 'python3 -c "print(1)"',
     'perl -Mstrict -e \'print 1\'',                                  // a leading long-option flag must not be misread as `-i`

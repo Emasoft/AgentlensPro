@@ -442,7 +442,7 @@ const GH_API_VALUE_FLAGS = new Set(['-X', '--method', '-f', '-F', '--field', '--
 // (TRDD-1ZVRZGF1). gh#23 itself had asked for that half ("no method with only -f/-F" as a read),
 // which contradicts the documented gh default. GraphQL is a POST for every query, so for the
 // `graphql` endpoint only a `mutation` in the arguments, or a body the gate cannot read (--input,
-// or a field read from a file with `=@`), counts as a write.
+// or a field read from a file with `=@`), or a query field with a substitution, a backtick, or a dollar sign that does not start a name or that follows a name character, anywhere in its value, or a value made only of shell variables and spaces, counts as a write. This also writes a GraphQL string that holds such characters.
 function ghApiIsMutating(args: string[]): boolean {
   let hasParams = false
   let hasInput = false
@@ -455,7 +455,7 @@ function ghApiIsMutating(args: string[]): boolean {
     // A single-dash token is read one letter at a time: the first letter other than i takes the rest of the token as its value, or else the next argument, so -tXGET is -t with the value XGET and not a method.
     const sf = shortFlagOf(a)
     if (sf !== undefined) {
-      const value = sf.rest !== '' ? sf.rest : args[i + 1]
+      const value = sf.rest !== '' ? sf.rest.replace(/^=/, '') : args[i + 1]
       if (sf.letter === 'X' && value !== undefined) method = value
       if (sf.letter === 'f' || sf.letter === 'F') hasParams = true
       if (sf.rest === '') i++
@@ -472,6 +472,8 @@ function ghApiIsMutating(args: string[]): boolean {
   if (!hasParams && !hasInput) return false
   // THE ENDPOINT decides graphql, not any argument: `args.includes('graphql')` sent a REST write whose flag
   // value was the word graphql (`-f title=x --jq graphql`) down the graphql branch, where it passed as a read.
+  // A query the gate cannot read counts as a write, as --input and =@ do: a shell substitution, a backtick, a dollar sign not followed by a name or preceded by one, or a query made only of shell variables and spaces. A backtick cut by the word splitter is not seen here.
+  if (endpoint === 'graphql' && args.some((a) => /^(-i*[fF]=?|--(raw-field|field)=)?query=/.test(a) && /[$](?![A-Za-z_])|[A-Za-z0-9_][$]|`|query=(?:[ ]|[$][A-Za-z_][A-Za-z0-9_]*)*$/.test(a))) return true
   if (endpoint === 'graphql') return hasInput || args.some((a) => /\bmutation\b/.test(a) || /=@/.test(a))
   return true
 }

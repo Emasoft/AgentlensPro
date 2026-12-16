@@ -524,11 +524,11 @@ suite('setup — old-package step under an isolated HOME (TRDD-22BOPTBU)', () =>
         repoRoot: REPO_ROOT, uiPort: 1, mcpPort: 2, otlpPort: 3, pathEnv: binDir, log: () => { /* keep the suite output clean */ },
       })
       const { result, acted } = await stepOldPackage.run(ctx)
+      assert.strictEqual(fs.existsSync(marker), false, 'npm must never run under an isolated HOME')
       assert.match(result.found, /^agentlens-dashboard at /, 'the old bin stub must be visible on the PATH')
       assert.strictEqual(result.verify, 'SKIP', result.detail)
       assert.strictEqual(result.action, 'skipped (isolated HOME)')
       assert.strictEqual(acted, false)
-      assert.strictEqual(fs.existsSync(marker), false, 'npm must never run under an isolated HOME')
     } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 })
