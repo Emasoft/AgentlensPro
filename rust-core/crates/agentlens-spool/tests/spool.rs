@@ -86,6 +86,19 @@ fn spawn_seal(dir: &Path, spool: Option<&str>) -> Child {
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
 }
 
+/// `spawn_seal` for s08 only: the child also creates `mark` once it has opened current.ndjson (ALSPOOL_TEST_OPENED_MARK, src/lib.rs).
+fn spawn_seal_marked(dir: &Path, spool: &str, mark: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_alspool"))
+        .args(["seal", "--ingest-dir"])
+        .arg(dir)
+        .args(["--spool", spool])
+        .env("ALSPOOL_TEST_OPENED_MARK", mark)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
 fn seal(dir: &Path, spool: Option<&str>) -> Output {
     spawn_seal(dir, spool).wait_with_output().unwrap()
 }
@@ -273,7 +286,16 @@ fn s08_seal_that_lost_the_race_does_nothing() {
         let dir = scratch(&format!("s08-{replaced}"));
         let mut held = hold_lock(&dir, SP);
         held.write_all(b"{\"ts_ns\":1,\"payload\":{}}\n").unwrap();
-        let mut child = spawn_seal(&dir, Some(SP));
+        let mark = dir.join("opened.mark"); // outside the spool directory, so the seal never sees it
+        let mut child = spawn_seal_marked(&dir, SP, &mark);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !mark.exists() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("seal child exited ({status}) before it opened current.ndjson");
+            }
+            assert!(std::time::Instant::now() < deadline, "seal child never opened current.ndjson");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_blocked(&mut child, "seal");
         std::fs::rename(current(&dir, SP), dir.join("elsewhere")).unwrap(); // the winner's rename
         if replaced {

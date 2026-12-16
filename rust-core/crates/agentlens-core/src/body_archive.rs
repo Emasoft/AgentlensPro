@@ -329,7 +329,10 @@ pub fn bodies_export(data_dir: &Path, body: &[u8]) -> (u16, Value) {
     let handles = match crate::chores::bodies_store_open_or_get(&data_dir.join("store")) {
         Ok(Some(h)) => h,
         Ok(None) => return err(503, "bodies store is still held by a released instance; retry later".to_owned()),
-        Err(e) => return err(500, e),
+        Err(e) => {
+            eprintln!("{} alcore: bodies export: store open failed: {e}", crate::log_ts());
+            return err(500, e);
+        }
     };
     let dest_p = Path::new(dest);
     let (a_files, a_bytes) = match extract_archive(&arch, dest_p, |e| e.mtime_ms >= since && e.mtime_ms <= until) {
@@ -347,7 +350,10 @@ pub fn bodies_export(data_dir: &Path, body: &[u8]) -> (u16, Value) {
     };
     let (s_files, s_bytes, failed) = match store_half {
         Ok(r) => r,
-        Err(e) => (0, 0, vec![format!("store export failed: {e}")]),
+        Err(e) => {
+            eprintln!("{} alcore: bodies export: store half failed: {e}", crate::log_ts());
+            (0, 0, vec![format!("store export failed: {e}")])
+        }
     };
     println!(
         "{} alcore: bodies export: {a_files} archive + {s_files} store file(s), {:.1}MB → {dest}{}",
@@ -381,7 +387,10 @@ pub fn bodies_purge(data_dir: &Path) -> (u16, Value) {
     let writer = match crate::chores::bodies_store_open_or_get(&data_dir.join("store")) {
         Ok(Some(h)) => h.writer,
         Ok(None) => return (503, json!({ "error": "bodies store is still held by a released instance; retry later" })),
-        Err(e) => return (500, json!({ "error": e })),
+        Err(e) => {
+            eprintln!("{} alcore: bodies purge: store open failed: {e}", crate::log_ts());
+            return (500, json!({ "error": e }));
+        }
     };
     let store = match writer.try_lock() {
         Ok(g) => g,
