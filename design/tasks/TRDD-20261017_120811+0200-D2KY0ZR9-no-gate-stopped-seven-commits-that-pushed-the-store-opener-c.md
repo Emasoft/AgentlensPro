@@ -4,7 +4,7 @@ title: No gate stopped seven commits that pushed the store-opener counts over th
 column: backburner
 status: tasked
 created: 2026-10-17T12:08:11+0200
-updated: 2026-10-17T12:16:13+0200
+updated: 2026-12-16T17:31:13+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: infra
@@ -44,3 +44,7 @@ TRDD-4BZPAQWM (the red compile), commit 728b143b.
 ## Approval log
 
 - 2026-10-17T12:08:11+0200 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Findings 2026-12-16
+
+- Recurred: a test added today (0419d31b) put check-duckdb-only at 15/14 test openers, so pnpm run compile was red while CI was green. ci.yml does not run the guard. The test was fixed; the missing gate was not.
