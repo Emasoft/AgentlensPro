@@ -111,9 +111,12 @@ function stepOf(o: SetupOutcome, name: string) {
 /** memory-check may SKIP with exactly "no composition line in server.log yet". WHY: since 0a9efdf7
  *  (TRDD-RVKQDLRD) the boot composition pass runs at background QoS after the other boot chores, so on a
  *  loaded machine its first line can land after setup's last step reads server.log, and the step maps that
- *  to SKIP by design. Every other SKIP, and every other memory-check outcome, still fails. */
-function assertStepVerified(s: { step: string; verify: string; detail?: string }): void {
+ *  to SKIP by design. old-package may also SKIP, only with action exactly "skipped (isolated HOME)" (TRDD-22BOPTBU; the WHY is on the check below). Every other SKIP, and every other memory-check outcome, still fails. */
+function assertStepVerified(s: { step: string; verify: string; action?: string; detail?: string }): void {
   if (s.step === 'memory-check' && s.verify === 'SKIP' && s.detail === NO_COMPOSITION_LINE_DETAIL) return
+  // WHY (TRDD-22BOPTBU): old-package returns SKIP with action "skipped (isolated HOME)" when HOME is not the account's real home,
+  // so it never touches the global npm tree, even when an agentlens-dashboard binary is on PATH. Only that exact pair passes.
+  if (s.step === 'old-package' && s.verify === 'SKIP' && s.action === 'skipped (isolated HOME)') return
   assert.strictEqual(s.verify, 'PASS', `${s.step}: ${s.detail}`)
 }
 
