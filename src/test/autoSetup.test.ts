@@ -424,6 +424,16 @@ suite('autoSetup — every launch checks presence + drift and repairs only what 
     } finally { empty.cleanup() }
   })
 
+  test('a throw during the first-run setup is reported as a failed first-run setup, not an auto-repair (TRDD-QOKZ7RIL)', async () => {
+    const empty = makeFx()
+    try {
+      const said: string[] = []
+      await maybeAutoSetup(['budget'], { ctx: empty.ctx, repair: recorder().repair, fullSetup: async () => { throw new Error('disk on fire') }, stderr: l => { said.push(l) } })
+      assert.ok(said.some(l => l.startsWith('agentlenspro: first-run setup failed at setup: disk on fire')), said.join('\n'))
+      assert.ok(!said.some(l => l.includes('auto-repair failed')), said.join('\n'))
+    } finally { empty.cleanup() }
+  })
+
   test('source guard: autoSetup.ts never writes settings.json itself (every mutation is safeConfigEdit, inside the setup steps)', () => {
     const src = fs.readFileSync(path.resolve(REPO_ROOT, 'src', 'cli', 'autoSetup.ts'), 'utf8')
     assert.ok(!/writeFile/.test(src), 'no writeFile anywhere in autoSetup.ts')
