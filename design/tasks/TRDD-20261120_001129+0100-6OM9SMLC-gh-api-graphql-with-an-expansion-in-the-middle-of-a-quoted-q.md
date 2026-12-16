@@ -4,7 +4,7 @@ title: gh api graphql with an expansion in the middle of a quoted query value is
 column: todo
 status: tasked
 created: 2026-11-20T00:11:29+0100
-updated: 2026-11-20T00:11:29+0100
+updated: 2026-12-16T12:39:15+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,3 +26,7 @@ Split out of TRDD-1ZVRZGF1 on 2026-11-20T00:11:26+0100. ghApiIsMutating (src/cli
 ## Approval log
 
 - 2026-11-20T00:11:29+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Findings 2026-12-16
+
+- From the 1ZVRZGF1 work and its reviews, traced by reading, none executed. Still classed as a read: (1) shellWords cuts at an unquoted command substitution or backtick, so a later -X DELETE, -f field or literal mutation is never seen; (2) a field or flags supplied wholly by a variable; (3) a backslash-newline before an unindented flag keeps the newline in the word; (4) some ANSI-C quoted query values. The opposite error also exists: a single-quoted read whose query text holds a backtick or a dollar-digit is classed a write. The fix belongs in shellWords (keep the quote kind, do not split at substitutions).
