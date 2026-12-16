@@ -472,20 +472,14 @@ impl CardStore {
     /// process that already runs its own executor.
     ///
     /// NOT `SET temp_directory=''` (which the Parquet stores use to make an over-limit query FAIL
-    /// rather than spill): this connection still spills, up to the 4GB `max_temp_directory_size` cap
-    /// (TRDD-7UXZKKRL, the bodies store's value). A spill over the cap fails the query, and a summary
-    /// query that hits it may panic under this module's fail-fast rule; that is not verified by a run.
+    /// rather than spill): this connection spills, with no size cap (TRDD-7UXZKKRL).
     ///
     /// `limit` is the buffer pool's ceiling: [`MEMORY_LIMIT`] in production, [`REBUILD_MEMORY_LIMIT`]
     /// for the compacting rewrite, and a smaller value only in a test that needs an out-of-memory read.
     fn configure(conn: &Connection, limit: &str) -> agentlens_store::duckdb::Result<()> {
-        // TRDD-7UXZKKRL: DuckDB spilled to cards.duckdb.tmp with no size cap; about 100000 temp-file entries
-        // piled up in three days. This bounds the spill SIZE at 4GB (the bodies store's value) and nothing more:
-        // entry count and leftover cleanup are NOT verified by this change (GitHub issue 51).
-        conn.execute_batch(&format!(
-            "SET memory_limit='{limit}'; SET threads={}; SET max_temp_directory_size = '4GB';",
-            crate::cores::duckdb_threads()
-        ))
+        // No max_temp_directory_size here, on purpose (TRDD-7UXZKKRL): if the compacting rewrite hit a spill cap,
+        // open_with_limits would treat it as RewriteFailed and delete cards.duckdb.
+        conn.execute_batch(&format!("SET memory_limit='{limit}'; SET threads={};", crate::cores::duckdb_threads()))
     }
 
     /// The reuse attempt at `read_limit` (see `open`): the gate — the file opens, `configure`, then
@@ -1726,16 +1720,6 @@ mod tests {
             crate::cores::duckdb_threads() as i64,
             "card connections run at the core cap's DuckDB share (TRDD-YH822LDI)"
         );
-        let temp_cap: String = store
-            .conn
-            .query_row("SELECT current_setting('max_temp_directory_size')", [], |r| r.get(0))
-            .expect("read back max_temp_directory_size");
-        let fresh = Connection::open_in_memory().expect("open a fresh in-memory connection");
-        fresh.execute_batch("SET max_temp_directory_size = '4GB';").expect("set the 4GB cap on the fresh connection");
-        let expected_cap: String = fresh
-            .query_row("SELECT current_setting('max_temp_directory_size')", [], |r| r.get(0))
-            .expect("read back the cap on the fresh connection");
-        assert_eq!(temp_cap, expected_cap, "the spill cap must equal the 4GB the bodies store sets (TRDD-7UXZKKRL)");
     }
 
     /// TRDD-USSG465Q — the card file opens with `vacuum_rebuild_indexes` at u64::MAX, both on the first open and on
@@ -2157,33 +2141,5 @@ mod tests {
         s.clear();
         assert_matches(&s, "after a clear");
         assert_eq!(s.corpus_bytes().expect("the corpus bytes are always available"), (0, 0));
-    }
-
-    /// TRDD-7UXZKKRL: the premise of `scan_refusal`. A spill over `max_temp_directory_size` must surface
-    /// as "Out of Memory Error", or boot classes the failed scan as NotEligible and deletes cards.duckdb.
-    #[test]
-    fn exceeding_the_spill_cap_is_an_out_of_memory_error() {
-        struct SpillDir(std::path::PathBuf);
-        impl Drop for SpillDir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let spill = SpillDir(std::env::temp_dir().join(format!("al-7uxzkkrl-spill-{}", std::process::id())));
-        let _ = std::fs::remove_dir_all(&spill.0);
-        std::fs::create_dir_all(&spill.0).expect("create the spill dir");
-        let conn = Connection::open_in_memory().expect("open an in-memory database");
-        conn.execute_batch(&format!(
-            "SET temp_directory='{}'; SET memory_limit='16MB'; SET threads={}; SET max_temp_directory_size='1MB';",
-            spill.0.display(),
-            crate::cores::duckdb_threads()
-        ))
-        .expect("configure the spill cap");
-        let err = conn
-            .execute_batch("CREATE TABLE big AS SELECT range AS i, random() AS r FROM range(3000000) ORDER BY r")
-            .expect_err("a sort that needs more than 1MB of spill must fail");
-        let text = err.to_string();
-        assert!(text.contains("max_temp_directory_size"), "the error must name the cap: {text}");
-        assert!(text.contains("Out of Memory Error"), "scan_refusal needs this text: {text}");
     }
 }
