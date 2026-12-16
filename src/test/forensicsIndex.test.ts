@@ -242,6 +242,40 @@ suite('FAL Phase 1 — end-to-end index over real bodies + real main DB', () => 
     } finally { fdb!.close() }
   })
 
+  test('TRDD-M6SVB8UY: billable_weight is priced on the clamped 1h split; a flat-total row is unchanged', async () => {
+    // Own bodies dir and forensics DB: the shared fixtures above must keep their 5-row count.
+    const dir = path.join(tmpRoot, 'm6svb8uy')
+    const bd = path.join(dir, 'otel-bodies')
+    fs.mkdirSync(bd, { recursive: true })
+    const fdbPath = path.join(dir, 'forensics.db')
+    const respond = (n: number, id: string, cc: number, e5m: number, e1h: number): void => {
+      fs.writeFileSync(path.join(bd, `${n}.response.json`), JSON.stringify({
+        id, model: 'claude-opus-4-8',
+        usage: {
+          input_tokens: 300, output_tokens: 50, cache_read_input_tokens: 200, cache_creation_input_tokens: cc,
+          cache_creation: { ephemeral_5m_input_tokens: e5m, ephemeral_1h_input_tokens: e1h },
+        },
+      }))
+    }
+    // Clamp row: cache_creation 100, but the 1h tier reports 1000 (larger than the total).
+    respond(1, 'msg_M6_CLAMP', 100, 0, 1000)
+    // Control row: both tiers 0, flat total 100 (no clamp; priced as all-5m).
+    respond(2, 'msg_M6_FLAT', 100, 0, 0)
+    const res = await indexApiCalls({ bodiesDir: bd, forensicsDbPath: fdbPath, mainDbPath, storeDir: noStoreDir })
+    assert.equal(res.dbAvailable, true)
+    const fdb = await openForensicsDb(fdbPath)
+    assert.ok(fdb)
+    const db = fdb!.raw
+    try {
+      // Clamped split: 1h = min(1000, 100) = 100, 5m = 100 - 100 = 0. Without the clamp the raw 1000 is weighted at the 1h rate.
+      const clamp = queryOne(db, "SELECT billable_weight FROM api_calls WHERE call_id='msg_M6_CLAMP'")!
+      assert.equal(clamp.billable_weight, billableWeight(0, 100, 200, 50, 300, 'claude-opus-4-8'))
+      // Control: flat total (both tiers 0) equals the all-5m call.
+      const flat = queryOne(db, "SELECT billable_weight FROM api_calls WHERE call_id='msg_M6_FLAT'")!
+      assert.equal(flat.billable_weight, billableWeight(100, 0, 200, 50, 300, 'claude-opus-4-8'))
+    } finally { fdb!.close() }
+  })
+
   test('re-running the indexer is idempotent (INSERT OR REPLACE keyed on call_id)', async () => {
     await indexApiCalls({ bodiesDir, forensicsDbPath, mainDbPath, storeDir: noStoreDir })
     await indexApiCalls({ bodiesDir, forensicsDbPath, mainDbPath, storeDir: noStoreDir })

@@ -91,4 +91,22 @@ suite('causingToolCalls — full spawn composition from JSONL', () => {
     assert.strictEqual(none.calls.length, 0)
     assert.strictEqual(none.reason, 'no-locator')
   })
+
+  test('equal timestamps in two transcript files come back ordered by file path', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlens-causing-tie-'))
+    try {
+      const zRoot = path.join(base, 'z-root')
+      const aRoot = path.join(base, 'a-root')
+      const ts = '2026-07-23T11:59:00.000Z'
+      fs.mkdirSync(path.join(zRoot, 'b-proj'), { recursive: true })
+      fs.mkdirSync(path.join(aRoot, 'a-proj'), { recursive: true })
+      fs.writeFileSync(path.join(zRoot, 'b-proj', 'tie-session.jsonl'), assistantLine(ts, [toolUse('Agent', { subagent_type: 'from-b-proj' })]) + '\n')
+      fs.writeFileSync(path.join(aRoot, 'a-proj', 'tie-session.jsonl'), assistantLine(ts, [toolUse('Agent', { subagent_type: 'from-a-proj' })]) + '\n')
+      // z-root is passed FIRST, yet equal timestamps must come back ascending by file path (a-root sorts first).
+      const r = await causingToolCalls({ sessionId: 'tie-session', projectsDirs: [zRoot, aRoot], atMs: Date.parse(ts) + 1000, windowMs: 10 * 60_000 })
+      assert.deepStrictEqual(r.calls.map(c => c.subagentType), ['from-a-proj', 'from-b-proj'])
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true })
+    }
+  })
 })

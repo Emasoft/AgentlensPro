@@ -378,6 +378,9 @@ static LAST_STATE_SAVE_FAIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic
 /// retried every tick, so the failure is logged on its first tick only, counted while it persists, and the next readable load logs once.
 /// Per PROCESS (one alcore = one data dir): any test forcing a move failure through bodies_pass must reset it.
 static STATE_LOAD_FAILS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Epoch ms of the last skipped pass-state tick (0 = never), TRDD-IAUBGHZQ. A readable load clears the count but not this,
+/// the same split as LAST_STATE_SAVE_FAIL_MS.
+static LAST_STATE_LOAD_FAIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The last bodies-pass reading (TRDD-HDUETCU7), held here and not in `CoreState`; `server_stats`
 /// reads it through `bodies_pass_stats()`. The type is `crate::BodiesPassStats`.
@@ -401,6 +404,11 @@ pub fn bodies_pass_stats() -> crate::BodiesPassStats {
 /// Two separate loads, not one snapshot: a save can land between them. The reader is a diagnostic, so that skew is harmless.
 pub fn state_save_failures() -> (u64, u64) {
     (STATE_SAVE_FAILS.load(std::sync::atomic::Ordering::Relaxed), LAST_STATE_SAVE_FAIL_MS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// `(consecutive skipped .pass-state.json ticks, epoch ms of the last skip)`, read by `server_stats` (TRDD-IAUBGHZQ).
+pub fn state_load_failures() -> (u64, u64) {
+    (STATE_LOAD_FAILS.load(std::sync::atomic::Ordering::Relaxed), LAST_STATE_LOAD_FAIL_MS.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Test-only: zero both counters so a test that forces a save failure starts from a known state (TRDD-5K0YLLEF).
@@ -748,6 +756,7 @@ pub fn bodies_pass(state: &Arc<Mutex<CoreState>>, now_ms: f64) {
                     if STATE_LOAD_FAILS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
                         eprintln!("{} alcore: bodies pass skipped (repeats suppressed until it recovers): cannot read the pass state ({e}) and cannot move it aside to {}: {move_err}", crate::log_ts(), aside.display());
                     }
+                    LAST_STATE_LOAD_FAIL_MS.store(now_ms as u64, std::sync::atomic::Ordering::Relaxed);
                     return;
                 }
             }

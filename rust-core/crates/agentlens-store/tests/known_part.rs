@@ -355,3 +355,34 @@ fn reconstruct_body_refuses_a_malformed_id() {
     assert_eq!(store.part_fetch_fallbacks.load(Ordering::Relaxed), 1, "a malformed id must take the counted fallback");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A body row whose ts is NULL fails only its own item, with a reason that names the NULL ts, and the call returns Ok. WHY (TRDD-QDTEZD6A): read as a decode error, a NULL ts would fail the whole chunk on every pass.
+#[test]
+fn a_body_row_with_a_null_ts_fails_only_its_own_item() {
+    let dir = tmp("null-ts");
+    let mut store = open(&dir);
+    let (raw_a, raw_b) = (body("na"), body("nb"));
+    ingest_body(&mut store, "na.request.json", &raw_a, TS).expect("ingest a");
+    ingest_body(&mut store, "nb.request.json", &raw_b, TS).expect("ingest b");
+    flush_detailed(&mut store).expect("flush");
+    drop(store);
+
+    let original = only_part(&dir, BODIES_DIR).to_str().expect("utf8 path").to_owned();
+    let rewritten = format!("{original}.new");
+    let conn = agentlens_store::duckdb::Connection::open_in_memory().expect("in-memory duckdb");
+    conn.execute_batch(&format!("COPY (SELECT * REPLACE (CASE WHEN src_name = 'na.request.json' THEN NULL ELSE ts END AS ts) FROM read_parquet('{original}')) TO '{rewritten}' (FORMAT PARQUET);")).expect("rewrite bodies file");
+    std::fs::rename(&rewritten, &original).expect("replace bodies file");
+
+    let store = open(&dir);
+    let items = [
+        VerifyItem { src_name: "na.request.json".to_owned(), raw: raw_a, ts_ms: Some(TS) },
+        VerifyItem { src_name: "nb.request.json".to_owned(), raw: raw_b, ts_ms: Some(TS) },
+    ];
+    let results = verify_bodies_in_store(&store, &items).expect("verify must not return Err");
+    let first = &results["na.request.json"];
+    assert!(!first.ok, "a NULL-ts row must fail its own item");
+    let reason = first.reason.clone().unwrap_or_default();
+    assert!(reason.contains("body row has a NULL ts"), "{reason}");
+    assert!(results["nb.request.json"].ok, "the other item must still verify: {:?}", results["nb.request.json"].reason);
+    let _ = std::fs::remove_dir_all(&dir);
+}
