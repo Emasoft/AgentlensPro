@@ -365,12 +365,11 @@ fn a_body_row_with_a_null_ts_fails_only_its_own_item() {
     ingest_body(&mut store, "na.request.json", &raw_a, TS).expect("ingest a");
     ingest_body(&mut store, "nb.request.json", &raw_b, TS).expect("ingest b");
     flush_detailed(&mut store).expect("flush");
-    drop(store);
 
     let original = only_part(&dir, BODIES_DIR).to_str().expect("utf8 path").to_owned();
     let rewritten = format!("{original}.new");
-    let conn = agentlens_store::duckdb::Connection::open_in_memory().expect("in-memory duckdb");
-    conn.execute_batch(&format!("COPY (SELECT * REPLACE (CASE WHEN src_name = 'na.request.json' THEN NULL ELSE ts END AS ts) FROM read_parquet('{original}')) TO '{rewritten}' (FORMAT PARQUET);")).expect("rewrite bodies file");
+    store.con.execute_batch(&format!("COPY (SELECT * REPLACE (CASE WHEN src_name = 'na.request.json' THEN NULL ELSE ts END AS ts) FROM read_parquet('{original}')) TO '{rewritten}' (FORMAT PARQUET);")).expect("rewrite bodies file");
+    drop(store);
     std::fs::rename(&rewritten, &original).expect("replace bodies file");
 
     let store = open(&dir);
