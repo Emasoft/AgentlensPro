@@ -1,10 +1,10 @@
 ---
 trdd-id: Y7UOM67D
 title: setup shows only the first 120 chars of a failed drain so alstore's reason never reaches the user
-column: todo
-status: tasked
+column: complete
+status: archived
 created: 2026-10-29T01:36:55+0100
-updated: 2026-10-29T01:37:00+0100
+updated: 2026-12-16T06:52:14+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -24,9 +24,10 @@ src/cli/setup.ts line 646 shows drainErr.message.slice(0, 120). Node execFile bu
 
 ## Acceptance criteria
 
-- [ ] a failing alstore drain's stderr reason appears in setup output (test).
-- [ ] the full message is still in the log.
+- [x] a failing alstore drain's stderr reason appears in setup output (test).
+- [x] the full message is still in the log.
 
 ## Approval log
 
 - 2026-10-29T01:36:55+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-16T06:52:14+0100 — COMPLETE by main-agent@agentlenspro. tail of the drain error shown, full text on stderr; spoolMigration 19 passing.
