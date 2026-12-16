@@ -595,3 +595,38 @@ fn an_identical_copy_past_the_refusal_limit_is_still_reclaimed() {
         r.failed
     );
 }
+
+/// TRDD-75TTFD5U: past the refusal cap, a same-size destination with different bytes is not skipped, so it is
+/// still read and refused. Pins the open residual described in pass.rs.
+#[test]
+fn a_same_size_conflict_past_the_refusal_limit_is_still_read_and_refused() {
+    let (bodies, store_dir) = fixture("same-size-past-cap");
+    let dest = store_dir.join("legacy");
+    fs::create_dir_all(&dest).expect("mkdir");
+    let mut stranded: HashSet<String> = HashSet::new();
+    // Three different-size conflicts, oldest first, reach the refusal cap.
+    for (i, &age_ms) in [300_000i64, 290_000, 280_000].iter().enumerate() {
+        let name = format!("conflict{i}.request.json");
+        write_body(&bodies, &name, &body(&format!("conflict{i}")), age_ms);
+        fs::write(dest.join(&name), "other bytes held at the destination").expect("write destination");
+        stranded.insert(name);
+    }
+    // A same-size conflict: its destination has the same length as its source and different bytes.
+    let raw = body("aaaaaaaa");
+    write_body(&bodies, "same-size.request.json", &raw, 250_000);
+    fs::write(dest.join("same-size.request.json"), body("bbbbbbbb")).expect("write same-size destination");
+    stranded.insert("same-size.request.json".to_owned());
+    let mut store = agentlens_store::open_store(&store_dir, "1GB", 4).expect("open");
+    let opts = PassOptions {
+        bodies_dir: bodies.clone(),
+        relocate_stranded_to: Some(dest.clone()),
+        ..Default::default()
+    };
+    let (mut skip, mut fsynced) = (HashSet::new(), HashSet::new());
+    let r = ingest_pass(&mut store, &opts, &mut skip, &mut stranded, &mut fsynced);
+    assert_eq!(r.stranded_relocated, 0, "no conflict relocates: {:?}", r.failed);
+    let refused = r.failed.iter().filter(|m| m.contains("destination exists with different bytes")).count();
+    assert_eq!(refused, 4, "the same-size conflict is read and refused past the cap: {:?}", r.failed);
+    assert!(bodies.join("same-size.request.json").exists(), "the same-size source is kept on the spool");
+    assert_eq!(fs::read_to_string(dest.join("same-size.request.json")).unwrap(), body("bbbbbbbb"));
+}
