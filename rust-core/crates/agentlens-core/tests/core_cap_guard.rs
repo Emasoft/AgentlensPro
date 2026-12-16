@@ -296,7 +296,7 @@ fn body_archive_opens_no_store() {
         .filter(|(file, _, _, _)| file.ends_with("src/body_archive.rs"))
         .filter(|(file, line_no, _, _)| {
             let text = fs::read_to_string(file).unwrap();
-            let test_mod = text.lines().position(|l| l == "#[cfg(test)]").map_or(usize::MAX, |i| i + 1);
+            let test_mod = text.find("\n#[cfg(test)]\nmod tests {").map_or(usize::MAX, |at| text[..at + 1].matches("\n").count() + 1);
             *line_no < test_mod
         })
         .map(|(file, line_no, line, _)| format!("{}:{line_no}: {line}", file.display()))
