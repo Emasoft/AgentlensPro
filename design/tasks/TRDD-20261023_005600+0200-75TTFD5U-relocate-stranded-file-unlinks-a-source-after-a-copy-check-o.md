@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: testing
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-16T23:05:21+0100
+updated: 2026-12-17T00:24:43+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -39,3 +39,7 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 - src/store/ingestPass.ts still has the old copy-based relocation. It is not a production path: its function is referenced by its tests, and other src files import only a constant and a type.
 - Open before this card closes: an identical source left in place is unparked and can later be deleted by the default ingest path (TRDD-TCM9V573, main agent ordered leave-in-place); relocation across filesystems is refused; the real crate has not been compiled for Linux, so a green Linux CI run is required.
 - Fix committed as 70c309da. Main agent re-ran both targets: lib pass:: 25 passed, tests/pass 21 passed, on macOS. Remaining before closure: green Linux CI, and TRDD-TCM9V573 for the identical-destination case. The never-ingested re-emission has its own card.
+
+## Findings 2026-12-17
+
+- Correction: relocation is not reachable only from the alstore CLI. agentlenspro setup calls it across volumes (src/cli/setup.ts:683), and 70c309da broke that by refusing EXDEV. A copy, verify, re-read, unlink path is being restored for cross-volume moves, which keeps the old check-then-unlink window on that path. Release blocker until that window is closed or accepted.

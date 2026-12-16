@@ -4,7 +4,7 @@ title: Stranded relocation can move a re-emitted body that was never ingested
 column: todo
 status: tasked
 created: 2026-12-16T23:05:20+0100
-updated: 2026-12-16T23:05:20+0100
+updated: 2026-12-17T00:24:43+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,3 +26,7 @@ Found 2026-12-16 reviewing the rename fix for TRDD-75TTFD5U (70c309da). relocate
 ## Approval log
 
 - 2026-12-16T23:05:20+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Findings 2026-12-17
+
+- agentlenspro setup also relocates (setup.ts:683), but across volumes, which takes the copy path. This card is about the same-volume rename, so it is reached through alstore --relocate-to on one volume. Not a release blocker on that basis: it deletes nothing.
