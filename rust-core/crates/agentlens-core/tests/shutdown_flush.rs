@@ -20,6 +20,13 @@ use std::time::{Duration, Instant};
 const SPAN_ID: &str = "00000000000000fe";
 const WARMUP_ID: &str = "00000000000000fd";
 
+/// One test at a time: run in parallel, both can be handed the same free port, and the loser's POST
+/// reaches the other test's server (seen as "Address already in use" then a connection reset).
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn free_port() -> u16 {
     // Bind :0, read the port, drop the listener. A racing binder could steal it before alcore
     // gets there; the readiness wait below turns that into a clear failure, not a flake in the
@@ -145,6 +152,7 @@ fn signal_and_wait(child: &mut Child, sig: &str) {
 
 #[test]
 fn sigterm_flushes_the_buffered_spans_before_exit() {
+    let _serial = serial();
     let (mut child, data_dir, otlp) = start("term");
     post_span(otlp);
     // Well inside the 5 s chores tick, so the ONLY thing that can have written the span is the
@@ -157,6 +165,7 @@ fn sigterm_flushes_the_buffered_spans_before_exit() {
 
 #[test]
 fn sigkill_loses_the_buffer_which_is_what_makes_the_sigterm_case_meaningful() {
+    let _serial = serial();
     let (mut child, data_dir, otlp) = start("kill");
     post_span(otlp);
     std::thread::sleep(Duration::from_millis(300));
