@@ -376,8 +376,9 @@ fn fsync_path(p: &Path) -> std::io::Result<()> {
 
 /// Relocate refusals allowed per pass (TRDD-75TTFD5U). A destination that holds different bytes does not
 /// clear by waiting, so it gets its own budget and cannot use up the failure budget that protects the
-/// other stranded files. Once the cap is reached, a stranded file whose destination exists waits for a
-/// later pass and is not read again in this one.
+/// other stranded files. Once the cap is reached, a stranded file whose destination has a different size
+/// is skipped without a read. One whose destination has the same size is still tried, so an identical
+/// copy is always reclaimed.
 const RELOCATE_REFUSAL_LIMIT: u32 = 3;
 
 /// Why `relocate_stranded_file` failed. Typed, not matched on message text, because the caller charges
@@ -572,6 +573,7 @@ pub fn ingest_pass_observed_with(
     let mut res = PassResult::default();
     let mut relocate_failures = 0u32;
     let mut relocate_refusals = 0u32;
+    let mut relocate_skipped = 0u32;
     // One span cache for the WHOLE pass — later settle chunks mostly re-reference the spans
     // earlier chunks already store-proved (consecutive turns dedup against each other), so this
     // turns the per-chunk full-blob-corpus scan into a handful per pass (measured 17min → see
@@ -810,21 +812,29 @@ pub fn ingest_pass_observed_with(
             if let Some(dest) = &opts.relocate_stranded_to {
                 // TRDD-75TTFD5U: a refusal (destination exists with different bytes) is bounded per pass by
                 // RELOCATE_REFUSAL_LIMIT and never counts toward the failure budget that protects the other
-                // stranded files. Past that cap, a file whose destination exists is not read again this pass.
-                let held = dest.join(&f.name).exists();
-                if relocate_failures < 3 && (!held || relocate_refusals < RELOCATE_REFUSAL_LIMIT) {
-                    match relocate_stranded_file(&f, dest) {
-                        Ok(()) => {
-                            res.stranded_relocated += 1;
-                            res.bytes_freed += f.size;
-                        }
-                        Err(e) => {
-                            if matches!(e, RelocateErr::DestinationDiffers(_)) {
-                                relocate_refusals += 1;
-                            } else {
-                                relocate_failures += 1;
+                // stranded files. Past that cap, a destination of a different size is skipped unread, since its
+                // bytes cannot equal the source. A destination of the same size is still tried, so an identical
+                // copy left by an interrupted relocate is always reclaimed.
+                let dst_len = fs::metadata(dest.join(&f.name)).ok().map(|m| m.len());
+                let skip_known_conflict =
+                    relocate_refusals >= RELOCATE_REFUSAL_LIMIT && dst_len.is_some_and(|n| n != f.size);
+                if relocate_failures < 3 {
+                    if skip_known_conflict {
+                        relocate_skipped += 1;
+                    } else {
+                        match relocate_stranded_file(&f, dest) {
+                            Ok(()) => {
+                                res.stranded_relocated += 1;
+                                res.bytes_freed += f.size;
                             }
-                            res.failed.push(format!("{}: stranded relocate failed — kept on spool ({e})", f.name));
+                            Err(e) => {
+                                if matches!(e, RelocateErr::DestinationDiffers(_)) {
+                                    relocate_refusals += 1;
+                                } else {
+                                    relocate_failures += 1;
+                                }
+                                res.failed.push(format!("{}: stranded relocate failed — kept on spool ({e})", f.name));
+                            }
                         }
                     }
                 }
@@ -901,6 +911,11 @@ pub fn ingest_pass_observed_with(
         }
     }
     settle!();
+    if relocate_skipped > 0 {
+        res.failed.push(format!(
+            "{relocate_skipped} stranded relocate(s) skipped this pass: destination size differs past the refusal limit, kept on spool"
+        ));
+    }
     res
 }
 
@@ -1733,7 +1748,7 @@ mod tests {
         let err = relocate_stranded_file_with(&f, &dest_dir, || {
             fs::remove_file(&p).unwrap();
         })
-        .expect_err("a source that vanished before the unlink is not relocated");
+        .expect_err("a source that vanished before the unlink is not relocated").to_string();
         assert!(err.contains("source vanished before unlink"), "{err}");
         assert_eq!(
             fs::read_to_string(dest_dir.join("body.json")).unwrap(),

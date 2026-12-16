@@ -53,8 +53,8 @@ suite('review-gate triggers: a $VAR/suffix write target resolves through the rec
     assert.strictEqual(commandWriteReason('SP=/tmp/x cat > $SP/f', CWD), 'redirect into $SP/f')
   })
 
-  test('a $SP/$OTHER suffix (an expansion in the LAST component) under a recorded /tmp literal is scratch (gh#22)', () => {
-    assert.strictEqual(commandWriteReason('SP=/tmp/x; cat > $SP/$OTHER', CWD), null)
+  test('a $SP/$OTHER suffix (an expansion in the LAST component) under a recorded /tmp literal arms (TRDD-5UFK1H6E: an unresolved last component is a write)', () => {
+    assert.strictEqual(commandWriteReason('SP=/tmp/x; cat > $SP/$OTHER', CWD), 'redirect into $SP/$OTHER')
   })
 
   test('a $SP/$OTHER/f suffix (an expansion in a DIRECTORY component) still arms', () => {
@@ -79,18 +79,10 @@ suite('review-gate triggers: a dynamic LAST path component under a literal exemp
     'for side in a b; do cmd > /tmp/claude-inuse-$side.txt; done',
     'D=/tmp/x; for side in a b; do cmd > $D/inuse-strict-$side.txt; done',               // $D assigned a literal exempt dir
     'D=/tmp/x; for i in 1 2; do cmd > ${D}/f-$i.txt; done',                              // braced directory variable
-    'D=reports_dev/x; cmd > $D/a-$i.txt',                                                // relative literal, a *_dev folder
     'echo x > reports_dev/x/$(date +%s).md',                                              // unquoted: the tokenizer cuts it at `$(`
     'echo x > "reports_dev/x/$(date +%s).md"',                                           // quoted: seen whole
-    'echo x > /tmp/f-${id}.txt',
-    'echo x > /private/tmp/f-$id.txt',
-    'echo x > /proj/reports_dev/x/$i.md',                                                 // absolute project *_dev folder
-    'echo x > reports/x/y-$i.md',
-    'cmd | tee /tmp/a-$i.txt', 'cp x reports/y-$i.txt', 'mv x /private/tmp/m-${i}.txt', 'touch /tmp/t-$i',
     'fastedit create reports_dev/sonnet-worker/$(date +%s)-t.md --content x',
-    'fastedit create /tmp/f-$i.md --content x',
     'echo x > /var/folders/ab/cd1234/T/x.txt',                                             // macOS TMPDIR, literal
-    'echo x > /private/var/folders/ab/cd1234/T/x-$i.txt',                                 // macOS TMPDIR, dynamic name
     'echo x > /dev/null',
   ]
   // The ARM rows hold the new exemption to the decided scope. They also armed before gh#22: each is a control that the
@@ -136,12 +128,12 @@ suite('review-gate triggers: a dynamic LAST path component under a literal exemp
     assert.strictEqual(commandWriteReason('for v in a /proj/src/f; do echo > /tmp/x-$v; done', CWD), null, 'a value holding `/` is joined, not absolute')
     assert.strictEqual(commandWriteReason('for v in a b; do echo > $v; done', CWD), 'redirect into $v', 'the whole target is the variable: values `a` `b` are in the repo')
     assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/${v}.txt; done', CWD), null, 'braced')
-    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/$v; done; v=../../etc; echo > /tmp/x/$v', CWD), null, 'a plain assignment after the loop drops its values: back to the file-name rule (accepted residual)')
+    assert.strictEqual(commandWriteReason('for v in a b; do echo > /tmp/x/$v; done; v=../../etc; echo > /tmp/x/$v', CWD), 'redirect into /tmp/x/$v', 'a plain assignment after the loop drops its values: an unresolved last component arms (TRDD-5UFK1H6E)')
   })
 
   test('a for loop over a glob or a substitution records no values: the file-name rule applies', () => {
-    assert.strictEqual(commandWriteReason('for v in /tmp/*; do echo > /tmp/x-$v; done', CWD), null)
-    assert.strictEqual(commandWriteReason('for v in $(ls); do echo > /tmp/x-$v; done', CWD), null)
+    assert.strictEqual(commandWriteReason('for v in /tmp/*; do echo > /tmp/x-$v; done', CWD), 'redirect into /tmp/x-$v')
+    assert.strictEqual(commandWriteReason('for v in $(ls); do echo > /tmp/x-$v; done', CWD), 'redirect into /tmp/x-$v')
     assert.strictEqual(commandWriteReason('for v in a b; do echo > src/$v; done', CWD), 'redirect into src/$v', 'a literal loop does not make a repo path scratch')
   })
 
@@ -152,7 +144,7 @@ suite('review-gate triggers: a dynamic LAST path component under a literal exemp
 
   test('a scratch write chained to a real write reports only the real one', () => {
     assert.deepStrictEqual(commandWriteReasons('for i in 1 2; do cmd > /tmp/x-$i.txt; done; git commit -m x', CWD), ['git commit'])
-    assert.deepStrictEqual(commandWriteReasons('cmd > /tmp/x-$i.txt; echo y > src/a.ts', CWD), ['redirect into src/a.ts'])
+    assert.deepStrictEqual(commandWriteReasons('cmd > /tmp/x-$(date +%s).txt; echo y > src/a.ts', CWD), ['redirect into src/a.ts'])
   })
 
   // Owner decision 2026-11-29: "just use janitor safe delete". A removal (rm, unlink, rmdir) is released ONLY when its
@@ -200,8 +192,55 @@ suite('review-gate triggers: a dynamic LAST path component under a literal exemp
   })
 
   test('the new removal rule leaves every other verb on the dynamic-name release', () => {
-    assert.strictEqual(commandWriteReason('echo x > /tmp/$X', CWD), null, 'control: redirect')
-    assert.strictEqual(commandWriteReason('touch /tmp/$X', CWD), null, 'control: touch')
+    assert.strictEqual(commandWriteReason('echo x > /tmp/$(date +%s).txt', CWD), null, 'control: redirect')
+    assert.notStrictEqual(commandWriteReason('touch /tmp/$X', CWD), null, 'control: touch')
+  })
+})
+
+suite('review-gate triggers: same-command variables and the last path component (TRDD-5UFK1H6E)', () => {
+  // Rule (1): a `$VAR` in an assignment takes the literal value an earlier segment gave VAR. Rule (2), narrowed: an unresolved `$VAR`
+  // as the last path component stays a write; the only substitution that component may hold is `$(date +FORMAT)`, FORMAT with no `/`.
+  const PASS_NEW = [
+    'S=/tmp/x; T=$S/t.jsonl; printf a > $T',                                              // rule (1): the literal reaches the target
+    'f=/proj/reports_dev/x/$(date +%s)-a.md; echo a > "$f"',                              // rule (2): a date stamp as the last component
+    'echo x > /tmp/$(date +%s).md',
+  ]
+  const ARM_NEW = [
+    'S=/repo/src; T=$S/t.jsonl; printf a > $T',                                           // a variable resolving to a non-ephemeral path
+    'S=/tmp/..; T=$S/repo/a; printf a > $T',                                              // `..` in the resolved path
+    'S=/tmp/x; S=/repo/src; T=$S/a; printf a > $T',                                       // T takes the value S had when T was set
+    'D=$(date); S=/tmp/$D/x; printf a > $S',                                              // a dynamic DIRECTORY component
+    'D=$(date); echo x > /tmp/$D/x',
+    'D=reports_dev/x; cmd > $D/a-$i.txt',                                                  // an unresolved $i as the last component
+    'echo x > /tmp/$X',
+    'echo x > /tmp/$(cat p)',
+    'echo x > /tmp/f-${id}.txt',
+    'echo x > /private/tmp/f-$id.txt',
+    'echo x > /proj/reports_dev/x/$i.md',
+    'echo x > reports/x/y-$i.md',
+    'cmd | tee /tmp/a-$i.txt', 'cp x reports/y-$i.txt', 'mv x /private/tmp/m-${i}.txt', 'touch /tmp/t-$i',
+    'fastedit create /tmp/f-$i.md --content x',
+    'echo x > /private/var/folders/ab/cd1234/T/x-$i.txt',
+    'f=/repo/reports_dev/x/$(echo ../../src); echo a > "$f"',                              // a substitution holding `..`
+    'f=/tmp/$(echo ../repo/src)/a; echo a > "$f"',                                         // a substitution holding `/`
+    'f=/tmp/$(cat p); echo a > "$f"',
+    'f=/tmp/$X; echo a > "$f"',
+    'f=/repo/src/x$(date +%s); echo a > "$f"',                                             // a stamp in a non-ephemeral directory
+    'f=/repo/reports_dev/x/$(date +%s); f=/repo/src/a; echo a > "$f"',                     // reassigned to a non-ephemeral path
+    'f=/repo/reports_dev/x/$(echo a > /repo/src/x); echo a > "$f"',                        // the substitution's own text writes
+    'echo x > /tmp/$(echo a > /repo/src/x)',
+  ]
+  test('the PASS rows are scratch', () => {
+    for (const cmd of PASS_NEW) {
+      assert.strictEqual(commandWriteReason(cmd, CWD), null, cmd)
+      assert.deepStrictEqual(commandWriteReasons(cmd, CWD), [], cmd)
+    }
+  })
+  test('the ARM rows arm', () => {
+    for (const cmd of ARM_NEW) {
+      assert.notStrictEqual(commandWriteReason(cmd, CWD), null, cmd)
+      assert.ok(commandWriteReasons(cmd, CWD).length > 0, cmd)
+    }
   })
 })
 
