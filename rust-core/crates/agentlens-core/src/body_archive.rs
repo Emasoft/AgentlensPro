@@ -175,7 +175,17 @@ pub fn export_bodies_from_store(
         };
         let out = dest.join(base);
         if out.exists() {
-            continue; // the archive half already produced it
+            // Two bodies can share one src_name. Reconstruct this one and compare it with the file
+            // already written: equal means the same bytes, so the skip stands; different or unreadable
+            // means a name clash, which is named and never overwritten.
+            match agentlens_store::reconstruct_body(store, &body_id) {
+                Ok(raw) => match std::fs::read(&out) {
+                    Ok(existing) if existing.as_slice() == raw.as_bytes() => {}
+                    _ => failed.push(format!("{name}: a different body with this name was already exported; this one was not written")),
+                },
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
+            continue;
         }
         match agentlens_store::reconstruct_body(store, &body_id) {
             Ok(raw) => {
