@@ -111,6 +111,11 @@ suite('cliCore — envPort agrees with the server on which spellings are ports (
       seen.length = 0
       alcoreServeArgs({ UI_PORT: '8080' }, dir)
       assert.deepStrictEqual(seen.filter(s => s.includes('_PORT=')), [])
+      // `server start` passes the ports it already chose; the warning must fire there too, naming them.
+      alcoreServeArgs({ UI_PORT: '0x50' }, dir, { otlp: 4318, ui: 3001, mcp: 4316 })
+      const chosen = seen.filter(s => s.includes('_PORT='))
+      assert.strictEqual(chosen.length, 1, seen.join(''))
+      assert.ok(chosen[0].includes('UI_PORT="0x50"') && chosen[0].includes('using 3001'), chosen[0])
     } finally {
       process.stderr.write = realWrite
       fs.rmSync(dir, { recursive: true, force: true })
