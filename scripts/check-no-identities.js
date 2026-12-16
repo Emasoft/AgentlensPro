@@ -46,6 +46,8 @@ const PLACEHOLDER_USERS = new Set([
   'name', 'real-name', 'account-nickname', 'home', 'root',
   'alice', 'bob', 'carol', 'dave', 'eve', 'tester',
   'runner', 'node', 'ubuntu', 'debian', 'vscode', 'devcontainer', 'project', 'web_user', 'app',
+  // macOS's system-wide folder /Users/Shared, which belongs to no account.
+  'shared',
 ])
 
 /** Paths that are documentation ABOUT the rule, or generated files whose addresses are not ours. */
