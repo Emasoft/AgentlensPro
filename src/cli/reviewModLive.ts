@@ -129,6 +129,8 @@ export function reviewModLive(input: unknown, tail: TailReader): boolean {
     // stopping the scan at the first foreign row hid a self-review block in a later run and stood the gate down on a turn nobody reviewed.
     let inJudged = true
     let firstRun = true
+    let lastJudged = anchor
+    for (let i = anchor + 1; i < entries.length; i++) if (idOf(entries[i]) === judged) lastJudged = i
     for (let i = anchor + 1; i < entries.length; i++) {
       const e = entries[i]
       // A row with no promptId (the attachment, a stop_hook_summary) belongs to the run it follows.
@@ -137,6 +139,8 @@ export function reviewModLive(input: unknown, tail: TailReader): boolean {
         inJudged = id === judged
         if (!inJudged) firstRun = false
       }
+      // A veto row of shape B carries no promptId, so between the anchor and the last row of the judged id it may be ours whichever run it landed in.
+      if (e !== null && id === null && i < lastJudged && isVeto(e)) return false
       if (e === null || !inJudged) continue
       // No early return on the attachment: the mod block of a Stop it could not review lands AFTER it.
       if (isVeto(e)) return false
