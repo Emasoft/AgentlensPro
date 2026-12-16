@@ -2159,4 +2159,31 @@ mod tests {
         assert_eq!(s.corpus_bytes().expect("the corpus bytes are always available"), (0, 0));
     }
 
+    /// TRDD-7UXZKKRL: the premise of `scan_refusal`. A spill over `max_temp_directory_size` must surface
+    /// as "Out of Memory Error", or boot classes the failed scan as NotEligible and deletes cards.duckdb.
+    #[test]
+    fn exceeding_the_spill_cap_is_an_out_of_memory_error() {
+        struct SpillDir(std::path::PathBuf);
+        impl Drop for SpillDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let spill = SpillDir(std::env::temp_dir().join(format!("al-7uxzkkrl-spill-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&spill.0);
+        std::fs::create_dir_all(&spill.0).expect("create the spill dir");
+        let conn = Connection::open_in_memory().expect("open an in-memory database");
+        conn.execute_batch(&format!(
+            "SET temp_directory='{}'; SET memory_limit='16MB'; SET threads={}; SET max_temp_directory_size='1MB';",
+            spill.0.display(),
+            crate::cores::duckdb_threads()
+        ))
+        .expect("configure the spill cap");
+        let err = conn
+            .execute_batch("CREATE TABLE big AS SELECT range AS i, random() AS r FROM range(3000000) ORDER BY r")
+            .expect_err("a sort that needs more than 1MB of spill must fail");
+        let text = err.to_string();
+        assert!(text.contains("max_temp_directory_size"), "the error must name the cap: {text}");
+        assert!(text.contains("Out of Memory Error"), "scan_refusal needs this text: {text}");
+    }
 }
