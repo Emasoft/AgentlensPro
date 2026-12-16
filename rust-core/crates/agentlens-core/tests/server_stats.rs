@@ -133,6 +133,8 @@ fn only_claude_spans_tick_the_capture_activity_clock() {
     }] }] }] })
     .to_string();
     ingest_post(&mut st, "/v1/traces", non_claude.as_bytes());
+    // Without this the clock assertion below would also pass if ingest dropped the span.
+    assert_eq!(st.counters.spans_appended, 1, "the non-Claude span must have been ingested");
     assert_eq!(st.last_ingest_activity_ms, 0, "a non-Claude span must not stamp activity");
     assert_eq!(server_stats(&st, now_ms())["bodies"]["captureDownSince"], Value::Null);
 
