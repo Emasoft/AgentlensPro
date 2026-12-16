@@ -1,10 +1,10 @@
 ---
 trdd-id: T29F5MOZ
 title: core_cap_guard fails on a literal SET threads=1 in the R36S0PS9 seed path
-column: todo
-status: tasked
+column: complete
+status: archived
 created: 2026-10-23T07:52:13+0200
-updated: 2026-10-23T07:53:13+0200
+updated: 2026-12-16T12:30:54+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -28,3 +28,8 @@ approval-datetime: 2026-10-23T07:52:13+0200
 ## Approval log
 
 - 2026-10-23T07:52:13+0200 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-16T12:30:54+0100 — COMPLETE by main-agent@agentlenspro. Already fixed on main: cargo test -p agentlens-core --test core_cap_guard passed 2026-12-16; CI run 49782210738 on 8f865a80 passed rust, build-and-test 20 and 22..
+
+## Acceptance criteria
+
+- [x] core_cap_guard test file passes
