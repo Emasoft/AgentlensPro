@@ -1,10 +1,10 @@
 ---
 trdd-id: JCUXA6Z4
 title: spool test s16 races a usage-error exit and fails on BrokenPipe
-column: testing
-status: tasked
+column: complete
+status: archived
 created: 2026-11-20T01:34:58+0100
-updated: 2026-11-20T03:00:07+0100
+updated: 2026-12-16T22:46:28+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,6 +26,7 @@ CI run 44643561993 (commit a55074a8, docs-only) failed the rust job: s16_a_faile
 ## Approval log
 
 - 2026-11-20T01:34:58+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-16T22:46:28+0100 — COMPLETE by main-agent@agentlenspro. CI run 49903303337 at d6022964, rust job success; spool.rs asserts BrokenPipe as the only tolerated kind. Run 44657487085 cited earlier in the card was cancelled and is not the evidence..
 
 ## Process log
 
@@ -34,3 +35,7 @@ CI run 44643561993 (commit a55074a8, docs-only) failed the rust job: s16_a_faile
 2026-11-20: s16 passed 200 of 200 local runs (no-regression only: the 9-byte write almost never loses the race locally). The helper's BrokenPipe branch has not yet executed in Rust; the premise is proven (alspool exits 64 before reading stdin, a 4 MiB Python writer gets BrokenPipe). NEXT: add one deterministic case that sends more than 64 KiB through spawn_append_with with --seal-bytes lots and expects exit 64, so the branch runs on every test run.
 2026-11-20: deterministic case added to s16 (1 MiB of stdin with --seal-bytes lots, expects exit 64 and no inbox). Worker evidence: s16 alone 20 of 20 ok, clippy -D warnings exit 0. The full-file 20-run loop was stopped after one iteration (about 172 s each because of s12); that iteration failed s08, a different test that does not use the changed helper, now card filed separately. The branch is not instrumented; with a default 64 KiB pipe buffer a 1 MiB write cannot complete before the child exits, so it ends in BrokenPipe.
 2026-11-20: CI run 44653093604 on 0946dc28 was cancelled (superseded) before its rust job finished; the rust result for 6a234115 comes from CI run 44657487085 on main c2392a4c.
+
+## Acceptance criteria
+
+- [x] s16 passes and the helper still fails on any write error other than BrokenPipe
