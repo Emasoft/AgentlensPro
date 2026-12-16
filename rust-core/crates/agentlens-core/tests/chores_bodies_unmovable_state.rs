@@ -73,4 +73,19 @@ fn bodies_pass_skips_and_counts_an_unmovable_state() {
     let (fails, last_at) = state_load_failures();
     assert!(fails > fails_before, "stateLoadFails must rise, found {fails}");
     assert!(last_at > 0, "lastStateLoadFailAt must be set, found {last_at}");
+    {
+        let guard = state.lock().unwrap();
+        let stats = agentlens_core::server_stats::server_stats(&guard, agentlens_core::now_ms());
+        assert_eq!(stats["bodies"]["stateLoadFails"], 1, "server_stats must count the skipped tick");
+        assert_eq!(stats["bodies"]["lastStateLoadFailAt"], last_at, "server_stats must report the skip time");
+    }
+    std::fs::set_permissions(&store_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_file(&state_file).unwrap();
+    bodies_pass(&state, agentlens_core::now_ms() as f64);
+    assert_eq!(state_load_failures().0, 0, "a readable tick must clear the skip count");
+    {
+        let guard = state.lock().unwrap();
+        let stats = agentlens_core::server_stats::server_stats(&guard, agentlens_core::now_ms());
+        assert_eq!(stats["bodies"]["stateLoadFails"], 0, "server_stats must show the cleared count");
+    }
 }
