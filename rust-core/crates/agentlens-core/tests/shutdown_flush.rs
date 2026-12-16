@@ -18,6 +18,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 const SPAN_ID: &str = "00000000000000fe";
+const WARMUP_ID: &str = "00000000000000fd";
 
 fn free_port() -> u16 {
     // Bind :0, read the port, drop the listener. A racing binder could steal it before alcore
@@ -77,10 +78,20 @@ fn start(tag: &str) -> (Child, std::path::PathBuf, u16) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if TcpStream::connect(("127.0.0.1", otlp)).is_ok() {
-            // The 5 s flush interval fires its FIRST tick immediately, but only once its task is scheduled, which
-            // on a slow runner can be after the port accepts. Let it pass over an empty buffer before a test
-            // posts, or that tick flushes the span and reads as a per-payload flush (issue 55).
-            std::thread::sleep(Duration::from_secs(1));
+            // The 5 s flush interval fires its FIRST tick whenever its task first gets scheduled, which on a slow
+            // runner can be after the port accepts: that tick would flush the test's span and read as a
+            // per-payload flush (issue 55). A fixed sleep only narrows the race, so wait for proof instead:
+            // post a warm-up span and return once a tick has written it. The next tick is then ~5 s away.
+            post_body(otlp, trace_payload().replace(SPAN_ID, WARMUP_ID));
+            let flushed_by = Instant::now() + Duration::from_secs(30);
+            while !id_on_disk(&data_dir, WARMUP_ID) {
+                if Instant::now() > flushed_by {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("the periodic flush never wrote the warm-up span");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             return (child, data_dir, otlp);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -92,7 +103,10 @@ fn start(tag: &str) -> (Child, std::path::PathBuf, u16) {
 }
 
 fn post_span(port: u16) {
-    let body = trace_payload();
+    post_body(port, trace_payload());
+}
+
+fn post_body(port: u16, body: String) {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.write_all(
         format!("POST /v1/traces HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
@@ -106,8 +120,12 @@ fn post_span(port: u16) {
 
 /// True when the span reached a segment file on disk.
 fn span_on_disk(data_dir: &std::path::Path) -> bool {
+    id_on_disk(data_dir, SPAN_ID)
+}
+
+fn id_on_disk(data_dir: &std::path::Path, id: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(data_dir.join("spans")) else { return false };
-    entries.filter_map(Result::ok).any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains(SPAN_ID)))
+    entries.filter_map(Result::ok).any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains(id)))
 }
 
 fn signal_and_wait(child: &mut Child, sig: &str) {
