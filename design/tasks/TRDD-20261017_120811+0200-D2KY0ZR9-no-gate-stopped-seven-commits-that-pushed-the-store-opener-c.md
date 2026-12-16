@@ -4,7 +4,7 @@ title: No gate stopped seven commits that pushed the store-opener counts over th
 column: testing
 status: tasked
 created: 2026-10-17T12:08:11+0200
-updated: 2026-12-17T00:32:01+0100
+updated: 2026-12-17T00:32:06+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: infra
@@ -49,3 +49,7 @@ TRDD-4BZPAQWM (the red compile), commit 728b143b.
 
 - Recurred: a test added today (0419d31b) put check-duckdb-only at 15/14 test openers, so pnpm run compile was red while CI was green. ci.yml does not run the guard. The test was fixed; the missing gate was not.
 - Gate added: ci.yml runs node scripts/check-duckdb-only.js (exit 0 locally). Open: a green CI run showing the step, and the per-commit attribution of the seven original commits.
+
+## Findings 2026-12-17
+
+- Attribution: no CI gate existed for the seven commits (no check-duckdb-only step in their ci.yml). A local gate was wired in compile and package; whether either ran before the pushes is unknown. Gate added in 4d2451e0. Remaining: a green CI run of that step.
