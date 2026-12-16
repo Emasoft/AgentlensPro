@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: dev
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-16T22:46:35+0100
+updated: 2026-12-16T23:00:51+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -37,3 +37,4 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 - Supersedes the earlier lines of today that forbid pushing 479d1807 and 617e1c8a and name the two claim-file gaps as release blockers. Those commits are reverted and the claim design is not on main, so main may be pushed. The unlink race itself still blocks a release.
 - Design in progress: relocation does no copy and no unlink, only one atomic no-overwrite rename. An existing identical destination leaves the source untouched and is counted, not failed. A different one is refused. Consequences: no cross-filesystem moves, and a spool file whose identical copy exists is not reclaimed. The same race on the default ingest path is TRDD-TCM9V573 and also blocks a release.
 - src/store/ingestPass.ts still has the old copy-based relocation. It is not a production path: its function is referenced by its tests, and other src files import only a constant and a type.
+- Open before this card closes: an identical source left in place is unparked and can later be deleted by the default ingest path (TRDD-TCM9V573, main agent ordered leave-in-place); relocation across filesystems is refused; the real crate has not been compiled for Linux, so a green Linux CI run is required.
