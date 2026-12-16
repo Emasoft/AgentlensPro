@@ -87,4 +87,4 @@ overrides:
   # GHSA-g3hv-75wg-m249: Mocha 11.7.6 still declares vulnerable glob and minimatch ranges.
   # Scope replacements to this exact parent version; verify discovery and watch mode on bumps.
   'mocha@11.7.6>glob': '14.0.6'
-  'mocha@11.7.6>minimatch': '11.0.9'
+  'mocha@11.7.6>minimatch': '11.0.12'
