@@ -280,8 +280,9 @@ suite('runTranscriptSql — bounded DuckDB SQL over the transcripts (TRDD-YJQXLH
     assert.ok(r.error && r.error.includes('usage_by_model'), r.error)
   })
 
-  // TRDD-5F1AUV0B: past 200 distinct root keys DuckDB read the root as a MAP and the view kept one json column, so
-  // 'type' did not exist and every query over real transcripts failed. The 300 keys below are the cheap reproduction.
+  // TRDD-5F1AUV0B: DuckDB read the root as a MAP, the view kept one json column, so 'type' did not exist and every
+  // query over real transcripts failed. These 300 keys reproduce it; whether the key count or the low average key
+  // appearance (next test) triggers the collapse for this fixture was not isolated.
   test('many distinct root keys (300) still give one column per key, and the torn-line probe sees the type column', async () => {
     const root = tmpProjects()
     const proj = path.join(root, '-Users-x-wide')
