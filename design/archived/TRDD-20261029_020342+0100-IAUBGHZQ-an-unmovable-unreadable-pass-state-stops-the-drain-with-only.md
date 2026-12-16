@@ -1,10 +1,10 @@
 ---
 trdd-id: IAUBGHZQ
 title: an unmovable unreadable pass state stops the drain with only one log line
-column: todo
-status: tasked
+column: complete
+status: archived
 created: 2026-10-29T02:03:42+0100
-updated: 2026-12-16T17:38:18+0100
+updated: 2026-12-16T17:57:43+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -25,11 +25,12 @@ Found by the review of 805eea34. TRDD-FINMFYDE: when .pass-state.json cannot be 
 ## Approval log
 
 - 2026-10-29T02:03:42+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-16T17:57:43+0100 — COMPLETE by main-agent@agentlenspro. Test pins the endpoint count at 1, 2 on a second skipped tick and 0 after a tick with no state file. Mutation run 2026-12-16: stateLoadFails hardcoded to 0 in server_stats.rs fails the test on its count assertion, restored file passes..
 
 ## Acceptance criteria
 
 - [x] /api/server-stats reports the consecutive skipped-tick count and the last time (test forcing a read failure plus a failed rename through bodies_pass).
-- [ ] the test fails when the count is not exposed (mutation-checked).
+- [x] the test fails when the count is not exposed (mutation-checked).
 
 ## Findings 2026-12-16
 
