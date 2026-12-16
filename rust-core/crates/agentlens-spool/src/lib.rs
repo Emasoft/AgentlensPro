@@ -219,9 +219,12 @@ fn seal_one(ingest_dir: &Path, spool: &str) -> Res<Option<PathBuf>> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    // Test-only synchronisation (TRDD-U44W4VC2): no effect when ALSPOOL_TEST_OPENED_MARK is unset.
-    if let Some(mark) = std::env::var_os("ALSPOOL_TEST_OPENED_MARK") {
-        let _ = std::fs::File::create(mark);
+    // Test-only synchronisation (TRDD-U44W4VC2): debug builds only, and create_new so an inherited variable that
+    // names an existing file can never truncate it.
+    if cfg!(debug_assertions) {
+        if let Some(mark) = std::env::var_os("ALSPOOL_TEST_OPENED_MARK") {
+            let _ = OpenOptions::new().write(true).create_new(true).open(mark);
+        }
     }
     f.lock_exclusive().map_err(|e| format!("{}: lock: {e}", path.display()))?;
     // Absent or different inode: another seal moved the file while we waited for the lock.

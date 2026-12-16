@@ -6,7 +6,7 @@ import * as path from 'path'
 import { spawn } from 'child_process'
 import { freePort } from './helpers/freePort'
 import { assertNoSurvivingServer } from './helpers/noSurvivingServer'
-import { NO_COMPOSITION_LINE_DETAIL, runSetup, runSetupCli, SetupOutcome } from '../cli/setup'
+import { NO_COMPOSITION_LINE_DETAIL, resolveCtx, runSetup, runSetupCli, SetupOutcome, stepOldPackage } from '../cli/setup'
 import { GATE_CMD, GATE_MATCHER, HOOK_CMD, HOOK_EVENTS, REVIEW_CMD, SUPERVISOR_CMD, stampedCommand } from '../cli/hookInstall'
 import { packageVersion } from '../packageVersion'
 import { ownedTelemetryKeys } from '../telemetryConfig'
@@ -498,5 +498,37 @@ suite('setup — server probe distinguishes DOWN from UNRESPONSIVE (single-owner
       assert.strictEqual(s.found, 'not running', 'a dead pidfile owner must not block a fresh start')
       assert.strictEqual(s.action, 'would: start server')
     } finally { f.cleanup() }
+  })
+})
+
+suite('setup — old-package step under an isolated HOME (TRDD-22BOPTBU)', () => {
+  test('--yes under a fake HOME never runs npm: verify SKIP, nothing removed, npm stub never executed', async () => {
+    // A fake HOME does not isolate the GLOBAL npm tree, so the step must refuse to call npm. PATH holds only the
+    // temp bin dir: the real npm cannot be reached even if the guard regressed.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'al-oldpkg-'))
+    try {
+      const home = path.join(root, 'home')
+      const binDir = path.join(root, 'bin')
+      const marker = path.join(root, 'npm-ran')
+      fs.mkdirSync(home, { recursive: true })
+      fs.mkdirSync(binDir, { recursive: true })
+      const oldBin = path.join(binDir, 'agentlens-dashboard')
+      const npmStub = path.join(binDir, 'npm')
+      fs.writeFileSync(oldBin, '#!/bin/sh\nexit 0\n')
+      fs.chmodSync(oldBin, 0o755)
+      fs.writeFileSync(npmStub, '#!/bin/sh\n: > ' + JSON.stringify(marker) + '\n')
+      fs.chmodSync(npmStub, 0o755)
+      const ctx = resolveCtx({
+        yes: true, home, dataDir: path.join(home, '.agentlens'),
+        settingsPath: path.join(home, '.claude', 'settings.json'), skillsDir: path.join(home, '.claude', 'skills'),
+        repoRoot: REPO_ROOT, uiPort: 1, mcpPort: 2, otlpPort: 3, pathEnv: binDir, log: () => { /* keep the suite output clean */ },
+      })
+      const { result, acted } = await stepOldPackage.run(ctx)
+      assert.match(result.found, /^agentlens-dashboard at /, 'the old bin stub must be visible on the PATH')
+      assert.strictEqual(result.verify, 'SKIP', result.detail)
+      assert.strictEqual(result.action, 'skipped (isolated HOME)')
+      assert.strictEqual(acted, false)
+      assert.strictEqual(fs.existsSync(marker), false, 'npm must never run under an isolated HOME')
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
   })
 })

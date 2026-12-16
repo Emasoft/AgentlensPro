@@ -1636,11 +1636,12 @@ pub fn verify_bodies_in_store_cached_ref(
             .map_err(|e| e.to_string())?;
         for r in rows {
             let (body_id, src_name, ts) = r.map_err(|e| e.to_string())?;
-            // A NULL ts (a column missing from an older parquet file reads as NULL under union_by_name) is left out
-            // of the map, so only that item fails as "no body row". As a decode error it would fail the whole chunk
-            // on every pass and its files would never be reclaimed (TRDD-QDTEZD6A).
-            if let Some(ts) = ts {
-                row_map.insert(format!("{body_id} {src_name}"), ts);
+            // A NULL ts (a column missing from an older parquet file reads as NULL under union_by_name) is kept as None,
+            // so only that item fails, with its own reason. As a decode error it would fail the whole chunk on every
+            // pass and its files would never be reclaimed (TRDD-QDTEZD6A). A row with a ts wins over a NULL twin.
+            let slot: &mut Option<i64> = row_map.entry(format!("{body_id} {src_name}")).or_insert(None);
+            if ts.is_some() {
+                *slot = ts;
             }
         }
     }
@@ -1672,7 +1673,7 @@ pub fn verify_bodies_in_store_cached_ref(
                     }
                 }
             }
-            let Some(&ts_ms) = row_map.get(&format!("{} {}", body_id, it.src_name)) else {
+            let Some(&row_ts) = row_map.get(&format!("{} {}", body_id, it.src_name)) else {
                 results.insert(
                     it.src_name.to_string(),
                     VerifyResult {
@@ -1680,6 +1681,10 @@ pub fn verify_bodies_in_store_cached_ref(
                         reason: Some(format!("{}: no body row for this src_name (content may exist under another name)", it.src_name)),
                     },
                 );
+                continue;
+            };
+            let Some(ts_ms) = row_ts else {
+                results.insert(it.src_name.to_string(), VerifyResult { ok: false, reason: Some(format!("{}: body row has a NULL ts", it.src_name)) });
                 continue;
             };
             if let Some(want) = it.ts_ms {

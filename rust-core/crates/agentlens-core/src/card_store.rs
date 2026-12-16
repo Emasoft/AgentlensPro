@@ -472,13 +472,20 @@ impl CardStore {
     /// process that already runs its own executor.
     ///
     /// NOT `SET temp_directory=''` (which the Parquet stores use to make an over-limit query FAIL
-    /// rather than spill): here a spill is the intended behaviour of a bounded buffer pool, and
-    /// failing the summary rebuild instead would lose the whole corpus from the wire.
+    /// rather than spill): this connection still spills, up to the 4GB `max_temp_directory_size` cap
+    /// (TRDD-7UXZKKRL, the bodies store's value). A spill over the cap fails the query, and a summary
+    /// query that hits it may panic under this module's fail-fast rule; that is not verified by a run.
     ///
     /// `limit` is the buffer pool's ceiling: [`MEMORY_LIMIT`] in production, [`REBUILD_MEMORY_LIMIT`]
     /// for the compacting rewrite, and a smaller value only in a test that needs an out-of-memory read.
     fn configure(conn: &Connection, limit: &str) -> agentlens_store::duckdb::Result<()> {
-        conn.execute_batch(&format!("SET memory_limit='{limit}'; SET threads={};", crate::cores::duckdb_threads()))
+        // TRDD-7UXZKKRL: DuckDB spilled to cards.duckdb.tmp with no size cap; about 100000 temp-file entries
+        // piled up in three days. This bounds the spill SIZE at 4GB (the bodies store's value) and nothing more:
+        // entry count and leftover cleanup are NOT verified by this change (GitHub issue 51).
+        conn.execute_batch(&format!(
+            "SET memory_limit='{limit}'; SET threads={}; SET max_temp_directory_size = '4GB';",
+            crate::cores::duckdb_threads()
+        ))
     }
 
     /// The reuse attempt at `read_limit` (see `open`): the gate — the file opens, `configure`, then
@@ -1719,6 +1726,16 @@ mod tests {
             crate::cores::duckdb_threads() as i64,
             "card connections run at the core cap's DuckDB share (TRDD-YH822LDI)"
         );
+        let temp_cap: String = store
+            .conn
+            .query_row("SELECT current_setting('max_temp_directory_size')", [], |r| r.get(0))
+            .expect("read back max_temp_directory_size");
+        let fresh = Connection::open_in_memory().expect("open a fresh in-memory connection");
+        fresh.execute_batch("SET max_temp_directory_size = '4GB';").expect("set the 4GB cap on the fresh connection");
+        let expected_cap: String = fresh
+            .query_row("SELECT current_setting('max_temp_directory_size')", [], |r| r.get(0))
+            .expect("read back the cap on the fresh connection");
+        assert_eq!(temp_cap, expected_cap, "the spill cap must equal the 4GB the bodies store sets (TRDD-7UXZKKRL)");
     }
 
     /// TRDD-USSG465Q — the card file opens with `vacuum_rebuild_indexes` at u64::MAX, both on the first open and on
