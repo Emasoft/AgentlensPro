@@ -296,6 +296,34 @@ pub fn verify_volume_in_store(store: &agentlens_store::Store, dir: &Path, volume
     res
 }
 
+/// Rate-limited stderr line for a store failure. Prints at most once per 60 seconds for each distinct `what`, so a bodies route that fails on every request does not flood the log. The caller keeps its own return value; this only decides whether the failure is printed.
+fn log_store_failure(what: &str, e: &str) {
+    static LAST_PRINTED: std::sync::Mutex<Vec<(String, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
+    let now = std::time::Instant::now();
+    let print = match LAST_PRINTED.lock() {
+        Ok(mut seen) => {
+            let hit = seen.iter().position(|(w, _)| w == what);
+            match hit {
+                Some(i) if now.duration_since(seen[i].1) < WINDOW => false,
+                Some(i) => {
+                    seen[i].1 = now;
+                    true
+                }
+                None => {
+                    seen.push((what.to_owned(), now));
+                    true
+                }
+            }
+        }
+        // A poisoned mutex only means another thread panicked while holding it; print anyway.
+        Err(_) => true,
+    };
+    if print {
+        eprintln!("{} alcore: {what}: {e}", crate::log_ts());
+    }
+}
+
 // ── the two route bodies (server.ts:3664 / 3711) ─────────────────────────────────────────────
 
 /// POST /api/bodies/export — archive half + store half, replied as ONE combined shape. The
@@ -330,7 +358,7 @@ pub fn bodies_export(data_dir: &Path, body: &[u8]) -> (u16, Value) {
         Ok(Some(h)) => h,
         Ok(None) => return err(503, "bodies store is still held by a released instance; retry later".to_owned()),
         Err(e) => {
-            eprintln!("{} alcore: bodies export: store open failed: {e}", crate::log_ts());
+            log_store_failure("bodies export: store open failed", &e);
             return err(500, e);
         }
     };
@@ -351,7 +379,7 @@ pub fn bodies_export(data_dir: &Path, body: &[u8]) -> (u16, Value) {
     let (s_files, s_bytes, failed) = match store_half {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("{} alcore: bodies export: store half failed: {e}", crate::log_ts());
+            log_store_failure("bodies export: store half failed", &e);
             (0, 0, vec![format!("store export failed: {e}")])
         }
     };
@@ -388,7 +416,7 @@ pub fn bodies_purge(data_dir: &Path) -> (u16, Value) {
         Ok(Some(h)) => h.writer,
         Ok(None) => return (503, json!({ "error": "bodies store is still held by a released instance; retry later" })),
         Err(e) => {
-            eprintln!("{} alcore: bodies purge: store open failed: {e}", crate::log_ts());
+            log_store_failure("bodies purge: store open failed", &e);
             return (500, json!({ "error": e }));
         }
     };
@@ -460,4 +488,60 @@ pub fn bodies_purge(data_dir: &Path) -> (u16, Value) {
         kept.len()
     );
     (200, json!({ "removed": removed, "kept": kept, "freedBytes": freed_bytes }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh scratch dir under the OS temp folder (tiny fixtures only, inside the 4 GB test-data cap).
+    fn scratch(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("body-archive-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Open the store under root/store and ingest bodies (src_name, raw) through the real writer.
+    fn store_with(root: &Path, bodies: &[(&str, &str)]) -> agentlens_store::Store {
+        let mut store = agentlens_store::open_store(
+            &root.join("store"),
+            agentlens_store::DEFAULT_MEMORY_LIMIT,
+            crate::cores::duckdb_threads(),
+        )
+        .unwrap();
+        for (name, raw) in bodies {
+            agentlens_store::ingest_body(&mut store, name, raw, 1_700_000_000_000).unwrap();
+        }
+        agentlens_store::flush_detailed(&mut store).unwrap();
+        store
+    }
+
+    #[test]
+    fn export_names_a_src_name_clash_and_writes_only_one_body() {
+        let root = scratch("clash");
+        let store = store_with(&root, &[("clash.response.json", "{\"a\":1}"), ("clash.response.json", "{\"b\":2}")]);
+        let dest = root.join("out");
+        let (files, _bytes, failed) = export_bodies_from_store(&store, &dest, 0.0, f64::INFINITY).unwrap();
+        assert_eq!(files, 1);
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert!(failed[0].starts_with("clash.response.json:"), "{failed:?}");
+        assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 1);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn exporting_the_same_body_twice_into_one_dir_reports_no_failure() {
+        let root = scratch("same");
+        let store = store_with(&root, &[("same.response.json", "{\"a\":1}")]);
+        let dest = root.join("out");
+        let (files, _bytes, failed) = export_bodies_from_store(&store, &dest, 0.0, f64::INFINITY).unwrap();
+        assert_eq!(files, 1);
+        assert!(failed.is_empty(), "{failed:?}");
+        let (_files, _bytes, failed_again) = export_bodies_from_store(&store, &dest, 0.0, f64::INFINITY).unwrap();
+        assert!(failed_again.is_empty(), "{failed_again:?}");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
