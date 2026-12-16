@@ -1,10 +1,10 @@
 ---
 trdd-id: 75TTFD5U
 title: relocate_stranded_file unlinks a source after a copy check only with no re-check
-column: testing
+column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-17T00:24:43+0100
+updated: 2026-12-17T00:30:01+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -43,3 +43,4 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 ## Findings 2026-12-17
 
 - Correction: relocation is not reachable only from the alstore CLI. agentlenspro setup calls it across volumes (src/cli/setup.ts:683), and 70c309da broke that by refusing EXDEV. A copy, verify, re-read, unlink path is being restored for cross-volume moves, which keeps the old check-then-unlink window on that path. Release blocker until that window is closed or accepted.
+- 70c309da and ceb39aac are reverted, so relocation is the shipped copy, re-check, unlink code again and the race is open. Next attempt: one design for this card and TRDD-TCM9V573, covering both same-volume and cross-volume moves, written down before any worker starts.
