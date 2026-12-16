@@ -8,7 +8,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { dashboardUrl, envPort, mcpEndpoint, resetPortWarnings, uiBaseUrl } from '../cli/cliCore'
-import { statsOwnership } from '../cli/serverControl'
+import { alcoreServeArgs, statsOwnership } from '../cli/serverControl'
 
 const KEYS = ['UI_PORT', 'MCP_PORT', 'AGENTLENS_UI_URL', 'AGENTLENS_MCP_URL', 'AGENTLENS_DASHBOARD_URL'] as const
 
@@ -94,6 +94,26 @@ suite('cliCore — envPort agrees with the server on which spellings are ports (
       fs.rmSync(process.env.DATA_DIR!, { recursive: true, force: true })
       if (savedDir === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = savedDir
       if (saved === undefined) delete process.env.MCP_PORT; else process.env.MCP_PORT = saved
+    }
+  })
+
+  test('alcoreServeArgs warns for a set-but-rejected port and stays silent for a valid one', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentlens-envport-serve-'))
+    const realWrite = process.stderr.write
+    const seen: string[] = []
+    process.stderr.write = ((s: string | Uint8Array) => { seen.push(String(s)); return true }) as typeof process.stderr.write
+    try {
+      resetPortWarnings()
+      alcoreServeArgs({ UI_PORT: '0x50' }, dir)
+      const warned = seen.filter(s => s.includes('_PORT='))
+      assert.strictEqual(warned.length, 1, seen.join(''))
+      assert.ok(warned[0].includes('UI_PORT="0x50"') && warned[0].includes('using 3000'), warned[0])
+      seen.length = 0
+      alcoreServeArgs({ UI_PORT: '8080' }, dir)
+      assert.deepStrictEqual(seen.filter(s => s.includes('_PORT=')), [])
+    } finally {
+      process.stderr.write = realWrite
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })
