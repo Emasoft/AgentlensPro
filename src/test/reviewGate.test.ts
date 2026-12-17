@@ -9,7 +9,7 @@ import {
   demandText, mainBlockReason, subagentBlockReason, ARM_CAUSE_TEXT,
   REVIEW_GATE_DIRECTIVE, REVIEW_ROLE_RULE, MEASURE_ROLE_RULE, declaredRole, declaredRoleOwnTranscript,
   runMainGate, runReviewGate, agentCannotSpawn, hookAgentCannotSpawn, declaredToolsHaveAgent,
-  NO_REVIEW_SENTINEL, NO_REVIEW_SENTINEL_EXAMPLES, workerReturnId, workerWriteDetail, workerDeclaredRole,
+  NO_REVIEW_SENTINEL, NO_REVIEW_SENTINEL_EXAMPLES, isNoReviewSentinel, workerReturnId, workerWriteDetail, workerDeclaredRole,
   isTurnStart, readCurrentTurn, isCreditedFork, computeVerdict, deniedToolUseIds, isDeniedEdit,
 } from '../cli/reviewGate'
 import { PROPOSAL_MARKER, commandWriteReasons } from '../cli/reviewGateTriggers'
@@ -1493,6 +1493,23 @@ suite('reviewGate — messages', () => {
       assert.ok(REVIEW_GATE_DIRECTIVE.includes(excerpt), excerpt)
       assert.ok(!demandText('measure').includes(excerpt), excerpt)
     }
+  })
+  // gh#21: a call issued in the same parallel batch as the REVIEW spawn has no result when the prompt is written, so the
+  // directive tells the caller to spawn in a later tool round. Directive only: demandText is held under 1500 characters.
+  test("gh#21: the directive tells the caller to spawn the REVIEW fork in a LATER tool round, after the results it covers returned", () => {
+    assert.ok(REVIEW_GATE_DIRECTIVE.includes("in a LATER tool round than the calls it covers"), "timing rule")
+    assert.ok(REVIEW_GATE_DIRECTIVE.includes("has no result yet"), "the reason")
+  })
+  // gh#54: with the review mod live the owner rule forbids a review fork; the existing exit names that reason (no second, free exit line).
+  test("gh#54: the directive names the review mod as a reason for the no-review exit, and that exact line releases", () => {
+    const line = `${NO_REVIEW_SENTINEL} — agentlenspro-review-mod reviews this turn`
+    assert.ok(REVIEW_GATE_DIRECTIVE.includes(line), "directive line")
+    assert.strictEqual(isNoReviewSentinel(line), true)
+  })
+  // gh#27: the reporter wrote "ROLE: REVIEW — ..." on the first line; credit needs the marker ALONE on it (fixture K), so the rules say so.
+  test("gh#27: both role rules say the marker stands alone on the first line", () => {
+    assert.ok(REVIEW_ROLE_RULE.includes(`"ROLE: REVIEW" (alone on that line)`), REVIEW_ROLE_RULE)
+    assert.ok(MEASURE_ROLE_RULE.includes(`"ROLE: MEASURE" (alone on that line)`), MEASURE_ROLE_RULE)
   })
   test("demandText('review') contains REVIEW_ROLE_RULE and not MEASURE_ROLE_RULE", () => {
     const t = demandText('review')

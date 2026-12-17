@@ -1595,10 +1595,12 @@ async function storeForModel($, text, block) {
 // handback was refused), or that has none, is its heading, those lines and the path of the whole report, written under the
 // reports/ subfolder of the display folder (the sweep of hooks/show.py never enters it, so the file outlives the 120 s of the
 // display files; the `*` .gitignore of the folder covers it). Only the parent copy: the block or deny text of the subagent,
-// the user display and the debug log keep the whole report. Kept whole (the caller decides the first two, parentSummary the
-// rest): a BLOCK; findings for the parent (non-holding, handed back, paused); any PARENT-VERIFY finding, a question only the
-// parent can answer; and a report off the skeleton of reviewPrompt (a cut answer, a line before the VERDICT line, no WEAKEST
-// LINK, no SETTLE WITH). Fail open: the parent then gets what it got before.
+// the user display and the debug log keep the whole report. Every other report (a BLOCK; findings for the parent:
+// non-holding, a PASS after an earlier hold, handed back, paused; a PARENT-VERIFY finding; a report off the skeleton of
+// reviewPrompt) reached the parent whole up to 0.9.0, with no bound on its size. Orchestrator decision 2026-12-17 ("review
+// reports of subagents must not be injected whole into the parent prompt: cap injected size by summarizing to verdict plus
+// findings, keep full text on disk"): such a report reaches the parent as parentDigest, its verdict and its findings capped at
+// PARENT_COPY_MAX, with the same path line. Fail open: when the whole report cannot be written, the parent gets it whole.
 const PARENT_VERIFY_LINE = /^(?:\d+[.)]\s*)?\[?PARENT-VERIFY\]?(?=[\s:—–-]|$)/
 // The decoration hasFindings strips from a line before it matches one.
 const bareLine = (l) => l.replace(/\*\*/g, "").trim().replace(/^(?:[#>]+\s*|[-•]\s+)/, "")
@@ -1631,13 +1633,64 @@ function fileStamp(d) {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${off < 0 ? "-" : "+"}${p(Math.floor(a / 60))}${p(a % 60)}`
 }
 
-// The parent copy of a subagent report (above): short when parentSummary allows it and the whole report was written, else
-// the whole report, with a note on the user display when the write failed. Never throws: the caller holds or refuses the
-// agent after this, and a throw would end its review as not reviewed and let a held agent go. The file name carries the
-// round, so each short copy waiting in the store names its own report.
-async function parentCopy($, sink, at, round, heading, report, text, measured) {
-  const short = parentSummary(text, measured)
-  if (short === null) return report
+// The bound of the kept lines of a parentDigest (verdict, findings, WEAKEST LINK, measurement summary): 4000 chars, the size of
+// one measurement observation (OBS_MAX). Why that size: the reports of issue #38 had 4 to 9 findings, a few hundred chars each,
+// so a usual report keeps every finding, while a runaway one (a reviewer listing dozens) no longer fills the parent context.
+const PARENT_COPY_MAX = 4000
+// "a", "a and b", "a, b and c".
+const andList = (items) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`)
+
+// Pure: the parent copy lines, between its heading and its path line, of a report the subagent does not answer itself, or of
+// one parentSummary keeps whole. In order: each line that opens with the mark of a cut answer and the VERDICT line; the summary
+// lines of the measurement (`measuredText`, null when none: its MEASURE and LOAD-BEARING REFUTED lines); each finding line
+// (FINDING_LINE, any label), as many as fit; the WEAKEST LINK line and a SETTLE WITH line of its own. Each line keeps its head
+// (clip at ROW_PART_MAX). Findings that do not fit in PARENT_COPY_MAX after the other lines are counted, never left out unsaid,
+// and the last line names what only the full report holds (NOT-DO, WRONG-IF, the rest of the measurement, other lines).
+function parentDigest(text, measuredText) {
+  const lines = String(text).split("\n").map(bareLine).filter((l) => l !== "")
+  const verdictAt = lines.findIndex((l) => /^VERDICT:/.test(l))
+  const head = lines.filter((l, i) => i === verdictAt || (i < verdictAt && /^\[review answer cut at /.test(l)))
+  const findings = lines.filter((l) => FINDING_LINE.test(l))
+  const weakest = lines.filter((l) => /^WEAKEST LINK:/.test(l)).pop()
+  const settle = weakest !== undefined && /\bSETTLE WITH:/.test(weakest) ? undefined : lines.filter((l) => /^SETTLE WITH:/.test(l)).pop()
+  const tail = [weakest, settle].filter((l) => l !== undefined)
+  const measure = measuredText === null ? [] : String(measuredText).split("\n").map(bareLine).filter((l) => /^MEASURE\b/.test(l) || /^LOAD-BEARING REFUTED:/.test(l))
+  const fixed = [...head, ...measure].map((l) => clip(l, ROW_PART_MAX))
+  const closing = tail.map((l) => clip(l, ROW_PART_MAX))
+  let room = PARENT_COPY_MAX - [...fixed, ...closing].reduce((n, l) => n + l.length + 1, 0)
+  const kept = []
+  for (const f of findings) {
+    const l = clip(f, ROW_PART_MAX)
+    if (l.length + 1 > room) break
+    kept.push(l)
+    room -= l.length + 1
+  }
+  const more = findings.length - kept.length
+  const named = lines.filter((l) => /^(?:NOT-DO|WRONG-IF):/.test(l))
+  const other = lines.length - head.length - findings.length - tail.length - named.length
+  const left = [
+    ...(named.some((l) => l.startsWith("NOT-DO:")) ? ["NOT-DO"] : []),
+    ...(named.some((l) => l.startsWith("WRONG-IF:")) ? ["WRONG-IF"] : []),
+    ...(measuredText === null ? [] : ["the rest of the measurement"]),
+    ...(other > 0 ? [`${other} other line${other === 1 ? "" : "s"}`] : []),
+  ]
+  return [
+    ...fixed,
+    ...kept,
+    ...(more > 0 ? [`${more} more finding${more === 1 ? " is" : "s are"} in the full report`] : []),
+    ...closing,
+    ...(left.length > 0 ? [`${andList(left)} ${left.length === 1 && !/s$/.test(left[0]) ? "is" : "are"} in the full report`] : []),
+  ]
+}
+
+// The parent copy of a subagent report (above): short (parentSummary) for a report the subagent answers itself (`answered`),
+// else parentDigest, each with the path of the whole report, which is written first. A report parentSummary keeps whole gets
+// the digest too. When the write fails, the whole report, with a note on the user display. Never throws: the caller holds or
+// refuses the agent after this, and a throw would end its review as not reviewed and let a held agent go. The file name carries
+// the round, so each copy waiting in the store names its own report. `measuredText`: the measurement report, null when none.
+async function parentCopy($, sink, at, round, heading, report, text, measuredText, answered) {
+  const short = answered ? parentSummary(text, measuredText !== null) : null
+  const lines = short ?? parentDigest(text, measuredText)
   try {
     const dir = `${at.dir}/reports`
     // As hooks/show.py save_full: a link in place of reports/ is refused, never written through.
@@ -1646,7 +1699,7 @@ async function parentCopy($, sink, at, round, heading, report, text, measured) {
     if (st && st.isLink) throw new Error("reports/ is a symbolic link")
     const file = `${dir}/${fileStamp(new Date())}-${at.base}-review-r${round}.txt`
     await $.fs.write(file, `${report}\n`)
-    return [heading, ...short, `full report: ${file}`].join("\n")
+    return [heading, ...lines, `full report: ${file}`].join("\n")
   } catch (err) {
     note($, sink, "yellow", `[review-mod] the whole report went to the parent: its short copy needs the report on disk, and the write failed (${errText(err)})`)
     return report
@@ -2042,20 +2095,22 @@ const FIRST_PROMPT_MAX = 60000
 // The janitor's agents (`ai-maestro-janitor:*`, or the bare `janitor-*` form some sessions list): their writes are the
 // janitor's actions (owner order 2026-09-15, same exclusion as review-gate's JANITOR_AGENT_RE).
 const JANITOR_AGENT = /^(?:ai-maestro-janitor:|janitor-)/
-// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, open, display, pausedOn, decided, mine, caught }
+// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, open, held, display, pausedOn, decided, mine, caught }
 // (the last three for caughtSubagentStop, TRDD-3NSOOE3F: this stop decided and its block text, and the one failure block
 // taken). rounds is a label for the review prompt and the status line, never a cap (issue #49); seen the fingerprint of the
 // last state reviewed (or whose review failed); denied the one failure refusal of the handback (read and set by caughtHandback
 // only, never by the handback hook, so a handback after that refusal is still reviewed); quiet: the slot wait ran out, so this
 // turn's reviews ended; open: the review of the state in `seen` held the agent and the parent was not yet told that its findings
-// stay open (cleared whenever `seen` changes, and once the parent is told); pausedOn: the ids of the agent's own background
+// stay open (cleared whenever `seen` changes, and once the parent is told); held: a review of this agent turn held the agent or
+// refused its handback (issue #53: from then on a PASS no longer holds it, only a BLOCK does; set by reviewSubagent only);
+// pausedOn: the ids of the agent's own background
 // tasks (ownLiveWork) that a stop of it already waited on. Each task exempts ONE stop from the hold, so a stop whose own live
 // ids are all in pausedOn is held as usual (issue #36, one-shot; written by reviewSubagent only). It never touches the main
 // thread's roundsThisTurn, reviewedMark or debt; an entry goes at that agent's turn.complete (after its SubagentStop), except
 // pausedOn: the agent resumes in a new turn when that work ends, so turn.complete leaves a fresh entry holding pausedOn alone,
 // which stays for the session (a few ids per agent that waited on its own work).
 const agentState = new Map()
-const newAgentState = () => ({ rounds: 0, seen: null, blocked: false, denied: false, quiet: false, open: false, display: [], pausedOn: [], decided: false, mine: null, caught: false })
+const newAgentState = () => ({ rounds: 0, seen: null, blocked: false, denied: false, quiet: false, open: false, held: false, display: [], pausedOn: [], decided: false, mine: null, caught: false })
 function agentStateOf(id) {
   let st = agentState.get(id)
   if (!st) {
@@ -2488,7 +2543,13 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
       return await notReviewed(`the review failed (${res.why}); it is not retried until this agent's turn changes${wasOpen ? "; the BLOCKER or SHOULD-FIX findings of the review before it were not checked again" : ""}`)
     }
     const findings = res.block || hasFindings(res.text)
-    const hold = res.block || hasHoldFindings(res.text)
+    // Issue #53: a PASS holds the agent (or refuses its handback) only while this agent turn was not held yet. Once it was held
+    // and could answer, a later PASS ends the cycle whatever SHOULD-FIX it raises (issue #49: "Stop on a passing verdict"), and
+    // its findings go to the parent. Up to 0.9.0 every PASS with a SHOULD-FIX held, and with no round cap a reviewer that raised
+    // a new SHOULD-FIX each round looped one agent 13 to over 30 rounds. A BLOCK still holds at every revision that has one:
+    // the bound is the verdict, never a count, and every new state of the turn is still reviewed.
+    const passAgain = !res.block && st.held && hasHoldFindings(res.text)
+    const hold = res.block || (hasHoldFindings(res.text) && !st.held)
     // Issue #49: st.open, cleared above, is set again below only when this review holds the agent (at the deny or the
     // block); gateSubagentTurn reads it when the agent goes on with nothing new, to tell the parent the findings stay open.
     // At a SubagentStop, an agent that ended with a SubagentHandback call has no final text (the event's message is ""),
@@ -2498,6 +2559,7 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     // gate (tool.call) reviews that agent BEFORE the call instead, where a refusal does reach it.
     const handedBack = !atHandback && ctx.eventMessage === null && lastMessage !== null
     const outcome = !findings ? "it passed with no findings"
+      : passAgain ? "it passed again after this agent turn was already held once, so its SHOULD-FIX findings do not hold it again (issue #53): these findings are for its parent"
       : !hold ? "it passed with non-holding findings: these findings are for its parent"
       : atHandback ? "its SubagentHandback was refused with these findings; it can fix each one or state why it rejects it, then hand back again, and the revised handback is reviewed again"
       : handedBack ? "it ended with SubagentHandback, which ends its run, so it was not blocked: these findings are for its parent"
@@ -2511,24 +2573,29 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     const report = `${measured ? measured.text + "\n\n" : ""}${heading}\n${res.text}`
     sink.add(plainReport(report))
     logLines($, plainReport(report).join("\n"), { to: "debug" })
-    // Issue #38: the parent copy is short for a PASS whose findings the subagent answers itself, or that has none
-    // (parentCopy); a BLOCK and findings for the parent reach it whole. The block or deny text of the subagent below, the
-    // user display and the debug log keep the whole report.
+    // Issue #38: the parent copy is short for a PASS whose findings the subagent answers itself, or that has none; every other
+    // report reaches the parent as its verdict and its findings, capped, with the path of the whole report (parentCopy,
+    // parentDigest). The block or deny text of the subagent below, the user display and the debug log keep the whole report.
     const subagentAnswers = !res.block && (!findings || (hold && !handedBack && !paused))
-    await storeForModel($, await withUsage(subagentAnswers ? await parentCopy($, sink, at, st.rounds, heading, report, res.text, !!measured) : report), false)
+    await storeForModel($, await withUsage(await parentCopy($, sink, at, st.rounds, heading, report, res.text, measured ? measured.text : null, subagentAnswers)), false)
     if (!findings) { $.ui.status(`review: ${tag} PASS`); return null }
-    if (!hold) { $.ui.status(`review: ${tag} PASS with non-holding findings; they go to the parent`); return null }
+    if (!hold) { $.ui.status(`review: ${tag} PASS with ${passAgain ? "SHOULD-FIX findings after an earlier hold" : "non-holding findings"}; they go to the parent`); return null }
     if (handedBack) { $.ui.status(`review: ${tag} has findings; it handed back, so they go to the parent`); return null }
     if (paused) { $.ui.status(`review: ${tag} has findings; it waits on its own background work, so they go to the parent`); return null }
+    // Issue #53: from this hold on, a PASS of this agent turn no longer holds it (passAgain above). The texts say so, say that a
+    // one-line answer per finding is enough, and say which instruction wins when the task tells the agent how to answer a
+    // refusal: the task, because a handback or a stop with nothing new goes through (gateSubagentTurn) and the parent is told
+    // that these findings stay open.
+    st.held = true
+    st.open = true
+    const answer = "One line per finding is enough (fixed, or rejected with its reason); nothing else needs rewording."
     if (atHandback) {
-      st.open = true
       $.ui.status(`review: ${tag} handback refused (round ${st.rounds})`)
-      return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state in your report why you reject it, then call SubagentHandback again: the harness reviews the revised handback. Do not spawn a review fork.\n\n${report}`)
+      return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state in your report why you reject it, then call SubagentHandback again: the harness reviews the revised handback. ${answer} After this, a PASS verdict does not refuse your handback again; only a BLOCKER does. Where your task says how to answer a refused handback (for example, not to reword), your task wins: a handback with nothing new goes through, and your parent is told these findings stay open. Do not spawn a review fork.\n\n${report}`)
     }
     st.blocked = true
-    st.open = true
     $.ui.status(`review: ${tag} ${res.block ? "blocked" : "held"} (round ${st.rounds})`)
-    return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state why you reject it, then finish. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`)
+    return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state why you reject it, then finish. ${answer} After this, a PASS verdict does not hold you again; only a BLOCKER does. Where your task says how to answer these findings, your task wins: a stop with nothing new goes through, and your parent is told these findings stay open. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`)
   } catch (err) {
     return await notReviewed(errText(err))
   } finally {
