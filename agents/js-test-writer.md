@@ -6,7 +6,7 @@ effort: high
 tools: Bash, Read, Write, Edit, Grep, Glob
 permissionMode: auto
 color: cyan
-# agentlenspro-version: 2.37.2
+# agentlenspro-version: 2.38.0
 ---
 
 # JavaScript/TypeScript Test Writer Agent
