@@ -187,7 +187,8 @@ test("R2: a repeated memgrep write with a decision phrase or a proposal is revie
 // git context never shows it).
 const CSS_PATH = "/nonexistent/agentlenspro-review-mod-test/design_dev/button-v2.css"
 const CSS = ".button { border-radius: 6px; color: #0a5; }"
-const draftWrite: Action = { tool: "Write", argv: null, target: "design_dev/button-v2.css", class: "draft" }
+// The target is absolute, as the file_path of a real Write is: since issue #45 only an absolute target under cwd selects a draft.
+const draftWrite: Action = { tool: "Write", argv: null, target: CSS_PATH, class: "draft" }
 
 test("design_dev: a turn that only writes design_dev/button-v2.css is not reviewed", async ($, on) => {
   const seen = rig(on, PASS_REPORT)
@@ -209,11 +210,13 @@ test("design_dev: the same turn plus a proposal naming the file is reviewed, and
 
 test("design_dev: a draft path outside the working directory, or a binary, is listed but its content is not read", async ($, on) => {
   const seen = rig(on, PASS_REPORT)
+  seen.stopActions = [{ tool: "Write", argv: null, target: "/nonexistent/agentlenspro-review-mod-test/design_dev/logo.png", class: "draft" }]
   seen.files = { "/nonexistent/agentlenspro-review-mod-test/design_dev/logo.png": "PNGDATA", "/elsewhere/design_dev/secret.md": "SECRET" }
   await turn($, "PROPOSAL FOR ACTION - PLEASE REVIEW\nUse design_dev/logo.png and /elsewhere/design_dev/secret.md.")
   const review = seen.forkPrompts.find((p) => p.includes("ROLE: REVIEW")) ?? ""
   expect(review).toContain("--- draft design_dev/logo.png (binary, type png, 7 bytes): content not shown")
-  expect(review).toContain("--- draft /elsewhere/design_dev/secret.md\n(not read: not found, or outside the working directory)")
+  // Issue #45: a path the reply only names, which no write of the turn targets, is listed and never read.
+  expect(review).toContain("--- draft /elsewhere/design_dev/secret.md: named by the reply, not identified as written by this turn: text not sent, NOT reviewed")
   expect(review).not.toContain("SECRET")
   expect(review).not.toContain("PNGDATA")
 })
@@ -261,20 +264,20 @@ test("item D: a draft named only in a fenced block, in a quoted line, or as the 
   expect(seen.forkPrompts.length).toBe(0)
 })
 
-test("item D: an untracked draft whose write target is relative is not sent as a new file (issue #45) but read once in the draft section", async ($, on) => {
+test("item D: an untracked draft whose write target is relative is sent neither as a new file nor in the draft section (issue #45)", async ($, on) => {
   const seen = rig(on, PASS_REPORT)
-  seen.stopActions = [draftWrite]
+  seen.stopActions = [{ ...draftWrite, target: "design_dev/button-v2.css" }]
   seen.files = { [CSS_PATH]: CSS }
-  // An untracked draft (a repository that does not ignore design_dev). Since issue #45 gitContext sends the text of an
-  // untracked file only for an ABSOLUTE write target under cwd; draftWrite's target is relative, so the git section lists the
-  // file as not shown, gitShows is false, and the draft section reads it: the text reaches the review once.
+  // An untracked draft (a repository that does not ignore design_dev). Since issue #45 only a write target that is an
+  // ABSOLUTE path under cwd selects a file, in gitContext and in the draft section: a relative target is resolved against
+  // the directory its command ran in, which may not be cwd. The git section lists the file as not shown, and the draft
+  // section lists the path the reply names, unread.
   seen.gitStatus = "?? design_dev/button-v2.css\n"
   await turn($, PICK)
   const review = seen.forkPrompts.find((p) => p.includes("ROLE: REVIEW")) ?? ""
   expect(review).toContain("--- untracked design_dev/button-v2.css: text not shown")
-  expect(review).not.toContain("--- draft design_dev/button-v2.css: shown by git")
-  expect(review).toContain(`--- draft design_dev/button-v2.css (css, ${CSS.length} bytes)\n${CSS}`)
-  expect(review.split(CSS).length - 1).toBe(1)
+  expect(review).toContain("--- draft design_dev/button-v2.css: named by the reply, not identified as written by this turn: text not sent, NOT reviewed")
+  expect(review).not.toContain(CSS)
 })
 
 test("item D: a draft git lists with no content (a status line only) is read in the draft section", async ($, on) => {

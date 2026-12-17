@@ -38,7 +38,8 @@ At every main-thread **Stop**:
    text, inline code counted), runs the **REVIEW**: a `$.model.fork` over the whole conversation (served from the
    prompt cache), plus the final message of the turn, the measure report, the `git diff HEAD` the mod reads (so a
    worker writes are reviewed too) and, for a proposal turn or a turn that names its drafts, the `design_dev/`
-   drafts (gitignored, so git does not show them as a rule; a draft git already shows is named, not repeated). An
+   drafts it wrote (gitignored, so git does not show them as a rule; a draft git already shows is named, not
+   repeated; a draft the reply only names is listed, its text not sent, issue #45). An
    answer-only turn is neither reviewed nor measured (0.8.0; up to 0.7.15 every turn with a reply was reviewed),
    nor is a turn whose every consequential action repeats a memgrep write that a PASSed review already covered. A
    review fork that fails is retried once on the same stop when the hook budget leaves room (a fork already retries
@@ -235,8 +236,10 @@ turn at 2 reviews, which alone bounded that case too; issue #49 removed the cap.
   turn with a proposal or a decision phrase that wrote or names `design_dev/` files, gets a "Draft artifacts" section
   in its review prompt, because `design_dev/` is gitignored and the git context does not show it as a rule: the text
   of each svg, css, html, md or json file (cut at 4,000 characters) and only the path, size and type of any other file
-  (an image included). A draft whose content git already shows (its text as a new file, or its own section of the
-  diff) is named, not repeated. Only regular files inside the working directory are read (their real path under the
+  (an image included). Since issue #45 only a draft the turn wrote (a write whose target is an absolute path under the
+  cwd) is read; a `design_dev/` path the reply only names is listed with "text not sent" and never read. A draft whose
+  content git already shows (its text as a new file, or its own section of the diff) is named, not repeated. Only
+  regular files inside the working directory are read (their real path under the
   real path of the cwd), at most 20 per review.
 - The held report and usage box of an interrupted turn are shown only by a later main-thread Stop of the same
   conversation. `/clear`, `/resume` and `/branch` drop them: by the mods documentation the engine resets the session
