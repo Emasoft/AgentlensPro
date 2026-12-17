@@ -4,7 +4,7 @@ title: Close out the open review-mod issues 35 36 37 38 44 46 53
 column: todo
 status: tasked
 created: 2026-12-17T02:35:54+0100
-updated: 2026-12-17T16:02:42+0100
+updated: 2026-12-17T16:16:44+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -36,3 +36,7 @@ Parent tracker; split into one card per issue when each is pulled. Worker triage
 
 - Read by the main agent: b9f4d162 (issue 46) and d8ad9e2a register.js hunks. No defect found in either. d8ad9e2a carries more than its subject says: issue 35 (opener decides whenever it is a janitor prompt, scanner origin or not), issue 36 (two own tasks: lastLive, one pause per ended task) and issue 37 (FIRST_PROMPT_MAX 60000 to 240000, UNREAD_LABEL for user rows with no readable text).
 - Cost risk to measure before release: FIRST_PROMPT_MAX 240000 chars lets a subagent review prompt reach about 340000 chars (about 133000 tokens by the code own estimate) per round; the cap is recorded in the code as a decision of 2026-12-17 but that decision came from the main agent brief to the worker, not from the owner. Not yet read: 623abb7a (issue 38) register.js hunks.
+
+## Main agent code read
+
+- 2026-12-17: main agent read 623abb7a register.js (issue 38 parentDigest, PARENT_COPY_MAX 4000, fail-open whole report when write fails; issue 53 st.held, passAgain, hold texts). No defect found. Not run live. PR 63 CI all 9 checks green on 75a233cd; mod suite 233 pass.
