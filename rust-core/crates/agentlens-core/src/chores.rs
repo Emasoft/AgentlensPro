@@ -1642,24 +1642,12 @@ pub fn spawn_all(rt: &tokio::runtime::Runtime, bg: &tokio::runtime::Runtime, sta
     // The 5s flush + window prune (server.ts flushSpanAppends, SAVE_INTERVAL_MS): settle anything
     // still buffered (ingest_post already flushes per payload) and prune the summarization window
     // by time — trimming memory is not data loss, every trimmed span is on disk.
-    // TRDD-RVKQDLRD: stays on `rt` (normal priority): this is the durability flush. At background
-    // QoS under load its first tick landed after tests/shutdown_flush.rs's POST and flushed early,
-    // and a crash would lose more spans.
-    // Issue 55: the first tick is one period after start, not immediate, and the period can be
-    // raised with AGENTLENS_SPAN_FLUSH_MS (default 5000, floor 1000). Both exist so a test can run
-    // with no periodic flush at all inside its window: with an immediate first tick, whenever the
-    // task was first scheduled decided whether the test's span was flushed before its check, and
-    // no wait in the test could rule that out. A span pending at boot now waits at most one
-    // period, the same durability boundary every other span has.
-    let flush_period = std::env::var("AGENTLENS_SPAN_FLUSH_MS")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(5_000)
-        .max(1_000);
+    // TRDD-RVKQDLRD: stays on `rt` (normal priority): this is the durability flush. Its first
+    // tick fires immediately; at background QoS under load that tick landed after
+    // tests/shutdown_flush.rs's POST and flushed early, and a crash would lose more spans.
     let s = state.clone();
     rt.spawn(async move {
-        let period = Duration::from_millis(flush_period);
-        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tick.tick().await;
             {

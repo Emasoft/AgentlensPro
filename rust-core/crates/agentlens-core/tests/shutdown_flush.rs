@@ -18,6 +18,7 @@ use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 const SPAN_ID: &str = "00000000000000fe";
+const WARMUP_ID: &str = "00000000000000fd";
 
 /// One test at a time: run in parallel, both can be handed the same free port, and the loser's POST
 /// reaches the other test's server (seen as "Address already in use" then a connection reset).
@@ -88,17 +89,26 @@ fn start(tag: &str) -> (KillOnDrop, std::path::PathBuf, u16) {
             &free_port().to_string(),
             "--no-log-scan",
         ])
-        // Issue 55: no periodic flush may fire while a test runs. The 5 s tick's first fire used
-        // to depend on when its task was first scheduled, so a slow runner could flush the span
-        // before the check and read as a per-payload flush. One hour, first tick one period
-        // after boot (chores.rs), puts every tick outside the test.
-        .env("AGENTLENS_SPAN_FLUSH_MS", "3600000")
         .spawn()
         .expect("alcore spawns");
     let mut child = KillOnDrop(child);
     let deadline = Instant::now() + Duration::from_secs(20);
     while Instant::now() < deadline {
         if TcpStream::connect(("127.0.0.1", otlp)).is_ok() {
+            // The 5 s flush interval fires its FIRST tick whenever its task first gets scheduled, which on a slow
+            // runner can be after the port accepts: that tick would flush the test's span and read as a
+            // per-payload flush (issue 55). A fixed sleep only narrows the race, so wait for proof instead:
+            // post a warm-up span and return once a tick has written it. The next tick is then ~5 s away.
+            post_body(otlp, trace_payload().replace(SPAN_ID, WARMUP_ID));
+            let flushed_by = Instant::now() + Duration::from_secs(30);
+            while !id_on_disk(&data_dir, WARMUP_ID) {
+                if Instant::now() > flushed_by {
+                    let _ = child.0.kill();
+                    let _ = child.0.wait();
+                    panic!("the periodic flush never wrote the warm-up span");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             return (child, data_dir, otlp);
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -155,9 +165,8 @@ fn sigterm_flushes_the_buffered_spans_before_exit() {
     let _serial = serial();
     let (mut child, data_dir, otlp) = start("term");
     post_span(otlp);
-    // start() set the periodic flush to one hour, with its first tick one period after boot, so
-    // no tick can fire in this window: the ONLY thing that can write the span is the HTTP path
-    // (which must not) or the shutdown flush.
+    // Well inside the 5 s chores tick, so the ONLY thing that can have written the span is the
+    // shutdown flush.
     std::thread::sleep(Duration::from_millis(300));
     assert!(!span_on_disk(&data_dir), "the HTTP path must NOT flush per payload — that was root cause 1");
     signal_and_wait(&mut child.0, "-TERM");
