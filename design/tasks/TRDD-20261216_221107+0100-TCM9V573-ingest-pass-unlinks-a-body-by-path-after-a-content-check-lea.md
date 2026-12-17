@@ -4,7 +4,7 @@ title: Ingest pass unlinks a body by path after a content check, leaving a check
 column: design
 status: tasked
 created: 2026-12-16T22:11:07+0100
-updated: 2026-12-17T02:11:29+0100
+updated: 2026-12-17T02:12:46+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -48,3 +48,4 @@ Seen 2026-12-16 while fixing TRDD-75TTFD5U. pass.rs:725 calls fs::remove_file(&b
 - Residual: the minimum age narrows the in-place race and does not close it (a writer pausing longer than the age, or writing between the last hash and the unlink). So this design does not by itself close TRDD-75TTFD5U or this card; the first line saying it closes both is superseded.
 - Constraint on the claim name (from the keying scout's review, to verify at dev): it must not end in .json, because list_body_evidence lists every name ending in .json while body_files is narrower.
 - Blocking input from the keying scout (by its report, cache_turns_sql.rs:20-23 and 251-252, to verify at dev): responses and pairs are joined to calls on stems derived from the body file name. Giving claimed bytes back under a NEW name can therefore break pairing, so step 4's fallback to a new listed name is not acceptable as written and must be redesigned before dev. Readers that open a body by name exist outside pass.rs and their list is not exhaustive. Report: reports_dev/TCM9V573/20261217-keying.md
+- Amendment 4, replaces the new-name fallback in step 4: no new listed name is ever created. The claim name encodes the original name. A claim whose bytes differ from verified_hash goes back with a no-replace rename if the original path is free; if the path is taken, the pass ingests the claim in place under its original name, verifies it, then disposes of it. Test: path recreated while claimed, assert both byte sets are stored and request/response pairing still joins.
