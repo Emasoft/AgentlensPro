@@ -6,6 +6,138 @@ All notable changes to AgentlensPro are documented here.
 
 ## [Unreleased]
 
+## [2.38.0] - 2026-12-17
+
+### Added
+
+- **cli:** TranscriptUsage module and cost-by-day / advisor-cost verb bodies (TRDD-F1M77C5O), not yet wired (47188b97)
+- **cli:** Cost-by-day and advisor-cost verbs, wired and tested (TRDD-F1M77C5O) (834b82fa)
+- **cli:** Per-message priced calls from transcripts (cbdd6156)
+- **cli:** Cost-by-project verb with per-project cost table and HTML pie (105a9908)
+- **cli:** Resolve --account by label, email or uuid (ed936801)
+- **review-mod:** Write usage lines into review texts (TRDD-G5ZEU0NL) (99db196c)
+- **review-mod:** Put usage lines in the model context (TRDD-G5ZEU0NL) (0e34a497)
+- **core:** Report skipped pass-state loads in server stats (0419d31b)
+- **core:** Rate-limit repeated bodies store failure logs (c44b9886)
+
+### Fixed
+
+- **review-mod:** Janitor exemption reads the turn's opener when the scanner gives no answer (#35) (8590c0cb)
+- **review-gate:** A compaction summary is never a turn start (#35) (667f6731)
+- **cli:** Skip review spawns refused by a PreToolUse hook (c628a9ed)
+- **cli:** Take fastedit create target after --content-file value (152d98b1)
+- **review-mod:** Send held subagent PASS to parent as short summary (375d219f)
+- **cli:** Run_transcript_sql answers from disk with the collector down (#56) (5c8c1dfa)
+- **transcript-sql:** Read wide transcripts as records, and never drop a good result on a failing probe (TRDD-5F1AUV0B) (4e3111b2)
+- **cli:** Warn when alcoreServeArgs drops a set port env (TRDD-EGGERLEO) (f2adcd24)
+- **cli:** Warn when setup drops a set port env (TRDD-EGGERLEO) (916b6c50)
+- **setup:** Show the reason of a failed alstore drain (TRDD-Y7UOM67D) (d5bd749b)
+- **build:** Compile-tests empties out/test before compiling (TRDD-L2HVOB5K) (d633c489)
+- **cli:** A throw in the first-run setup reports as a failed first run (TRDD-QOKZ7RIL) (c337adef)
+- **mcp:** Window tools say BLIND when no window was captured (67c5ad0a)
+- **cli:** Warn about a rejected port env on server start too (TRDD-EGGERLEO) (0b3f0f47)
+- **mcp:** Say BLIND in the summary when the asked account has no captured window (009dd734)
+- **statusline-history:** Show a subagent's last sampled status (7aa0ee41)
+- **review-gate:** A self-review veto in a resumed run of the turn keeps the gate running (eea970f6)
+- **review-gate:** Veto on a stop summary that lands before the judged turn resumes (32c4b2d4)
+- **core:** Report a name clash instead of skipping a differing body (633f38cd)
+- **causing-tool-call:** Sort directory reads for a stable burst order (cd3da52b)
+- **review-gate:** Read gh api short flags one letter at a time (991af1a1)
+- **store:** Propagate row errors instead of dropping them (8abd6b6f)
+- **forensics:** Clamp 1h cache tier to cache_creation in weight (0acfc24f)
+- **core:** Cap DuckDB temp spill at 4GB (a3f3eb9a)
+- **cli:** Treat unreadable GraphQL queries in gh api as writes (83aa2247)
+- **setup:** Never run npm rm -g when HOME is not the account home (TRDD-22BOPTBU) (41940d52)
+- **store:** Re-check a stranded source before unlinking it, keep the old bytes (TRDD-75TTFD5U) (b1dcb17d)
+- **store:** Drop the temp spill cap on card connections (38ea47f3)
+- **store:** Give destination refusals their own relocate budget (1da4d934)
+- **store:** Skip a stranded relocate only when the size differs (990a2d9a)
+- **store:** Bound relocate refusals per pass so they cannot starve a str (c5147e06)
+- **check-identities:** /Users/Shared is a macOS system folder, not a username (602883b8)
+- **store:** Lock the bodies dir so two passes cannot race (9c42bbd2)
+- **review-mod:** Keep a listed subagent's steps made while a review is running (TRDD-KZCSO0R2) (29c267cb)
+- **review-mod:** Send only drafts the turn wrote to the review model (issue 45, SPEW0FXO) (d8c146af)
+- **mcp-tools:** Flag BLIND when an account has zero recorded events (9fbd1731)
+- **review-mod:** Cap subagent reports injected into the parent prompt (623abb7a)
+- **review-gate:** Stand down for the review mod on long and compacted turns, credit a later review (issues 21 27 39 48 52 54) (eba11dd2)
+- **review-mod:** Exempt janitor turns by recorded opener after compactio (d8ad9e2a)
+- **review-mod:** Tag git hook lookups as runner-only output (b9f4d162)
+
+### Changed
+
+- **cli:** Match account by exact name, count torn lines in load (b6b0b47d)
+
+### Documentation
+
+- **transcript-sql:** Word the map-inference cause as not isolated (TRDD-5F1AUV0B) (b312ea1b)
+- **transcript-sql:** Name the measured cause of the map collapse (TRDD-2AM0Y9TA) (b5f3993e)
+- **transcript-sql:** Stop stating the disproven 200-key cause in the test comment (TRDD-2AM0Y9TA) (7e0c5a78)
+- **memory:** A promptId can resume after rows of another turn (5de3528e)
+- **memory:** Janitor split of the oversized transcript turn-shapes atom (df78926c)
+- **memory:** State that the review-gate bug was reproduced on synthetic rows only (08521d19)
+
+### Tests
+
+- **cost-by-project:** Cover physical lines and --account filter (37067b09)
+- **reviewGate:** Cover fastedit target order and refused spawn (b8456e6c)
+- **cost-by-project:** Write real newlines in fixture files (efc573d6)
+- **review-mod:** #38 - cover short parent copy of held PASS report (0eca3b5e)
+- **review-view:** Cover held PASS report reaching the parent (bfd9aa44)
+- **review-mod:** Full-report test expects the usage lines after the report (TRDD-G5ZEU0NL) (d851e2dc)
+- **transcript-sql:** Reproduce the real collapse with sparse root keys (TRDD-2AM0Y9TA) (c4739fcc)
+- **cli:** Cover the rejected-port warning at alcoreServeArgs (TRDD-EGGERLEO) (3f811182)
+- **setup:** A long drain failure keeps alstore's reason (TRDD-Y7UOM67D) (eb045f56)
+- **cli:** Pin the notice for a throwing first-run setup (TRDD-QOKZ7RIL) (f9197216)
+- **core:** Assert the non-Claude span is ingested before the clock assertion (TRDD-4QNK59A0) (677da4f6)
+- **mcp:** Window tools are BLIND only without a captured window (ef92e852)
+- **cli:** Cover the port warning with pre-chosen ports (TRDD-EGGERLEO) (40a95f41)
+- **cli:** Pin the exit code of a throwing forced first-run setup (TRDD-QOKZ7RIL) (ff2216af)
+- **statusline-history:** Pin the latest status of a subagent (6e3267b0)
+- **core:** Let the first flush tick pass before shutdown_flush posts a span (352356dc)
+- **review-gate:** Pin the veto in a resumed run of the judged turn (1c34797d)
+- **review-gate:** Pin the promptId-less veto inside an interleaved turn (e7a6abb2)
+- **core:** Wait for a real flush tick before shutdown_flush posts its span (d0ea28fd)
+- **core:** Run the shutdown_flush tests one at a time, they raced for a free port (add304db)
+- **core:** Pin mcp_port_from_env to the envPort parsing rule (cd6a669f)
+- **review-gate:** Pin grouped short flags on gh api as write or read (81866cdc)
+- **spool:** Signal s08 once the seal child opens current.ndjson (e2e827f8)
+- **card_store:** Pin the spill cap error text scan_refusal relies on (8f612793)
+- **review-gate:** Pin the cause text, read-only no-arm and the sentinel length floor (TRDD-GI1LC8FX) (4c444252)
+- **setup:** Accept the isolated-HOME skip of the old-package step (TRDD-22BOPTBU) (e51d72ab)
+- **core:** Pin the causing-call tie order and the 1h clamp in Rust (TRDD-TQKK17XZ, TRDD-M6SVB8UY) (f3654b42)
+- **store:** Pin that a same-size relocate conflict past the refusal limit is still read and refused (TRDD-75TTFD5U) (06d99766)
+- **store:** Assert the per-pass summary of skipped stranded relocations (TRDD-75TTFD5U) (4ab4cd6f)
+- **store:** Rewrite the NULL-ts fixture through the store's own connection (dd441869)
+- **shutdown:** Kill the spawned alcore on drop so panics don't leak it (46ee3ff3)
+- **chores:** Pin that an unmovable pass-state skips and counts the tick (53443099)
+- **reviewGate:** Assert read-only ls of shared paths is not gated (9148313f)
+- **core:** Assert server_stats reports and clears bodies skip count (feb46b1a)
+- **core:** Pin stateLoadFails at the endpoint and its reset (TRDD-IAUBGHZQ) (68d03ec7)
+- **core:** Pin that the skipped-tick count is consecutive (TRDD-IAUBGHZQ) (344deaae)
+- **core:** Check only production code in the body_archive no-store guard (c036a7d8)
+- **core:** Anchor the no-store guard's cut on the mod tests block (c5a89c48)
+- **browser:** Fail smoke suite when Chrome is missing (0aaca7f8)
+- **browser:** Make the comments match the missing-Chrome failure (TRDD-UM9AOS1P) (36e44a67)
+- **mcptools:** Cover BLIND for zero-event account rows (issue 57) (d45cb82c)
+- **review-mod:** Pin issue 36 two-task wait, the parent digest shape and pass-round behaviour (issues 36 38 53) (7d5eaa82)
+
+### Maintenance
+
+- **deps:** Bump cross-spawn and minimatch in lockfile (5cf9b2b3)
+- **deps:** Move minimatch to 11.0.12 (TRDD-9O6ZH1DP) (55338ad2)
+- **workflows:** Add duckdb-only store opener check (4d2451e0)
+
+### Merge
+
+- Origin/main (PRs 59 and 60) into main (73634c1b)
+
+
+
+### Known issues
+
+- **store:** The stranded-file relocation unlinks a source after a re-check, which narrows but does not close the check-then-delete window; the default ingest path has the same window as in 2.37.2 (TRDD-75TTFD5U, TRDD-TCM9V573). The fix is designed, not shipped.
+- Open issues not fixed in this release: 25, 47, 51, 55, 56 (the other verbs), 57 (live cause), 58 (advisor cost).
+
 ## [2.37.2] - 2026-12-13
 
 ### Fixed
