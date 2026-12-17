@@ -87,8 +87,9 @@ test('#38: a measured subagent report sends the parent the measurement summary l
   await $.classic.SubagentStop({ ...AGENT_STOP, last_assistant_message: proposal })
   const copy = copyOf((await submit($, seen)).join('\n'))
   expect(copy).toContain('MEASURE planned no runnable assumption')
-  expect(copy).not.toContain('[AGENTLENSPRO-MEASURE-REPORT]')
+  // The raw plan of the measurement (here the review text again) stays on disk: the copy carries one VERDICT line, the review's.
+  expect(copy.split('VERDICT: BLOCK').length - 1).toBe(1)
   expect(copy).toContain('1. [BLOCKER] the edit was not checked — EVIDENCE-38-M — run it')
   expect(copy).toContain('the rest of the measurement')
-  expect(seen.writes.find((w) => w.path === pathOf(copy))?.text ?? '').toContain('[AGENTLENSPRO-MEASURE-REPORT]')
+  expect(seen.writes.find((w) => w.path === pathOf(copy))?.text ?? '').toContain('MEASURE planned no runnable assumption. Raw plan:\nVERDICT: BLOCK')
 })
