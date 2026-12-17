@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-17T00:30:01+0100
+updated: 2026-12-17T16:23:51+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -44,3 +44,12 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 
 - Correction: relocation is not reachable only from the alstore CLI. agentlenspro setup calls it across volumes (src/cli/setup.ts:683), and 70c309da broke that by refusing EXDEV. A copy, verify, re-read, unlink path is being restored for cross-volume moves, which keeps the old check-then-unlink window on that path. Release blocker until that window is closed or accepted.
 - 70c309da and ceb39aac are reverted, so relocation is the shipped copy, re-check, unlink code again and the race is open. Next attempt: one design for this card and TRDD-TCM9V573, covering both same-volume and cross-volume moves, written down before any worker starts.
+
+## Design draft 2026-12-17 (joint with TCM9V573)
+
+- Main agent decision (owner order 2026-12-17: decide by yourself, verify assumptions): one design for this card and TCM9V573, written before any worker starts. Draft only, no code verified.
+- Rule: never unlink a path whose bytes were checked by path. Claim the source with one atomic rename of the same inode to a name in its own directory, then check and copy through the claim name. A re-emission creates a new file under the old name and is not touched.
+- Same volume: one atomic no-overwrite rename, source to destination (renameat2 RENAME_NOREPLACE on Linux, renamex_np RENAME_EXCL on macOS). Identical destination: leave the source and count it. Different destination: refuse.
+- Cross volume (EXDEV, used by setup.ts): claim the source, copy the claim to a temp file in the destination directory, fsync, no-overwrite rename into place, compare claim size and mtime before and after, then unlink the claim. A change means restore the claim by no-overwrite rename and report; never delete.
+- UNVERIFIED assumption to measure first: spool writers emit whole files by create-then-rename and never append after closing. If any writer appends through a long-lived descriptor, a claimed inode can still grow after the check, and the claim must be kept for a grace period. Read the emitting code before any worker starts.
+- Required before closure: recovery of leftover claim files with a test; green Linux CI (crate never compiled for Linux); read branch keep/75TTFD5U-race for the defects its review found (prune before claim sweep, two claims for one name, lock contention reported as a pass failure).
