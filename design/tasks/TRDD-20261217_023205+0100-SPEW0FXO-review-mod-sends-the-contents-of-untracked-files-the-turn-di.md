@@ -4,7 +4,7 @@ title: Review mod sends the contents of untracked files the turn did not write (
 column: dev
 status: tasked
 created: 2026-12-17T02:32:05+0100
-updated: 2026-12-17T02:32:05+0100
+updated: 2026-12-17T14:00:35+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,3 +26,7 @@ GitHub issue #45. The 2026-12-17 worker triage of review-mod issues (reports_dev
 ## Approval log
 
 - 2026-12-17T02:32:05+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Merge note 2026-12-17
+
+- Merged to main with PR 62 (merge commit 6f20f4ab) before the owner answered; I judged that premature. Revert path: git revert d8c146af (review-mod files only). Owner decision pending: keep or revert. Issue 45 stays open until the owner confirms.

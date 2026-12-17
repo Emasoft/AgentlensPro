@@ -4,7 +4,7 @@ title: Issue 57 get_window_budget and get_account_status report BLIND when nothi
 column: todo
 status: tasked
 created: 2026-12-16T17:56:24+0100
-updated: 2026-12-17T13:36:10+0100
+updated: 2026-12-17T14:00:36+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -33,3 +33,7 @@ GitHub issue 57. Scouted 2026-12-16, nothing implemented, live cause not verifie
 - Candidate gap, not reproduced: an account row whose 7d event count is 0 (monitor.rs:653-681 builds rows from events of any age) prints zeros with no BLIND. Smallest change: mcp_tools.rs:481-483 and :695 treat events == 0 as blind; red-first tests beside mcptools_parity.rs:252-271 (zero-event row expects blind, row with events expects none).
 - Fact for the live symptom: the running alcore has --no-collection, added because the file DISABLED in the data directory exists (text: all background ingestion OFF, armed 2026-10-27, read directly). Under it OTLP telemetry and raw bodies are not stored, so zero consumption is expected there. Whether transcript ingestion is also off is NOT resolved. Open for the owner: is DISABLED armed on purpose?
 - Implemented 2026-12-17 by a haiku worker, committed by the auto-committer as d45cb82c (tests) and 9fbd1731 (gates at mcp_tools.rs:481 and :695): zero 7d events on the account row now gives BLIND. mcptools_parity: 17 passed, red-first confirmed. Not covered: multi-row all() case, zero-event row with capacityConfigured true (BLIND suffix next to a calibrated 0 percent), other test targets (ui.rs tests) until CI. Semantics open: a truly idle account is now labelled BLIND; this closes a hypothetical case only, issue 57 stays open until the live cause (stale build or DISABLED) is settled.
+
+## Merge note 2026-12-17
+
+- On main via PR 62. Revert path: 9fbd1731 (gates) and d45cb82c (tests). Idle-account semantics provisional: a truly idle account is labelled BLIND. 245 ubs warnings on the two files were not read (0 critical).
