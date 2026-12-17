@@ -1,10 +1,10 @@
 ---
 trdd-id: D2KY0ZR9
 title: No gate stopped seven commits that pushed the store-opener counts over the caps
-column: testing
-status: tasked
+column: complete
+status: archived
 created: 2026-10-17T12:08:11+0200
-updated: 2026-12-17T00:32:06+0100
+updated: 2026-12-17T01:38:55+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: infra
@@ -44,6 +44,7 @@ TRDD-4BZPAQWM (the red compile), commit 728b143b.
 ## Approval log
 
 - 2026-10-17T12:08:11+0200 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+- 2026-12-17T01:38:55+0100 — COMPLETE by main-agent@agentlenspro. No CI gate existed for the seven commits. Guard step added in 4d2451e0 and green in both build-and-test jobs of PR 61 at f593a10b..
 
 ## Findings 2026-12-16
 
@@ -53,3 +54,7 @@ TRDD-4BZPAQWM (the red compile), commit 728b143b.
 ## Findings 2026-12-17
 
 - Attribution: no CI gate existed for the seven commits (no check-duckdb-only step in their ci.yml). A local gate was wired in compile and package; whether either ran before the pushes is unknown. Gate added in 4d2451e0. Remaining: a green CI run of that step.
+
+## Acceptance criteria
+
+- [x] the gate for the seven commits is named or shown absent, and a CI gate is added and has run green

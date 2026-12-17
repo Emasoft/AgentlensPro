@@ -103,6 +103,25 @@ test("a draft the turn wrote by an ABSOLUTE path is shown once, by git, and the 
   expect(review.split(DRAFT_TEXT).length - 1).toBe(1)
 })
 
+test("a proposal naming an unrelated design_dev draft gets the text of the draft the turn wrote ({ path } target) only; the other is listed, never read", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  // design_dev is gitignored as a rule, so neither draft is in git status and only the draft section could carry their text.
+  // The draft the turn wrote is selected by its write action (absolute { path }, the target shape of the CLI); the reply
+  // also names a draft of another task, which no write of the turn targets: listed with "text not sent", never read. A
+  // named draft that is tracked and whose diff git already shows is said to be shown by git, not called unsent.
+  const MINE = "design_dev/task-draft.css"
+  const MINE_TEXT = ".synthetic-task-draft-2b7e { margin: 0; }"
+  const OTHER = "design_dev/other-task.md"
+  const OTHER_TEXT = "SYNTHETIC-OTHER-DRAFT-a41c: a draft of another task"
+  const TRACKED = "design_dev/tracked.css"
+  seen.gitDiff = `diff --git a/${TRACKED} b/${TRACKED}\n--- a/${TRACKED}\n+++ b/${TRACKED}\n@@ -1 +1 @@\n-.t { color: red; }\n+.t { color: blue; }\n`
+  const review = await reviewedTurn($, seen, [{ tool: "Write", argv: [`${CWD}/${MINE}`], target: { path: `${CWD}/${MINE}` }, class: "draft" }], { status: ` M ${TRACKED}\n`, files: { [`${CWD}/${MINE}`]: MINE_TEXT, [`${CWD}/${OTHER}`]: OTHER_TEXT }, message: `PROPOSAL FOR ACTION - PLEASE REVIEW\nAdopt ${MINE} and ${TRACKED}; ${OTHER} stays as it is.` })
+  expect(review).toContain(`--- draft ${MINE} (css, ${MINE_TEXT.length} bytes)\n${MINE_TEXT}`)
+  expect(review).toContain(`--- draft ${OTHER}: named by the reply, not identified as written by this turn: text not sent, NOT reviewed`)
+  expect(review).toContain(`--- draft ${TRACKED}: shown by git in the working tree above, not repeated`)
+  expect(sent(seen, OTHER_TEXT)).toBe(false)
+})
+
 test("with no actions in the scan (an older agentlenspro) no untracked text is sent, and the context says why", async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   const review = await reviewedTurn($, seen, null)

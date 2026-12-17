@@ -1204,19 +1204,34 @@ async function gitContext($, cwd, written = null) {
 // A proposal turn (marker or decision phrase) that wrote or names files under a design_dev/ folder, or a turn whose final
 // reply names a draft it wrote (item D, draftsNamed): those drafts are what the turn is about, and design_dev is
 // gitignored, so gitContext (git ls-files --others --exclude-standard) does not show them as a rule. The review prompt gets
-// them in a section of their own: every design_dev path the verdict lists as a draft action (class draft) or the final
-// message names, the text of each text file (cut at 4000 chars, like a new file in gitContext) and only the path, size and
-// type of each other file (an image included). A path git already shows (a repository that does not ignore design_dev) is
-// named, not repeated. Only regular files inside the working directory are read (their realPath under the realPath of
-// cwd), so a path the message names cannot pull a file from elsewhere into the prompt.
+// them in a section of their own: every design_dev file this turn wrote (draftCandidates: a write-class action whose
+// target is an ABSOLUTE path under cwd, the rule of writtenPaths), the text of each text file (cut at 4000 chars, like a
+// new file in gitContext) and only the path, size and type of each other file (an image included). Issue #45: a
+// design_dev path the final message only names, which no write of this turn targets (a draft or record of another task,
+// a path in a fenced listing or a quote), is listed with "text not sent" and never read. A path git already shows (a
+// repository that does not ignore design_dev) is named, not repeated. Only regular files inside the working directory are
+// read (their realPath under the realPath of cwd), so a written path that is a symlink cannot pull a file from outside the
+// working directory into the prompt (a symlink inside it is followed: a write through it changed its target).
 const DRAFT_TEXT = new Set(["svg", "css", "html", "md", "json"])
 const DRAFT_MAX_FILES = 20
 const DRAFT_PATH = /(?:[A-Za-z0-9_.~\/-]*\/)?design_dev\/[A-Za-z0-9_.\/-]*[A-Za-z0-9_-]/g
-function draftCandidates(scan, lastMessage) {
-  const out = []
-  for (const a of Array.isArray(scan.actions) ? scan.actions : []) if (a && a.class === "draft" && typeof a.target === "string") out.push(a.target)
-  if (typeof lastMessage === "string") for (const m of lastMessage.matchAll(DRAFT_PATH)) out.push(m[0])
-  return [...new Set(out)].filter((p) => /(?:^|\/)design_dev\//.test(p))
+// Issue #45: { read, named }. read: the design_dev files this turn WROTE, relative to cwd (writtenPaths: a write-class action
+// whose target is an ABSOLUTE path under cwd, as a string or as the { path } GateAction target of the CLI). named: the
+// design_dev paths the final message names, as written there, that no write of this turn targets; their text is never read.
+function draftCandidates(scan, lastMessage, cwd) {
+  const isDraft = (p) => /(?:^|\/)design_dev\//.test(p)
+  const written = writtenPaths(scan, cwd)
+  const read = written instanceof Set ? [...written].filter(isDraft) : []
+  const root = typeof cwd === "string" ? cwd.replace(/[\\/]+$/, "") : ""
+  const named = []
+  if (typeof lastMessage === "string") {
+    for (const m of lastMessage.matchAll(DRAFT_PATH)) {
+      const p = m[0]
+      const rel = (root !== "" && p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p).replace(/^(?:\.\/)+/, "")
+      if (isDraft(p) && !read.includes(rel) && !named.includes(p)) named.push(p)
+    }
+  }
+  return { read, named }
 }
 // Item D (TRDD-IB3SE3R5, card commit 04f15615): the design_dev drafts this turn wrote (class draft actions of the verdict)
 // that the prose of the final reply names, by the path from design_dev/ on or by the file name. An unmarked "here are two
@@ -1255,17 +1270,17 @@ function gitShows(git, rel) {
   if (typeof git !== "string" || !rel) return false
   return git.includes(`\n--- new file ${rel}\n`) || git.includes(`diff --git a/${rel} b/${rel}\n`)
 }
-// The section text, or null when the turn names no draft. Never throws: a draft that cannot be read is listed with why.
+// The section text, or null when the turn wrote and names no draft. Never throws: a draft that cannot be read is listed with why.
 async function draftArtifacts($, cwd, scan, lastMessage, git = null) {
-  const paths = draftCandidates(scan, lastMessage)
-  if (paths.length === 0) return null
+  const { read, named } = draftCandidates(scan, lastMessage, cwd)
+  if (read.length === 0 && named.length === 0) return null
   try {
     if (!cwd) return "(drafts not read: no working directory known)"
     const root = (await $.fs.stat(cwd, { resolve: true })).realPath
     if (!root) return "(drafts not read: the working directory did not resolve)"
     const parts = []
-    for (const p of paths.slice(0, DRAFT_MAX_FILES)) {
-      const abs = p.startsWith("/") ? p : `${cwd.replace(/\/+$/, "")}/${p}`
+    for (const p of read.slice(0, DRAFT_MAX_FILES)) {
+      const abs = `${cwd.replace(/\/+$/, "")}/${p}`
       let st = null
       try { st = await $.fs.stat(abs, { resolve: true }) } catch (err) { parts.push(`--- draft ${p}\n(unreadable: ${errText(err)})`); continue }
       if (!st || !st.realPath || !st.realPath.startsWith(`${root}/`)) { parts.push(`--- draft ${p}\n(not read: not found, or outside the working directory)`); continue }
@@ -1278,7 +1293,15 @@ async function draftArtifacts($, cwd, scan, lastMessage, git = null) {
       try { body = String(await $.fs.read(st.realPath)) } catch (err) { body = `(unreadable: ${errText(err)})` }
       parts.push(`--- draft ${p} (${ext}, ${st.size} bytes)\n${body.length > 4000 ? body.slice(0, 4000) + `\n[... cut at 4000 of ${body.length} chars]` : body}`)
     }
-    if (paths.length > DRAFT_MAX_FILES) parts.push(`[... ${paths.length - DRAFT_MAX_FILES} more draft paths not shown]`)
+    if (read.length > DRAFT_MAX_FILES) parts.push(`[... ${read.length - DRAFT_MAX_FILES} more draft paths not shown]`)
+    // Issue #45: a draft the reply only names is listed, never read: naming a file does not make its text part of this turn.
+    for (const p of named.slice(0, DRAFT_MAX_FILES)) {
+      // A named path whose own diff git already put in the prompt (a tracked draft, whoever changed it) is not called unsent.
+      const base = cwd.replace(/\/+$/, "")
+      const rel = (p.startsWith(`${base}/`) ? p.slice(base.length + 1) : p).replace(/^(?:\.\/)+/, "")
+      parts.push(gitShows(git, rel) ? `--- draft ${p}: shown by git in the working tree above, not repeated` : `--- draft ${p}: named by the reply, not identified as written by this turn: text not sent, NOT reviewed`)
+    }
+    if (named.length > DRAFT_MAX_FILES) parts.push(`[... ${named.length - DRAFT_MAX_FILES} more named draft paths not listed]`)
     return parts.join("\n")
   } catch (err) {
     return `(drafts not read: ${errText(err)})`
@@ -1932,7 +1955,8 @@ async function reviewAtStop($, e, sink, ctl) {
     const measure = measured ? measured.text : null
     const git = await gitContext($, session.cwd, writtenPaths(scan, session.cwd))
     // design_dev rule (3): a proposal turn (marker or decision phrase) that wrote or names design_dev drafts gets them in
-    // the review prompt, and so does a turn whose reply names a draft it wrote (item D); any other turn reads none.
+    // the review prompt, and so does a turn whose reply names a draft it wrote (item D); any other turn reads none. Issue
+    // #45: only the drafts the turn wrote are read; a draft the reply only names is listed with "text not sent".
     const drafts = scan.proposal || phrase || draft ? await draftArtifacts($, session.cwd, scan, lastMessage, git) : null
     const args = { interrupted: false, lastMessage, scan, measure, pending: pendingBlock, git, round: roundsThisTurn + 1, drafts }
     let res = await runReview($, args)

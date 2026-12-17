@@ -108,6 +108,8 @@ export type Rig = {
   // and whose ls-files --others lists its ?? paths; the other git reads answer nothing; null = not a git work tree (every
   // git call exits 1).
   gitStatus: string | null
+  // Set by a test (issue #45): the text git diff (not --stat) answers; unset = no diff.
+  gitDiff?: string
   // Set by a test (TRDD-IB3SE3R5 item M): the next measure forks throw, one per count, as a fork another mod refuses does.
   measureFailures: number
 }
@@ -171,11 +173,11 @@ export function rig(on: On, reviewText: string | null): Rig {
       seen.called.push('process.run git')
       if (seen.gitStatus === null) return ran(1, '')
       // argv is git -C <cwd> <verb> ...: rev-parse answers for a work tree with a HEAD, status with the test's text, and
-      // ls-files --others with the untracked paths of that text (its ?? lines), as git does; every other read is empty (no
-      // diff), so a tracked path in the status has a status line and no content.
+      // ls-files --others with the untracked paths of that text (its ?? lines), as git does; git diff (not --stat) answers
+      // gitDiff when a test sets it; every other read is empty, so a tracked path in the status has a status line and no content.
       const verb = e.argv[3]
       const untracked = seen.gitStatus.split('\n').filter((l) => l.startsWith('?? ')).map((l) => l.slice(3)).join('\n')
-      return ran(0, verb === 'status' ? seen.gitStatus : verb === 'rev-parse' ? 'true\n' : verb === 'ls-files' ? untracked : '')
+      return ran(0, verb === 'status' ? seen.gitStatus : verb === 'rev-parse' ? 'true\n' : verb === 'ls-files' ? untracked : verb === 'diff' && !e.argv.includes('--stat') ? seen.gitDiff ?? '' : '')
     }
     // Any other program is off the path; the name it leaves in `called` fails the ON_PATH check.
     seen.called.push(`process.run ${e.argv.join(' ')}`)

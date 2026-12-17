@@ -478,7 +478,7 @@ pub fn get_window_budget(burn: Option<&Value>, account: Option<&crate::burn::acc
             m.insert("message".into(), Value::String(format!("No consumption recorded for account {id} in the rolling windows.")));
         }
     }
-    if let Some(b) = blind_note(burn.get("accountWindows").is_some_and(Value::is_array) && accounts.is_empty()) {
+    if let Some(b) = blind_note(burn.get("accountWindows").is_some_and(Value::is_array) && (accounts.is_empty() || accounts.iter().all(|w| w.get("events").and_then(Value::as_f64) == Some(0.0)))) {
         m.insert("blind".into(), b);
     }
     Value::Object(m)
@@ -692,7 +692,7 @@ pub fn get_account_status(
         m.insert("note".into(), n.into());
     }
     let has_windows = burn.and_then(|b| b.get("accountWindows")).is_some_and(Value::is_array);
-    if let Some(b) = blind_note(has_windows && win.is_none() && cc.is_none()) {
+    if let Some(b) = blind_note(has_windows && cc.is_none() && (win.is_none() || win.and_then(|w| w.get("events")).and_then(Value::as_f64) == Some(0.0))) {
         if let Some(Value::String(s)) = m.get_mut("summary") {
             s.push_str(" · BLIND: no consumption captured for this account");
         }
