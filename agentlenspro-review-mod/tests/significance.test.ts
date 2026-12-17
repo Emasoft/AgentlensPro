@@ -365,15 +365,17 @@ for (const origin of ["ordinary", "unknown", ""]) {
   })
 }
 
+// Issue #35 (compaction case): either side's janitor evidence exempts an interrupted turn. The scanner's `janitor` origin
+// exempts a turn whose captured opener is ordinary, and a captured janitor opener exempts a turn the scanner calls `ordinary`
+// (after a mid-turn compaction it takes the summary as the opener). Up to 0.9.0 the second case was reviewed.
 for (const origin of ["janitor", "ordinary"] as const) {
-  test(`interrupt uses the ${origin} scanner origin despite an opposite captured prompt`, async ($, on) => {
+  test(`interrupt: ${origin === "janitor" ? "the janitor scanner origin exempts despite an ordinary captured opener" : "a janitor captured opener exempts despite the ordinary scanner origin"}`, async ($, on) => {
     const seen = rig(on, PASS_REPORT)
     seen.interruptOrigin = origin
     await interruptAndReview($, seen, "turn-1", origin === "janitor" ? "ordinary worker handback" : JANITOR_PROMPT)
     expectOriginScan(seen, true)
-    const expected = origin === "janitor" ? 0 : 1
-    expect(measureForks(seen)).toBe(expected)
-    expect(reviewForks(seen)).toBe(expected)
+    expect(measureForks(seen)).toBe(0)
+    expect(reviewForks(seen)).toBe(0)
   })
 }
 

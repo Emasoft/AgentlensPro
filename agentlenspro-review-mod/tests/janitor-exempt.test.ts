@@ -3,7 +3,8 @@
 // is not exempted by janitor text delivered into it. classic.UserPromptSubmit fires for each of those deliveries too, so the
 // latest prompt (turnPrompt) is not the turn's opener.
 //
-// The scanner's `origin` decides whenever it reports one (tests/significance.test.ts). These tests cover what decides when it
+// The scanner's `janitor` origin exempts a turn (tests/significance.test.ts), and since the issue #35 compaction fix so does a
+// janitor opener the mod recorded, whatever origin the scanner reports (tests below). These tests also cover what decides when it
 // gives none: an agentlenspro without `origin` (stopOrigin and interruptOrigin left unset), a scan that fails, and a Stop hook
 // that fails (its .catch). That is the opener the mod records in session state at the opening prompt, so a reload of the
 // module between the opening prompt and the Stop keeps it. The stubs are in tests/rig.ts.
@@ -354,15 +355,60 @@ for (const [who, opener, noted] of [["a janitor", HEARTBEAT, false], ["an ordina
   })
 }
 
-test("once the scanner answered, its origin decides: an ordinary verdict with a janitor opener still gets the no-harness-review block when the review fails", async ($, on) => {
+// Up to 0.9.0 the scanner's origin decided once it answered, so this turn got the no-harness-review block (pinned here as
+// "an ordinary verdict with a janitor opener still gets the no-harness-review block"). Issue #35 (compaction case): the
+// recorded janitor opener exempts the turn whatever the scanner reports, so no review fork runs and no block comes.
+test("issue #35: an ordinary verdict with a janitor opener is exempt even where its review would fail: no fork, no no-harness-review block", async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   withTurnStart(on)
   seen.stopOrigin = "ordinary"
   seen.stopHasWork = true
   seen.reviewAnswers = ["api-error", "api-error"]
   await open($, HEARTBEAT, "turn-1")
-  expect(await stop($) ?? "").toContain("has NO harness review from this mod")
-  expect(reviewForks(seen)).toBe(2)
+  expect(await stop($)).toBe(null)
+  expect(reviewForks(seen)).toBe(0)
+})
+
+// Issue #35, the case commit 8590c0cb left open: after a mid-turn auto-compaction the scanner takes the compaction summary as
+// the turn's opener and reports `ordinary` for a turn a janitor prompt opened. Global rule (owner 2026-11-14): "janitor turn
+// must never be reviewed no matter what it says". The opener this module recorded at the turn's opening prompt is positive
+// evidence of a janitor turn, so it exempts the turn whatever origin the scanner reports. The first two tests fail on the
+// code before the fix (the scanner's `ordinary` decided and the turn was measured and reviewed); the control passes on both.
+test("issue #35, compaction: a janitor-opened turn whose scanner reports ordinary is neither measured nor reviewed", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  withTurnStart(on)
+  seen.stopOrigin = "ordinary"
+  seen.stopHasWork = true
+  await open($, HEARTBEAT, "turn-1")
+  await deliver($, NOTIFICATION)
+  expect(await stop($)).toBe(null)
+  expect(seen.forkPrompts.length).toBe(0)
+})
+
+test("issue #35, compaction: an interrupted janitor-opened turn whose scanner reports ordinary is not reviewed", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  withTurnStart(on)
+  seen.interruptOrigin = "ordinary"
+  await open($, HEARTBEAT, "turn-1")
+  await complete($, "turn-1", true)
+  await seen.clock.advance(1500)
+  expect(seen.forkPrompts.length).toBe(0)
+  expect(seen.rows.some((row) => row.includes(NOT_REVIEWED))).toBe(false)
+})
+
+test("control #35: after a janitor turn completed, a user-opened turn whose scanner reports ordinary is measured and reviewed", async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  withTurnStart(on)
+  seen.stopOrigin = "janitor"
+  await open($, HEARTBEAT, "turn-1")
+  expect(await stop($)).toBe(null)
+  await complete($, "turn-1")
+  seen.stopOrigin = "ordinary"
+  seen.stopHasWork = true
+  await open($, USER, "turn-2")
+  expect(await stop($)).toBe(null)
+  expect(measureForks(seen)).toBe(1)
+  expect(reviewForks(seen)).toBe(1)
 })
 
 test("a turn.start heard while a review of this mod calls the model does not open a turn", async ($, on) => {

@@ -100,14 +100,16 @@ test('#21: a subagent turn longer than the copy says how many messages were left
 const PARENT_VERIFY_REPORT = PASS_REPORT.replace('\n', '\n1. [PARENT-VERIFY] Did the parent authorize the scope? — unverifiable from the review view — check the parent transcript\n')
 
 // Exercise the real hooks with model answers from the rig; this is not a live handback delivery probe.
-test('#37: a PARENT-VERIFY finding alone does not hold and the parent receives the whole report once', async ($, on) => {
+// Issue #38 (orchestrator decision 2026-12-17): a report for the parent reaches it as its verdict and its findings (the
+// PARENT-VERIFY question among them), with the path of the whole report; NOT-DO and WRONG-IF stay on disk.
+test('#37: a PARENT-VERIFY finding alone does not hold and the parent receives the verdict and the finding once', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   seen.agentRows = turnRows([])
   seen.completeAnswer = { text: PARENT_VERIFY_REPORT, outputTokens: 100 }
   const r = await $.classic.SubagentStop(AGENT_STOP)
   expect((r as { block?: string } | undefined)?.block).toBeUndefined()
   const context = (await submit($, seen)).join('\n')
-  expect(context).toContain(`subagent worker agent-7: it passed with non-holding findings: these findings are for its parent)\n${PARENT_VERIFY_REPORT}`)
+  expect(context).toContain(`subagent worker agent-7: it passed with non-holding findings: these findings are for its parent)\n${PARENT_VERIFY_REPORT.split('\n').slice(0, 2).join('\n')}\nWEAKEST LINK: none — SETTLE WITH: none\nNOT-DO and WRONG-IF are in the full report\nfull report: `)
   expect((await submit($, seen)).join('\n')).not.toContain('[AGENTLENSPRO-REVIEW-REPORT]')
 })
 
@@ -133,7 +135,7 @@ test('#37: a BLOCK verdict holds even without a holding finding', async ($, on) 
   expect(block).toContain(report)
 })
 
-test('#37: after SubagentHandback, BLOCK reaches the parent intact without returning a block', async ($, on) => {
+test('#37: after SubagentHandback, BLOCK reaches the parent with its verdict and findings, without returning a block', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   const report = PARENT_VERIFY_REPORT.replace('VERDICT: PASS', 'VERDICT: BLOCK')
   seen.agentRows = [FIRST, {
@@ -144,7 +146,9 @@ test('#37: after SubagentHandback, BLOCK reaches the parent intact without retur
   const r = await $.classic.SubagentStop({ ...AGENT_STOP, last_assistant_message: '' })
   expect((r as { block?: string } | undefined)?.block).toBeUndefined()
   const context = (await submit($, seen)).join('\n')
-  expect(context).toContain(`it ended with SubagentHandback, which ends its run, so it was not blocked: these findings are for its parent)\n${report}`)
+  // Issue #38 (orchestrator decision 2026-12-17): the verdict and the findings, with the path of the whole report.
+  expect(context).toContain(`it ended with SubagentHandback, which ends its run, so it was not blocked: these findings are for its parent)\n${report.split('\n').slice(0, 2).join('\n')}\n`)
+  expect(context).toContain('\nfull report: ')
 })
 
 // Assert on the bounded conversation, not on the final message echoed separately in the prompt.
@@ -234,16 +238,70 @@ test('#37: a 30000-char brief reaches the subagent reviewer whole, its middle in
   expect(prompt).not.toContain(INCOMPLETE)
 })
 
-test('#37: a brief over the 60000-char cap keeps its head and its tail, and the prompt says it was cut', async ($, on) => {
+// Issue #37, decision of 2026-12-17 ("subagent reviews must see the full task prompt"): up to 0.9.0 a brief over 60000 chars
+// lost its middle. FIRST_PROMPT_MAX is now 240000, a bound of the reviewer model's input window only, and the brief no longer
+// takes the room of the newest evidence: those rows keep at least half of ROWS_MAX. The first two tests fail on 0.9.0.
+test('#37: a 70000-char brief, over the 0.9.0 cap of 60000, reaches the subagent reviewer whole', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
-  const brief = `BRIEF-HEAD ${'b'.repeat(70000)} BRIEF-TAIL`
+  const brief = `BRIEF-HEAD ${'b'.repeat(35000)} BRIEF-MIDDLE-70K ${'c'.repeat(35000)} BRIEF-TAIL`
+  const prompt = await subagentPrompt($, seen, [{ role: 'user', text: brief, toolUses: [] }, DONE])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain(` BRIEF-MIDDLE-70K `)
+  expect(copy).toContain(' BRIEF-TAIL')
+  expect(copy).not.toContain('[... cut at')
+  expect(prompt).not.toContain(INCOMPLETE)
+})
+
+test('#37: a 100000-char brief reaches the reviewer whole, and the newest evidence still gets half of ROWS_MAX', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const brief = `BRIEF-HEAD ${'b'.repeat(50000)} BRIEF-MIDDLE-100K ${'c'.repeat(50000)} BRIEF-END`
+  const middle = Array.from({ length: 10 }, (_, i) => toolRow(`t${i + 1}`, `RESULT-${String(i + 1).padStart(2, '0')} ${'y'.repeat(7000)}`))
+  const prompt = await subagentPrompt($, seen, [{ role: 'user', text: brief, toolUses: [] }, ...middle, DONE])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain(' BRIEF-MIDDLE-100K ')
+  expect(copy).toContain(' BRIEF-END')
+  expect(copy).toContain('RESULT-10 ')
+  expect(copy).toContain('[assistant] done')
+  // The rows after the brief keep at least 60000 chars (half of ROWS_MAX), so at least seven 7000-char results are shown.
+  expect(copy).toContain('RESULT-04 ')
+  expect(copy).not.toContain('[... cut at')
+  expect(copy.length - brief.length <= 60000 + 200).toBe(true)
+})
+
+test('#37: a brief over FIRST_PROMPT_MAX (240000) keeps its head and its tail, and the prompt says it was cut', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const brief = `BRIEF-HEAD ${'b'.repeat(250000)} BRIEF-TAIL`
   const prompt = await subagentPrompt($, seen, [{ role: 'user', text: brief, toolUses: [] }, DONE])
   const copy = reviewCopy(prompt)
   expect(copy).toContain('BRIEF-HEAD ')
   expect(copy).toContain(' BRIEF-TAIL')
-  // clipEnds at 60000: 45000 chars of head, the mark, the last 15000.
-  expect(copy).toContain(`\n[... cut at 45000 of ${brief.length} chars: ${brief.length - 60000} chars not shown, its last 15000 follow]\n`)
+  // clipEnds at 240000: 180000 chars of head, the mark, the last 60000.
+  expect(copy).toContain(`\n[... cut at 180000 of ${brief.length} chars: ${brief.length - 240000} chars not shown, its last 60000 follow]\n`)
   expect(prompt).toContain(`${INCOMPLETE}1 long part cut where marked`)
+})
+
+// Issue #37, second form: a message the parent sends a running subagent was absent from the reviewer's copy, and the reviewer
+// raised SHOULD-FIX on what the agent did in answer to it ("The user turn before the re-read is empty in the harness copy").
+// A user row with no text reaches the copy as a bare "[user]" up to 0.9.0. Whether the session API gives the text of such a
+// delivery is not measured; the copy now labels the row and the prompt binds the reviewer not to judge what answers it. A
+// user row that only carries tool results is labeled too, so it is never read as an empty message. Both fail on 0.9.0.
+test('#37: a user message with no readable text is labeled in the copy, and the reviewer may not raise a finding on what answers it', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const delivered: SessionMessage = { role: 'user', text: '', toolUses: [] }
+  const prompt = await subagentPrompt($, seen, [FIRST, toolRow('t1', 'read 40 lines'), delivered, { role: 'assistant', text: 'The correction is noted; I read lines 40 to 47 again.', toolUses: [] }, DONE])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('[user] (a message delivered into this turn, from the parent or another sender, whose text the harness cannot read)')
+  expect(prompt).toContain('A row marked "whose text the harness cannot read" is a message delivered into the turn')
+})
+
+test('#37: a user row that only carries tool results is labeled as such, never as an empty message', async ($, on) => {
+  const seen = rig(on, PASS_REPORT)
+  const results = { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 't1', text: 'read 40 lines', isError: false }] } as unknown as SessionMessage
+  const prompt = await subagentPrompt($, seen, [FIRST, toolRow('t1', 'read 40 lines'), results, DONE])
+  const copy = reviewCopy(prompt)
+  expect(copy).toContain('[user] (tool results: each is shown under its tool call above)')
+  expect(copy).not.toContain('whose text the harness cannot read')
+  expect(prompt).not.toContain('A row marked "whose text the harness cannot read"')
 })
 
 test('#37: a brief at the cap still leaves the newest evidence of the turn visible inside ROWS_MAX', async ($, on) => {
@@ -302,11 +360,11 @@ test('#33: the main review fork prompt carries the portable SETTLE WITH rule and
 // Issue #38: a subagent report with verdict PASS whose findings the subagent answers itself reaches the parent as a short copy
 // (register.js parentCopy): its heading, the VERDICT line with the count of open findings, the WEAKEST LINK line with its
 // SETTLE WITH command, and the path of the whole report, written under the reports/ subfolder of the display folder. The
-// subagent is held with the whole report. A BLOCK report reaches the parent whole. Fails on the 0.8.3 code (the parent got
-// every line of the PASS report, and no report file was written). A PASS whose findings are for the parent stays whole.
-// Lines are counted from the report heading: the injected context entry adds REVIEW_HEAD and a blank line before it, so the
-// 4 lines of the short copy make an entry of 6.
-test('#38: a held PASS reaches the parent in fewer than 5 lines with the path of its whole report; a BLOCK and findings for the parent reach it whole', async ($, on) => {
+// subagent is held with the whole report. Fails on the 0.8.3 code (the parent got every line of the PASS report, and no report
+// file was written). A BLOCK report and a PASS whose findings are for the parent reach it as their verdict and findings with
+// the path (parent-digest.test.ts). Lines are counted from the report heading: the injected context entry adds REVIEW_HEAD
+// and a blank line before it, so the 4 lines of the short copy make an entry of 6.
+test('#38: a held PASS reaches the parent in fewer than 5 lines with the path of its whole report; a BLOCK and findings for the parent reach it with verdict, findings and path', async ($, on) => {
   const seen = rig(on, PASS_REPORT)
   seen.agentRows = turnRows([])
   const weakest = 'WEAKEST LINK: the edit rests on one run — SETTLE WITH: npm test -- b.test.ts'
@@ -330,17 +388,17 @@ test('#38: a held PASS reaches the parent in fewer than 5 lines with the path of
   expect(last.endsWith('-test-session-1__agent-7-review-r1.txt')).toBe(true)
   const path = last.slice('full report: '.length)
   expect(seen.writes.find((w) => w.path === path)?.text ?? '').toContain(pass)
-  // Control: a BLOCK report of another agent reaches the parent whole, and names no file.
+  // Control: a BLOCK report of another agent reaches the parent as its verdict and its findings with the path of the whole
+  // report (issue #38, orchestrator decision 2026-12-17; up to 0.9.0 it reached the parent whole and named no file).
   seen.completeAnswer = { text: BLOCK_REPORT, outputTokens: 100 }
   await $.classic.SubagentStop({ ...AGENT_STOP, agent_id: 'agent-8', agent_transcript_path: `${CWD}/agent-8.jsonl` })
   const blocked = (await submit($, seen)).join('\n')
-  expect(blocked).toContain(BLOCK_REPORT)
-  expect(blocked).not.toContain('full report: ')
-  // Control: a PASS whose findings are for the parent (a NIT does not hold the agent) reaches it whole too.
+  expect(blocked).toContain(BLOCK_REPORT.split('\n').slice(0, 2).join('\n'))
+  expect(blocked).toContain('\nfull report: ')
+  // Control: a PASS whose findings are for the parent (a NIT does not hold the agent) reaches it the same way.
   const nit = ['VERDICT: PASS', '1. [NIT] a name is unclear — EVIDENCE-38-C one use — rename it', 'NOT-DO: none', 'WRONG-IF: none', weakest].join('\n')
   seen.completeAnswer = { text: nit, outputTokens: 100 }
   await $.classic.SubagentStop({ ...AGENT_STOP, agent_id: 'agent-9', agent_transcript_path: `${CWD}/agent-9.jsonl` })
   const forParent = (await submit($, seen)).join('\n')
-  expect(forParent).toContain(`these findings are for its parent)\n${nit}`)
-  expect(forParent).not.toContain('full report: ')
+  expect(forParent).toContain(`these findings are for its parent)\n${nit.split('\n').slice(0, 2).join('\n')}\n${weakest}\nNOT-DO and WRONG-IF are in the full report\nfull report: `)
 })
