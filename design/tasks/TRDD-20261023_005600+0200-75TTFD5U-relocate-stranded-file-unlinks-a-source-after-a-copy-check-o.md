@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-17T16:36:11+0100
+updated: 2026-12-17T17:02:48+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -57,3 +57,4 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 - Callers read 2026-12-17: relocate_stranded_file (pass.rs:410) has one production caller, pass.rs:827, inside the pass loop, on BodyFile entries whose name is in stranded_names and only when opts.relocate_stranded_to is set; the other four references are tests (pass.rs:1687, 1722, 1763). So its inputs are body-store files, not the spool current.ndjson. The spool-writer check above therefore does not settle the assumption. Still to read: where all and stranded_names are built, and which code writes or re-emits those body files.
 - Read 2026-12-17 (pass.rs:500-575, 846-860, 950-970): stranded_names is a caller-owned set persisted across passes (a state file in the alstore CLI, memory in the server), and every stranded name was first a skip name, that is a body already ingested whose file was parked instead of deleted. So the relocated files are body files already ingested into the store, not spool files; the spool-writer check above is not the relevant writer. Where names are inserted into stranded_names is still not found (not in the lines read). Correction to the callers note: pass.rs also has a wrapper at 411 and tests calling relocate_stranded_file_with, besides the tests at 1687, 1722 and 1763.
 - Search 2026-12-17: tldr search --regex stranded_names over rust-core/crates (rust, -k 1000) shows no insert call on that name, only passes, retain, contains, remove and tests. Names are probably inserted through another binding or a state-file load; not found yet. Next: search for the variable the state file loader fills, and for the park branch near pass.rs:846.
+- Finding 2026-12-17 from a regex search of agentlens-store/src: comments at pass.rs (TRDD-6SPXOV0P, and a module doc line saying a benign re-emit is RECLAIMED so nothing parks any more) state that a persisted stranded name is a LEGACY park and that nothing parks any more. That matches the lack of any insert site found for stranded_names. If true, stranded_names only holds names loaded from an old state file (load_pass_state), so relocate_stranded_file runs only on legacy parked body files, which narrows the race to those files. Read from comment text in search snippets, not yet traced in the full code: read the TRDD-6SPXOV0P comment block and load_pass_state before relying on it.
