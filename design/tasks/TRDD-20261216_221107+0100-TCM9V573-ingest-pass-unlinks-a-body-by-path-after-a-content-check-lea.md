@@ -1,10 +1,10 @@
 ---
 trdd-id: TCM9V573
 title: Ingest pass unlinks a body by path after a content check, leaving a check-then-delete race
-column: todo
+column: design
 status: tasked
 created: 2026-12-16T22:11:07+0100
-updated: 2026-12-16T22:13:42+0100
+updated: 2026-12-17T01:42:12+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -30,3 +30,12 @@ Seen 2026-12-16 while fixing TRDD-75TTFD5U. pass.rs:725 calls fs::remove_file(&b
 ## Findings 2026-12-16
 
 - This is a release blocker on the same grounds as TRDD-75TTFD5U, and more so: relocation is opt-in, this path is the default.
+
+## Design 2026-12-17
+
+- Scope: this design closes TRDD-TCM9V573 and TRDD-75TTFD5U. One primitive replaces all three check-then-unlink sites (two in the ingest gate, one in relocation).
+- Primitive retire(path, verified_hash), under the pass lock: 1. rename path to a claim name in the same directory that body_files does not list. 2. hash the claim. 3. equal to verified_hash: dispose of the claim (ingest unlinks it; relocation publishes it at the destination, copying first when the destination is on another volume). 4. different: give the file back with a no-replace rename to path, or, if path is taken, to a new name body_files does list.
+- Recovery: at pass start, before prune and before listing, every leftover claim is given back by rule 4. It is never unlinked by recovery and never matched against another claim, which closes the two-claims-restore-older-bytes defect of branch keep/75TTFD5U-race.
+- Destination: publish with a no-replace rename. After publishing, this code never removes or renames the destination path, because another process can have replaced it.
+- Open assumption to measure before dev: how Claude Code writes a body file (temp plus rename, or in place). In place means a writer holding a descriptor can write after step 2, and the primitive then also needs a minimum-age gate on the claim.
+- Required tests, each red before the fix: rewrite between verify and claim; rewrite between claim and dispose; path recreated while claimed; crash after step 1 then a new pass; cross-volume relocation as setup.ts:683 calls it; destination replaced after publish.
