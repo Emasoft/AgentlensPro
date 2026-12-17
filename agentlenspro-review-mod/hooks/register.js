@@ -2664,7 +2664,15 @@ export const register = (on, options) => {
   // The step result carries the four token counts and the model, but no 5m/1h split of the cache writes: those bill by the kind of agent (callCostUsd).
   on("turn.step", async function* ($, e, next) {
     const result = yield* next(e)
-    if (reviewDepth === 0 && result && result.usage) recordStep(e.agentId || "main", result)
+    // TRDD-KZCSO0R2 defect (a): reviewDepth is global, so gating every step on it alone dropped the steps a REAL subagent
+    // made while any review of this mod was calling the model (a main review, or a sibling's review), and that subagent's
+    // turn under review came out short. While a review call is open, a subagent's step is kept when $.agent.list() names
+    // its loop: guard (b)'s own test (classic.SubagentStop). Measured (probe-061): an engine fork (a prompt suggestion) was
+    // absent from the list; that a $.model.fork is absent too is INFERRED, not measured, and is what keeps the review's own
+    // forks out. A workflow's agents are not listed (types), so their steps are still dropped during a review. A main step
+    // stays dropped then: whether a review's fork or completion raises a step with no agent id is not measured. A list that
+    // cannot be read keeps nothing, as before.
+    if (result && result.usage && (reviewDepth === 0 || (e.agentId && (await listedAgent($, e.agentId))))) recordStep(e.agentId || "main", result)
     // TRDD-IB3SE3R5 spec (4): Claude Code resets its count of stop-hook continuations on every tool call, so a main-loop
     // response that asks for a tool resets quietStops. Not gated on usage (a response may carry none), and not while a
     // review of this mod calls the model (reviewDepth): its forks have no tools to call. Server tools (the advisor) are not

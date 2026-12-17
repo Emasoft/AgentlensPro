@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-16T19:52:18+0100
+updated: 2026-12-17T00:30:01+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -35,3 +35,12 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 - Still open after the recovery sweep now being written: a claim whose name is taken by a file with different bytes is kept and logged, but the scanner skips claim names, so that body is never ingested. It needs a restore under a new name the scanner reads, with a test. Also, removing an empty claim can delete a body that a writer with a descriptor opened before the rename is still going to fill, so young empty claims should be kept.
 - Decision: the claim-based race fix is reverted on main and kept on local branch keep/75TTFD5U-race. It kept growing and each review round found a new defect. The race itself stays open. It predates 2026-12-16, so it does not block a push; the re-check added by b1dcb17d only narrows it. Unfixed on the branch when parked: prune runs before the claim sweep, two leftover claims for one name can restore the older bytes, lock contention is reported as a pass failure. A new attempt should start from a design that never unlinks by path.
 - Supersedes the earlier lines of today that forbid pushing 479d1807 and 617e1c8a and name the two claim-file gaps as release blockers. Those commits are reverted and the claim design is not on main, so main may be pushed. The unlink race itself still blocks a release.
+- Design in progress: relocation does no copy and no unlink, only one atomic no-overwrite rename. An existing identical destination leaves the source untouched and is counted, not failed. A different one is refused. Consequences: no cross-filesystem moves, and a spool file whose identical copy exists is not reclaimed. The same race on the default ingest path is TRDD-TCM9V573 and also blocks a release.
+- src/store/ingestPass.ts still has the old copy-based relocation. It is not a production path: its function is referenced by its tests, and other src files import only a constant and a type.
+- Open before this card closes: an identical source left in place is unparked and can later be deleted by the default ingest path (TRDD-TCM9V573, main agent ordered leave-in-place); relocation across filesystems is refused; the real crate has not been compiled for Linux, so a green Linux CI run is required.
+- Fix committed as 70c309da. Main agent re-ran both targets: lib pass:: 25 passed, tests/pass 21 passed, on macOS. Remaining before closure: green Linux CI, and TRDD-TCM9V573 for the identical-destination case. The never-ingested re-emission has its own card.
+
+## Findings 2026-12-17
+
+- Correction: relocation is not reachable only from the alstore CLI. agentlenspro setup calls it across volumes (src/cli/setup.ts:683), and 70c309da broke that by refusing EXDEV. A copy, verify, re-read, unlink path is being restored for cross-volume moves, which keeps the old check-then-unlink window on that path. Release blocker until that window is closed or accepted.
+- 70c309da and ceb39aac are reverted, so relocation is the shipped copy, re-check, unlink code again and the race is open. Next attempt: one design for this card and TRDD-TCM9V573, covering both same-volume and cross-volume moves, written down before any worker starts.
