@@ -87,6 +87,29 @@ suite("review-gate stands down at run time when the transcript shows the review 
     assert.deepStrictEqual([treeOf(f.home), treeOf(f.dataDir), treeOf(f.project)], before, "no gate state may be written while the mod runs the review")
   })
 
+  // gh#54/gh#48: the stand-down read only a 4 MiB tail, so in a turn longer than that the attachment after the turn prompt fell out of the
+  // window and the gate demanded a fork while the mod reviewed the turn (replayed on local transcripts: 12 of 22,563 mod turns).
+  test("gh#54: a turn longer than the 4 MiB tail: the attachment after its prompt still stands the gate down", async () => {
+    const filler = JSON.stringify({ type: "assistant", isSidechain: false, promptId: P1, message: { content: [{ type: "text", text: "x".repeat(64 * 1024) }] } })
+    const long = Array.from({ length: 80 }, () => filler)
+    f.write([turnStart(P1), editTurn(P1), ...long, editTurn(P1)])
+    assert.ok(blocks(await hook(f, stop(), gate)), "control: no attachment, the long turn blocks")
+    f.write([turnStart(P1), attachment(), editTurn(P1), ...long, editTurn(P1)])
+    assert.deepStrictEqual(await hook(f, stop(), gate), { code: 0, stdout: "" })
+  })
+
+  // Review of the gh#54 fix: a long turn that also holds a compaction summary (isCompactSummary, with a turnPosition) after the attachment.
+  // The summary is not a turn start, so the turn read must run past it back to the prompt and still find the attachment.
+  test("gh#54: a long turn with a compaction summary after the attachment still stands the gate down", async () => {
+    const filler = JSON.stringify({ type: "assistant", isSidechain: false, promptId: P1, message: { content: [{ type: "text", text: "x".repeat(64 * 1024) }] } })
+    const summary = JSON.stringify({ type: "user", isSidechain: false, isCompactSummary: true, promptId: P1, message: { role: "user", content: "summary" }, turnOrigin: "human", turnPosition: { promptIndex: 1, turnIndex: 2 } })
+    const long = Array.from({ length: 80 }, () => filler)
+    f.write([turnStart(P1), editTurn(P1), ...long, summary, ...long, editTurn(P1)])
+    assert.ok(blocks(await hook(f, stop(), gate)), "control: no attachment, the long compacted turn blocks")
+    f.write([turnStart(P1), attachment(), editTurn(P1), ...long, summary, ...long, editTurn(P1)])
+    assert.deepStrictEqual(await hook(f, stop(), gate), { code: 0, stdout: "" })
+  })
+
   test("SubagentStop reads the MAIN transcript_path: the attachment there stands it down, one in the agent transcript does not", async () => {
     const agent = path.join(f.root, "agent.jsonl")
     fs.writeFileSync(agent, [editTurn(P1)].join("\n") + "\n")

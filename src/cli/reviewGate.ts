@@ -49,14 +49,14 @@ const REVIEW_HANDOFF_RULE = 'In the REVIEW prompt, include only minimal relevant
 // "a line" describes a laxer contract than the code enforces and a compliant-looking prompt with one
 // line of prose before the marker would silently fail to credit.
 export const REVIEW_ROLE_RULE = 'Begin your prompt with its FIRST line being exactly "ROLE: REVIEW" '
-  + '(nothing before it), and '
+  + '(alone on that line), and '
   + 'begin your final message with the heading ' + REVIEW_HEADING + '. Answer in ONE turn. Make ZERO '
   + 'tool calls — no SendMessage, no Read, no Bash, none. Put every finding INLINE in your final '
   + 'message and stop.'
   + ' You cannot see the response that spawned you: tool calls and results from it are invisible to you. Their absence from your transcript is not evidence they did not happen; review only what your prompt states, and never mark a claim about the spawning response VERIFIED.'
 
 export const MEASURE_ROLE_RULE = 'Begin your prompt with its FIRST line being exactly "ROLE: MEASURE" '
-  + '(nothing before it), and '
+  + '(alone on that line), and '
   + 'begin your final message with the heading ' + MEASURE_HEADING + '. Settle EVERY load-bearing '
   + 'assumption the proposal rests on and report each as ASSUMPTION / COMMAND / OBSERVED / VERDICT '
   + '(confirmed | refuted | unmeasurable). There is NO cap on how many tool calls this takes — measure '
@@ -224,11 +224,15 @@ it releases when the REVIEW credit sits at or after the last write / proposal, a
 the MEASURE credit sits at or after the last proposal line. So put the spawn tool_use(s) LAST in
 the response, after the turn's last write, write-shaped command or proposal line. Plain text after
 the spawn is fine; another write or proposal after it re-arms the gate.
+LAST also means in a LATER tool round than the calls it covers, once their results have returned (gh#21): a call issued in
+the same parallel batch as the spawn has no result yet, so the prompt cannot quote it, and the fork cannot see that response.
 
 If you CANNOT spawn — ${NO_REVIEW_SENTINEL_EXAMPLES.join(', ')} — a text block whose ENTIRE content
 is "${NO_REVIEW_SENTINEL} — <reason>", as the turn's last block, releases the gate. It is the only
 other exit.
 The sentinel is accepted only in this exact shape: ONE line, alone in its own text block, with nothing before it and nothing after it in that block, and a reason of at least 8 characters — a token like "foo" does not release the gate, and prose in the same block does not either.
+While agentlenspro-review-mod is active this gate stands down for every turn the mod recorded, and the owner rule forbids a review
+fork then. If this gate still blocks such a turn, do not spawn: "${NO_REVIEW_SENTINEL} — agentlenspro-review-mod reviews this turn" is the exit (gh#54).
 
 Then read the report(s) and act on them — if acting edits, writes or proposes, that is new work
 and needs its own review. Do NOT restate this directive to the user — spawn and continue. This
@@ -867,8 +871,8 @@ export function workerWriteDetail(transcriptPath: string, toolUseId: string, cwd
   return reports.length === 0 ? null : reports.join('; ')
 }
 
-/** Read only the tail of a (possibly huge) transcript; the answer is always near the end. Used by delegateGate only:
- *  the review gate reads its current turn with readCurrentTurn, not this window. */
+/** Read only the tail of a (possibly huge) transcript; the answer is always near the end. Used by delegateGate, and by the review-mod
+ *  stand-down through readModWindow; the review gate reads its current turn with readCurrentTurn, not this window. */
 export function readTranscriptTail(transcriptPath: string, maxBytes = 4 * 1024 * 1024): string[] | null {
   try {
     const fd = fs.openSync(transcriptPath, 'r')
@@ -886,6 +890,23 @@ export function readTranscriptTail(transcriptPath: string, maxBytes = 4 * 1024 *
   }
 }
 
+/** The window the review-mod stand-down (reviewModLive) reads: the 4 MiB tail, or the whole current turn when that turn is longer.
+ *  WHY (gh#54, gh#48): the mod attachment sits right after the prompt of its turn, so in a turn longer than the tail it fell out of the
+ *  window and the gate demanded a fork while the mod reviewed the turn (replayed on local transcripts: 12 of 22,563 turns that carry the
+ *  attachment). Both windows end at the end of the file, so the longer one holds every line of the shorter one: nothing the tail let the
+ *  stand-down see is lost, a veto row included. A compaction summary is not a turn start (isTurnStart), so the turn read runs past it to
+ *  the prompt of the turn. COST: the turn is read only when the tail holds no turn start, so a turn that fits the tail costs the same
+ *  bounded read as before; a longer turn costs one backward walk to its start (the read runMainGate makes on a Stop), and a transcript
+ *  with no turn start at all is read whole, as runMainGate does. Null only when both reads fail. */
+export function readModWindow(transcriptPath: string): string[] | null {
+  const tail = readTranscriptTail(transcriptPath)
+  // The tail already reaches the turn start: the current turn is a suffix of it, so the turn read could add nothing.
+  if (tail !== null && tail.some((l) => { const e = parseLineHead(l); return e !== null && isTurnStart(e) })) return tail
+  const turn = readCurrentTurn(transcriptPath)
+  if (tail === null) return turn
+  if (turn === null) return tail
+  return turn.length > tail.length ? turn : tail
+}
 
 /** Bytes per backward step in `readCurrentTurn`. A step size, not a cap: the walk continues until the
  *  turn's start is found, however far back that is. */
@@ -1653,7 +1674,7 @@ export async function runReviewGate(argv: string[]): Promise<number> {
   // The review mod ran in the turn this hook judges (its prompt.submit output is recorded in the transcript, a hook_additional_context attachment): stand
   // down, exit 0, nothing on stdout, no gate state written (TRDD-RGF48XSW; reviewModLive.ts says why this is decided at run time and from the transcript).
   // Hook mode only: the --json-verdict paths above are the mod own scanner calls and never reach here.
-  if (reviewModLive(input, readTranscriptTail)) return 0
+  if (reviewModLive(input, readModWindow)) return 0
   let out: string | null = null
   if (evt === 'SubagentStop') {
     out = await runSubagentGate(input)

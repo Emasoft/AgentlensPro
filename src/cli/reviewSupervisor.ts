@@ -34,6 +34,9 @@ export interface SupervisorScan {
   forks: number
   /** Work items that appear AFTER the last review — the unreviewed backlog. */
   unreviewed: number
+  /** gh#27: spawns whose prompt's first line starts `ROLE: REVIEW` that earned no credit (the marker not alone on that line, not a
+   *  fork with no isolation parameter, or refused before it ran). Absent when 0. */
+  uncredited?: number
 }
 
 /** Count work and reviews over the lines of the CURRENT turn (readCurrentTurn). Pure, so the thresholds are testable.
@@ -51,6 +54,7 @@ export interface SupervisorScan {
  *  relative write targets against it. */
 export function scanSupervision(lines: string[], cwd: string): SupervisorScan {
   let work = 0
+  let uncredited = 0
   let forks = 0
   let unreviewed = 0
   const denied = deniedToolUseIds(lines)
@@ -64,7 +68,7 @@ export function scanSupervision(lines: string[], cwd: string): SupervisorScan {
       // `judge()`'s warn branch (`work > 0 && forks === 0`) still nagged on every later Stop after an
       // interrupted turn, carrying `work`/`forks` counts from before the floor forward forever — the
       // exact token-waste nag the owner ordered removed (2026-09-15). The window restarts at the floor.
-      if (isFloorPrompt(content)) { work = 0; forks = 0; unreviewed = 0 }
+      if (isFloorPrompt(content)) { work = 0; forks = 0; unreviewed = 0; uncredited = 0 }
       continue
     }
     if (e?.type !== 'assistant') continue
@@ -85,7 +89,13 @@ export function scanSupervision(lines: string[], cwd: string): SupervisorScan {
         // WHY the same test: a spawn the gate refuses to credit must not clear this backlog, or the
         // supervisor would report a change reviewed while the gate still demands a review. A worker
         // brief that merely describes the protocol must not clear it either.
-        if (declaredRole(String(b.input?.prompt ?? '')) === 'review' && isCreditedFork(b.input ?? {})) { forks++; unreviewed = 0 }
+        // gh#39: a REVIEW spawn refused before it ran (a PreToolUse deny) spawned no reviewer, so it credits nothing, as in the gate
+        // (scanTranscriptLines). gh#27: a spawn that looks like a review but is not credited (the marker not alone on the first
+        // line, not a plain fork, or refused) is counted, so the warning can say why instead of a bare "0 review fork(s)".
+        const prompt = String(b.input?.prompt ?? '')
+        // A credited review after an uncredited one answers the question the note would answer, so the count restarts there.
+        if (declaredRole(prompt) === 'review' && isCreditedFork(b.input ?? {}) && !isDeniedEdit(b, denied)) { forks++; unreviewed = 0; uncredited = 0 }
+        else if ((prompt.split('\n').find((l) => l.trim() !== '') ?? '').trim().startsWith('ROLE: REVIEW')) uncredited++
         continue
       }
       // A record write (card append or card commit) after a review, with nothing landed since, is not work.
@@ -95,7 +105,8 @@ export function scanSupervision(lines: string[], cwd: string): SupervisorScan {
       if (toolUseWork(b, cwd) !== null) { work++; unreviewed++ }
     }
   }
-  return { work, forks, unreviewed }
+  // Present only when non-zero, so the scan of a turn with no such spawn keeps its three-field shape.
+  return { work, forks, unreviewed, ...(uncredited > 0 ? { uncredited } : {}) }
 }
 
 /** Is the gate still wired into the settings cascade? A hook can be removed by an edit, an upgrade,
@@ -125,6 +136,12 @@ export interface Verdict {
   message: string
 }
 
+/** gh#27: why a review-looking spawn earned nothing, appended to a warning that counts 0 reviews; '' when there is none. */
+function uncreditedNote(scan: SupervisorScan): string {
+  const n = scan.uncredited ?? 0
+  return n === 0 ? '' : ` ${n} REVIEW spawn(s) in this turn were not credited: a review counts only as a fork with NO isolation parameter `
+    + 'whose prompt has "ROLE: REVIEW" alone on its first line (nothing after it on that line), and a spawn refused before it ran counts for nothing.'
+}
 /**
  * The judgement. Deliberately loud in the two cases that were previously silent: the gate missing
  * from the settings, and work accumulating with no review behind it.
@@ -150,14 +167,14 @@ export function judge(scan: SupervisorScan, registered: boolean, transcriptReada
       // earlier turn's changes and reviews are not in view, and a session-wide claim would be false.
       message: `${scan.unreviewed} change(s) have landed with no adversarial review after them `
         + `(in this turn: ${scan.forks} review fork(s), ${scan.work} consequential action(s)). `
-        + 'Spawn the review fork now — the per-turn review is the check that catches what tests and types cannot.',
+        + 'Spawn the review fork now — the per-turn review is the check that catches what tests and types cannot.' + uncreditedNote(scan),
     }
   }
   if (scan.work > 0 && scan.forks === 0) {
     return {
       level: 'warn',
       message: `${scan.work} change(s) in this turn with NO adversarial review fork after them. `
-        + 'The gate should have demanded one — if it has not, it is not working.',
+        + 'The gate should have demanded one — if it has not, it is not working.' + uncreditedNote(scan),
     }
   }
   return { level: 'ok', message: `review supervisor: ${scan.forks} review(s) for ${scan.work} change(s) in this turn, ${scan.unreviewed} unreviewed.` }
