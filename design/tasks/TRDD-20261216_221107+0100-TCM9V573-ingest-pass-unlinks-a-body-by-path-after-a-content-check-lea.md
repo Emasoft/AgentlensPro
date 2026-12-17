@@ -4,7 +4,7 @@ title: Ingest pass unlinks a body by path after a content check, leaving a check
 column: design
 status: tasked
 created: 2026-12-16T22:11:07+0100
-updated: 2026-12-17T01:42:12+0100
+updated: 2026-12-17T01:46:20+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -39,3 +39,6 @@ Seen 2026-12-16 while fixing TRDD-75TTFD5U. pass.rs:725 calls fs::remove_file(&b
 - Destination: publish with a no-replace rename. After publishing, this code never removes or renames the destination path, because another process can have replaced it.
 - Open assumption to measure before dev: how Claude Code writes a body file (temp plus rename, or in place). In place means a writer holding a descriptor can write after step 2, and the primitive then also needs a minimum-age gate on the claim.
 - Required tests, each red before the fix: rewrite between verify and claim; rewrite between claim and dispose; path recreated while claimed; crash after step 1 then a new pass; cross-volume relocation as setup.ts:683 calls it; destination replaced after publish.
+- Amendment from review: the claim name is unique and taken with a no-replace rename, so a leftover claim is never overwritten. Test it.
+- Amendment from review: relocation with an existing destination. Identical bytes: give the claim back, report the name. Different bytes: give the claim back, refuse. One test each.
+- Also unverified before dev, besides the write mode: how ingest keys a body by file name (decides the recovered name; test must assert the stored row count), no-replace rename support on the spool volume and on Linux, and other readers that look a body up by name while it is claimed.
