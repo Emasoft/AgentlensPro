@@ -269,6 +269,35 @@ fn window_tools_say_blind_when_the_asked_account_has_no_window() {
     assert!(get_window_budget(Some(&other), None, Some("a1")).get("blind").is_none());
     assert!(get_window_budget(Some(&other), None, Some("ghost")).get("blind").is_some());
 }
+
+/// Issue 57: a live account row with zero 7d events is no measurement, so the window budget must say BLIND.
+#[test]
+fn window_budget_says_blind_when_the_only_account_row_has_zero_events() {
+    use agentlens_core::mcp_tools::get_window_budget;
+    let burn = serde_json::json!({ "accountWindows": [{ "accountUuid": "live", "events": 0, "budget": {} }] });
+    let w = get_window_budget(Some(&burn), None, None);
+    assert!(w.get("blind").is_some(), "get_window_budget: {w}");
+}
+
+/// Issue 57: the same zero-event row must make get_account_status say BLIND for the account asked about.
+#[test]
+fn account_status_says_blind_when_the_asked_account_row_has_zero_events() {
+    use agentlens_core::mcp_tools::get_account_status;
+    let burn = serde_json::json!({ "accountWindows": [{ "accountUuid": "live", "events": 0, "budget": {} }] });
+    let account = oracle_account(&serde_json::json!({ "accountUuid": "live" }));
+    let s = get_account_status(Some(&account), Some(&burn), None, None);
+    assert!(s.get("blind").is_some(), "get_account_status: {s}");
+}
+
+/// Issue 57: a row with events above zero is a real measurement, so neither tool may say BLIND.
+#[test]
+fn window_tools_stay_quiet_when_the_asked_account_row_has_events() {
+    use agentlens_core::mcp_tools::{get_account_status, get_window_budget};
+    let burn = serde_json::json!({ "accountWindows": [{ "accountUuid": "live", "events": 5, "budget": {} }] });
+    let account = oracle_account(&serde_json::json!({ "accountUuid": "live" }));
+    assert!(get_window_budget(Some(&burn), None, Some("live")).get("blind").is_none());
+    assert!(get_account_status(Some(&account), Some(&burn), None, None).get("blind").is_none());
+}
 /// `get_lifecycle_events` exists as a shaper for ONE reason: the note. An empty `events` list is
 /// ambiguous on its own — it reads identically whether nothing happened or the hooks were never
 /// installed — so the payload must say which, and the note text is a wire contract shared with the
