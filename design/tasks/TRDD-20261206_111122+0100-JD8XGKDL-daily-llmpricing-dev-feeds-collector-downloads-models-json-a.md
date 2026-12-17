@@ -4,7 +4,7 @@ title: Daily llmpricing.dev feeds - collector downloads models.json and provider
 column: testing
 status: tasked
 created: 2026-12-06T11:11:22+0100
-updated: 2026-12-16T22:49:09+0100
+updated: 2026-12-17T23:30:03+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: feature
@@ -63,3 +63,7 @@ Pre-push 2026-12-08: compile ok, unit suite 3977 passing 31 pending 0 failing, R
 ## Findings 2026-12-16
 
 - agentlenspro --version on this machine prints 2.37.2, so the install exists. Still missing: the live banner check on gpt-6.2-sol.
+
+## Audit 2026-12-17 (cheap-worker, by its report, unverified by me)
+
+Present 7 of 10 plan items; PARTIAL: item 3 (retry delay capped 5-60 min, attempts not bounded), item 8 (Rust uses feed in PricingSnapshot::rates pricing.rs:250-272; TS cost path uses RATES plus overrides only, feed only for alias eligibility pricingSyncCli.ts:115), item 10 (no test for forced refresh with fresh snapshot or dry-run no-writes in pricing_feed.rs or src/test). Report: reports_dev/cheap-worker/20261217_pricing-feed-audit.md
