@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-17T17:02:48+0100
+updated: 2026-12-17T19:27:37+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -58,3 +58,8 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 - Read 2026-12-17 (pass.rs:500-575, 846-860, 950-970): stranded_names is a caller-owned set persisted across passes (a state file in the alstore CLI, memory in the server), and every stranded name was first a skip name, that is a body already ingested whose file was parked instead of deleted. So the relocated files are body files already ingested into the store, not spool files; the spool-writer check above is not the relevant writer. Where names are inserted into stranded_names is still not found (not in the lines read). Correction to the callers note: pass.rs also has a wrapper at 411 and tests calling relocate_stranded_file_with, besides the tests at 1687, 1722 and 1763.
 - Search 2026-12-17: tldr search --regex stranded_names over rust-core/crates (rust, -k 1000) shows no insert call on that name, only passes, retain, contains, remove and tests. Names are probably inserted through another binding or a state-file load; not found yet. Next: search for the variable the state file loader fills, and for the park branch near pass.rs:846.
 - Finding 2026-12-17 from a regex search of agentlens-store/src: comments at pass.rs (TRDD-6SPXOV0P, and a module doc line saying a benign re-emit is RECLAIMED so nothing parks any more) state that a persisted stranded name is a LEGACY park and that nothing parks any more. That matches the lack of any insert site found for stranded_names. If true, stranded_names only holds names loaded from an old state file (load_pass_state), so relocate_stranded_file runs only on legacy parked body files, which narrows the race to those files. Read from comment text in search snippets, not yet traced in the full code: read the TRDD-6SPXOV0P comment block and load_pass_state before relying on it.
+
+## Release decision 2.38.0 (2026-12-17)
+
+- Evidence: diff of pass.rs v2.37.2..5303bd8e read in full for relocate_stranded_file. v2.37.2 read the source once, copied, verified the copy, then unlinked with no re-check. Current code re-reads the source just before the unlink and keeps it when its bytes changed, sets aside only a copy this call created (retire_created_destination), and keeps the copy when the source vanished. The code comment itself states the known residual window: a write after the re-read and before the unlink is still lost.
+- Decision (main agent, owner order 2026-12-17 decide by yourself): 2.38.0 ships the narrower window, not a new one, so it does not worsen this race versus 2.37.2. The race is NOT closed: this card stays open. Not examined: the default ingest path race of TRDD-TCM9V573 against v2.37.2, so that card's release-blocker wording stays and its effect on 2.38.0 is unverified. The race is disclosed in the changelog.

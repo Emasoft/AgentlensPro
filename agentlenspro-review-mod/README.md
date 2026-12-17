@@ -301,6 +301,11 @@ setup is to write.
 - TRDD-G5ZEU0NL: every review and measurement text the mod hands to the model ends with `[REVIEW-MOD-USAGE]` lines that
   carry the numbers of the usage box (see "Usage lines in the context"). New test `tests/usage-line.test.ts`;
   `tests/fail-closed.test.ts` compares the no-harness-review block without its usage lines.
+- Issue #35: a turn is exempt as a janitor turn also when the recorded opener of the turn is a janitor prompt, so a compaction that leaves the scanner without an origin no longer makes the mod review a heartbeat turn.
+- Issue #37: the first prompt of a subagent reaches its reviewer whole up to 240000 characters, and a message delivered into the turn whose text the harness cannot read is labelled as such.
+- Issues #38 and #53: a report that is not answered by the subagent reaches the parent as its verdict and its findings, capped at 4000 characters, with the path of the whole report. Once a review of an agent turn has held the agent, a later PASS no longer holds it again, whatever SHOULD-FIX it raises; only a BLOCKER does.
+- Issue #45: only drafts the turn wrote are sent to the review model.
+- Issue #46: git hook lookups are tagged as output of the runner only.
 
 ### 0.8.3
 

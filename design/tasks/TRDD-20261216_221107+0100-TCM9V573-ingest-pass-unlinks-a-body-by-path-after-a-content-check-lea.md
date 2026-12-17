@@ -4,7 +4,7 @@ title: Ingest pass unlinks a body by path after a content check, leaving a check
 column: design
 status: tasked
 created: 2026-12-16T22:11:07+0100
-updated: 2026-12-17T02:21:25+0100
+updated: 2026-12-17T19:30:14+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -52,3 +52,8 @@ Seen 2026-12-16 while fixing TRDD-75TTFD5U. pass.rs:725 calls fs::remove_file(&b
 - Amendment 5, recovery: claims for one name are processed oldest mtime first and before the listed file of that name, matching the pass's existing oldest-first order. A claim is disposed of only after its own (body_id, src_name) verifies. Test: two claims plus a newer file, one name; assert three body ids stored and the newest ingested last.
 - Basis, from the keying report: the body table has no unique key on src_name and dedup and verify are keyed on (body_id, src_name), so different bytes under one name are separate rows. Unverified, test first: the joins at cache_turns_sql.rs:250-252 are on stems and may duplicate or mismatch when one stem has two rows.
 - Open: the claim rename in step 1 is still a temporary rename, and several readers outside pass.rs open or list bodies by name (report Q3, not exhaustive). Each must tolerate a momentarily absent name. A claim name must not end in .json.
+
+## Release decision 2.38.0 (2026-12-17)
+
+- Evidence: the pass.rs diff v2.37.2..5303bd8e has hunks only in the relocation function, the relocation call block, two relocation counters, a skipped-relocation note and tests; none touches the ingest gate unlink sites this card names. agentlens-store/src/lib.rs also changed (33 lines) and was not read, and other crates that read or delete bodies were not diffed.
+- Decision (main agent, owner order 2026-12-17 decide by yourself): the default-path race in pass.rs is unchanged since v2.37.2, so 2.38.0 does not add to it, by that diff. The card stays open and keeps its release-blocker wording; shipping 2.38.0 does not fix it, and the changelog says so.
