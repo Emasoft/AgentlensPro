@@ -190,12 +190,18 @@ const JANITOR_PROMPT = /^\s*(?:\[janitor-[a-z-]+\]|\/janitor-|\/ai-maestro-janit
 function isJanitorPrompt(prompt) {
   return typeof prompt === "string" && JANITOR_PROMPT.test(prompt)
 }
-// Issue #35 (TRDD-BK16S9QA): the scanner's origin, read from the turn's own start entry in the transcript, decides whenever the
-// scanner reports one. Where it reports none (an agentlenspro without `origin`), the opener this module recorded decides
-// (turnOpener below), never the latest prompt: up to 0.8.3 that was turnPrompt, so a heartbeat turn that got a notification
-// delivered into it read as an ordinary turn and was reviewed. A missing opener is never proof of a janitor turn.
+// Issue #35 (TRDD-BK16S9QA): a turn is a janitor turn when the scanner's origin, read from the turn's own start entry in the
+// transcript, says so, OR when the opener this module recorded (turnOpener below) is a janitor prompt; never the latest
+// prompt: up to 0.8.3 that was turnPrompt, so a heartbeat turn that got a notification delivered into it read as an ordinary
+// turn and was reviewed. Up to 0.9.0 the opener decided only where the scanner reported no origin; but after a mid-turn
+// auto-compaction the scanner takes the compaction summary as the opener and reports `ordinary` for a heartbeat turn (issue #35,
+// comment of 2026-12-13), and the global rule says a janitor turn is never reviewed, "no matter what it says" (owner 2026-11-14).
+// The recorded opener is the prompt that opened THIS turn: a delivery into a running turn never replaces it, turn.complete
+// closes it, and a closed or failed-to-close opener reads as none (recordOpener, closeOpener, readOpener). A missing opener is
+// never proof of a janitor turn. What remains (not measured live): a module that misses a turn.complete keeps a janitor
+// opener open, and the next turn it does not see open would be exempt too.
 function isJanitorTurn(scan, opener) {
-  return scan.origin === "janitor" || (scan.origin === undefined && isJanitorPrompt(opener))
+  return scan.origin === "janitor" || isJanitorPrompt(opener)
 }
 // The prompt that OPENED the current main turn, in session state: { text, closed }, or null before the first prompt. A reload
 // of this module between the opening prompt and the Stop keeps it; $.state resets on /clear, /resume and /branch. Written by
@@ -1315,6 +1321,26 @@ const READ_ONLY = new Set(["grep", "rg", "ls", "cat", "head", "tail", "wc", "sta
 const GIT_READ = new Set(["log", "show", "diff", "status", "grep", "ls-files", "rev-parse", "blame", "describe", "cat-file", "ls-tree", "merge-base", "shortlog"])
 const AGENTLENS_READ = new Set(["review-gate", "list", "help", "statusline-history", "last-compact", "cache-expired", "cache-state"])
 
+// Issue #46: the host runs git with repo hooks off (the generated types of $.process.run: "Git runs with repo hooks off").
+// A hook-path lookup run here answered fatal: Invalid path "/dev/null/pre-commit" while the same lookup in a normal shell
+// named the configured hook, and nothing told the judge that the two contexts differ, so a runner fact could stand as proof
+// about the normal commit context. Now a git row whose arguments name a hook carries RUNNER_CONTEXT, the plan step is told
+// that git runs with repo hooks off (RUNNER_PLAN_RULE), and the judge gets RUNNER_JUDGE_RULE whenever such a row is in its
+// prompt. No restriction is loosened: GIT_READ is unchanged, so git config stays refused (refuseArgv).
+const RUNNER_CONTEXT = "CONTEXT: measurement runner. The host runs git here with repo hooks off, so this output shows that runner, not the hooks a normal commit runs"
+const RUNNER_JUDGE_RULE = "A row with a CONTEXT: measurement runner line shows the runner only: never judge from it a claim about the normal commit context (which hook or hook path a normal git commit runs); rate such a claim unmeasurable and give the runner as the reason."
+const RUNNER_PLAN_RULE = "The harness runs git with repo hooks off, so what git answers here about hooks (a hook path, which hook runs) shows this runner, not a normal commit: it cannot settle a claim about the hooks a normal commit runs."
+
+// True for a git argv with a hook named in any argument but the value of -C (a folder name there is not a hook).
+function namesGitHook(argv) {
+  if (argv[0] !== "git") return false
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i] === "-C") { i++; continue }
+    if (/hook/i.test(argv[i])) return true
+  }
+  return false
+}
+
 function refuseArgv(argv) {
   if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== "string")) return "argv is not a list of strings"
   const prog = argv[0]
@@ -1428,6 +1454,7 @@ async function measureSteps($, session, lastMessage, subject, proposal, calls) {
     "Output ONLY a JSON array, nothing else: [{\"assumption\": \"...\", \"argv\": [\"grep\", \"-n\", \"x\", \"/abs/path\"], \"expect\": \"what output confirms it\"}]",
     "argv runs WITHOUT a shell: no pipes, redirects, globs or $VARS; absolute paths only.",
     `Allowed programs: ${[...READ_ONLY].join(" ")}; git only with ${[...GIT_READ].join(" ")}.`,
+    RUNNER_PLAN_RULE,
   ].join("\n"), "measure-plan")
   calls.push(...planned.calls)
   const plan = planned.r
@@ -1447,6 +1474,7 @@ async function measureSteps($, session, lastMessage, subject, proposal, calls) {
   // clip, not a bare slice: a cut raw plan says it was cut and how long it was (TRDD-14468RRX).
   if (items.length === 0) return { text: `MEASURE planned no runnable assumption. Raw plan:\n${clip(plan.text, 2000)}`, calls }
   const rows = []
+  let runnerRows = 0
   for (const it of items) {
     const argv = it && it.argv
     const refused = refuseArgv(argv)
@@ -1457,12 +1485,18 @@ async function measureSteps($, session, lastMessage, subject, proposal, calls) {
       const out = `${r.stdout || ""}${r.stderr ? `\n[stderr] ${r.stderr}` : ""}`
       obs = `exit ${r.exitCode}\n${out.length > OBS_MAX ? out.slice(0, OBS_MAX) + `\n[... cut at ${OBS_MAX} of ${out.length} chars]` : out}`
     } catch (err) { obs = `did not run: ${errText(err)}` }
-    rows.push(`ASSUMPTION: ${it.assumption}\nCOMMAND: ${JSON.stringify(argv)}\nEXPECT: ${it.expect}\nOBSERVED: ${obs}`)
+    // Issue #46: a git row that names a hook says it shows the measurement runner (RUNNER_CONTEXT); a refused row above
+    // was not run, so it shows no context and gets no such line.
+    const runner = namesGitHook(argv)
+    if (runner) runnerRows++
+    rows.push(`ASSUMPTION: ${it.assumption}\nCOMMAND: ${JSON.stringify(argv)}${runner ? `\n${RUNNER_CONTEXT}` : ""}\nEXPECT: ${it.expect}\nOBSERVED: ${obs}`)
   }
   const judged = await callModel($, subject, [
     HARNESS_HEAD,
     "ROLE: MEASURE (step 2 of 2: verdicts).",
     `The harness ran these read-only commands for ${proposal ? "the proposal" : "the claims and actions"} in the most recent turn. Judge ONLY from the OBSERVED output.`,
+    // Issue #46: only when a row carries RUNNER_CONTEXT, so the judge prompt of every other measurement is unchanged.
+    ...(runnerRows > 0 ? [RUNNER_JUDGE_RULE] : []),
     rows.join("\n\n"),
     "OUTPUT FORMAT: plain text, exactly these lines and nothing else. No preamble, no markdown headings or bold, do not restate the checks; every item is exactly one line; the separator is \" — \".",
     "Line 1: MEASURE: <n> confirmed · <n> refuted · <n> unmeasurable",
@@ -1517,6 +1551,8 @@ function reviewPrompt({ interrupted, lastMessage, scan, measure, pending, git, r
     // above stays reachable.
     "Every command a finding gives (SETTLE WITH, or one to read or search files) obeys the tool rules in effect in the reviewed session (the user's CLAUDE.md and rules files, where the conversation shows them): where those rules name the tools allowed for reading and searching files, use only those. Use absolute paths, never cd, and never cut a command's output (no head, tail or cut). When no allowed tool can settle a check, write that instead of a command.",
     subject ? "Use PARENT-VERIFY only for questions answerable only from evidence unavailable in the review view. State the question and what evidence the parent should check. Do not infer absence from the view, and never downgrade an independently supported defect to PARENT-VERIFY, even when the copy is clipped." : "",
+    // Issue #37, second form: a message delivered into the turn whose text the harness cannot read (rowView, UNREAD_LABEL).
+    subject && subject.rows.includes(UNREAD_LABEL) ? "A row marked \"whose text the harness cannot read\" is a message delivered into the turn (often the parent's, sent while the agent ran) whose text is not shown to you. Never raise a finding on what the agent did in answer to it, and never call that work unexplained, unrequested or out of scope; if it matters, ask the parent as PARENT-VERIFY." : "",
     // Issue #36: a reviewer that read the pause as an abandoned task raised BLOCKERs that only the resumed turn could settle.
     subject && subject.paused ? `The agent ended this turn while background work it started is still running (${subject.paused}). The harness resumes the agent when that work completes or reports, and reviews its next stop again. A step not run yet, a report not written yet, or ending the turn to wait for that work is not a finding: review what the turn did up to now.` : "",
     "OUTPUT FORMAT: plain text, exactly these lines and nothing else. No preamble, no markdown headings or bold, no restating the question; every item is exactly one line; the separator is \" — \".",
@@ -1595,10 +1631,12 @@ async function storeForModel($, text, block) {
 // handback was refused), or that has none, is its heading, those lines and the path of the whole report, written under the
 // reports/ subfolder of the display folder (the sweep of hooks/show.py never enters it, so the file outlives the 120 s of the
 // display files; the `*` .gitignore of the folder covers it). Only the parent copy: the block or deny text of the subagent,
-// the user display and the debug log keep the whole report. Kept whole (the caller decides the first two, parentSummary the
-// rest): a BLOCK; findings for the parent (non-holding, handed back, paused); any PARENT-VERIFY finding, a question only the
-// parent can answer; and a report off the skeleton of reviewPrompt (a cut answer, a line before the VERDICT line, no WEAKEST
-// LINK, no SETTLE WITH). Fail open: the parent then gets what it got before.
+// the user display and the debug log keep the whole report. Every other report (a BLOCK; findings for the parent:
+// non-holding, a PASS after an earlier hold, handed back, paused; a PARENT-VERIFY finding; a report off the skeleton of
+// reviewPrompt) reached the parent whole up to 0.9.0, with no bound on its size. Orchestrator decision 2026-12-17 ("review
+// reports of subagents must not be injected whole into the parent prompt: cap injected size by summarizing to verdict plus
+// findings, keep full text on disk"): such a report reaches the parent as parentDigest, its verdict and its findings capped at
+// PARENT_COPY_MAX, with the same path line. Fail open: when the whole report cannot be written, the parent gets it whole.
 const PARENT_VERIFY_LINE = /^(?:\d+[.)]\s*)?\[?PARENT-VERIFY\]?(?=[\s:—–-]|$)/
 // The decoration hasFindings strips from a line before it matches one.
 const bareLine = (l) => l.replace(/\*\*/g, "").trim().replace(/^(?:[#>]+\s*|[-•]\s+)/, "")
@@ -1631,13 +1669,64 @@ function fileStamp(d) {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}${off < 0 ? "-" : "+"}${p(Math.floor(a / 60))}${p(a % 60)}`
 }
 
-// The parent copy of a subagent report (above): short when parentSummary allows it and the whole report was written, else
-// the whole report, with a note on the user display when the write failed. Never throws: the caller holds or refuses the
-// agent after this, and a throw would end its review as not reviewed and let a held agent go. The file name carries the
-// round, so each short copy waiting in the store names its own report.
-async function parentCopy($, sink, at, round, heading, report, text, measured) {
-  const short = parentSummary(text, measured)
-  if (short === null) return report
+// The bound of the kept lines of a parentDigest (verdict, findings, WEAKEST LINK, measurement summary): 4000 chars, the size of
+// one measurement observation (OBS_MAX). Why that size: the reports of issue #38 had 4 to 9 findings, a few hundred chars each,
+// so a usual report keeps every finding, while a runaway one (a reviewer listing dozens) no longer fills the parent context.
+const PARENT_COPY_MAX = 4000
+// "a", "a and b", "a, b and c".
+const andList = (items) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`)
+
+// Pure: the parent copy lines, between its heading and its path line, of a report the subagent does not answer itself, or of
+// one parentSummary keeps whole. In order: each line that opens with the mark of a cut answer and the VERDICT line; the summary
+// lines of the measurement (`measuredText`, null when none: its MEASURE and LOAD-BEARING REFUTED lines); each finding line
+// (FINDING_LINE, any label), as many as fit; the WEAKEST LINK line and a SETTLE WITH line of its own. Each line keeps its head
+// (clip at ROW_PART_MAX). Findings that do not fit in PARENT_COPY_MAX after the other lines are counted, never left out unsaid,
+// and the last line names what only the full report holds (NOT-DO, WRONG-IF, the rest of the measurement, other lines).
+function parentDigest(text, measuredText) {
+  const lines = String(text).split("\n").map(bareLine).filter((l) => l !== "")
+  const verdictAt = lines.findIndex((l) => /^VERDICT:/.test(l))
+  const head = lines.filter((l, i) => i === verdictAt || (i < verdictAt && /^\[review answer cut at /.test(l)))
+  const findings = lines.filter((l) => FINDING_LINE.test(l))
+  const weakest = lines.filter((l) => /^WEAKEST LINK:/.test(l)).pop()
+  const settle = weakest !== undefined && /\bSETTLE WITH:/.test(weakest) ? undefined : lines.filter((l) => /^SETTLE WITH:/.test(l)).pop()
+  const tail = [weakest, settle].filter((l) => l !== undefined)
+  const measure = measuredText === null ? [] : String(measuredText).split("\n").map(bareLine).filter((l) => /^MEASURE\b/.test(l) || /^LOAD-BEARING REFUTED:/.test(l))
+  const fixed = [...head, ...measure].map((l) => clip(l, ROW_PART_MAX))
+  const closing = tail.map((l) => clip(l, ROW_PART_MAX))
+  let room = PARENT_COPY_MAX - [...fixed, ...closing].reduce((n, l) => n + l.length + 1, 0)
+  const kept = []
+  for (const f of findings) {
+    const l = clip(f, ROW_PART_MAX)
+    if (l.length + 1 > room) break
+    kept.push(l)
+    room -= l.length + 1
+  }
+  const more = findings.length - kept.length
+  const named = lines.filter((l) => /^(?:NOT-DO|WRONG-IF):/.test(l))
+  const other = lines.length - head.length - findings.length - tail.length - named.length
+  const left = [
+    ...(named.some((l) => l.startsWith("NOT-DO:")) ? ["NOT-DO"] : []),
+    ...(named.some((l) => l.startsWith("WRONG-IF:")) ? ["WRONG-IF"] : []),
+    ...(measuredText === null ? [] : ["the rest of the measurement"]),
+    ...(other > 0 ? [`${other} other line${other === 1 ? "" : "s"}`] : []),
+  ]
+  return [
+    ...fixed,
+    ...kept,
+    ...(more > 0 ? [`${more} more finding${more === 1 ? " is" : "s are"} in the full report`] : []),
+    ...closing,
+    ...(left.length > 0 ? [`${andList(left)} ${left.length === 1 && !/s$/.test(left[0]) ? "is" : "are"} in the full report`] : []),
+  ]
+}
+
+// The parent copy of a subagent report (above): short (parentSummary) for a report the subagent answers itself (`answered`),
+// else parentDigest, each with the path of the whole report, which is written first. A report parentSummary keeps whole gets
+// the digest too. When the write fails, the whole report, with a note on the user display. Never throws: the caller holds or
+// refuses the agent after this, and a throw would end its review as not reviewed and let a held agent go. The file name carries
+// the round, so each copy waiting in the store names its own report. `measuredText`: the measurement report, null when none.
+async function parentCopy($, sink, at, round, heading, report, text, measuredText, answered) {
+  const short = answered ? parentSummary(text, measuredText !== null) : null
+  const lines = short ?? parentDigest(text, measuredText)
   try {
     const dir = `${at.dir}/reports`
     // As hooks/show.py save_full: a link in place of reports/ is refused, never written through.
@@ -1646,7 +1735,7 @@ async function parentCopy($, sink, at, round, heading, report, text, measured) {
     if (st && st.isLink) throw new Error("reports/ is a symbolic link")
     const file = `${dir}/${fileStamp(new Date())}-${at.base}-review-r${round}.txt`
     await $.fs.write(file, `${report}\n`)
-    return [heading, ...short, `full report: ${file}`].join("\n")
+    return [heading, ...lines, `full report: ${file}`].join("\n")
   } catch (err) {
     note($, sink, "yellow", `[review-mod] the whole report went to the parent: its short copy needs the report on disk, and the write failed (${errText(err)})`)
     return report
@@ -1895,7 +1984,7 @@ async function reviewAtStop($, e, sink, ctl) {
       if (!scan.ok) return await failed(scan.why, `retried once on this stop and failed again (first: ${first})`)
     }
     // Janitor turns are never measured or reviewed: leave a pending BLOCK for the next non-janitor Stop.
-    judged = true // the scanner answered: from here its origin decides (isJanitorTurn), the opener only when it has none
+    judged = true // the scanner answered: its janitor origin or a recorded janitor opener exempts the turn (isJanitorTurn, #35)
     if (isJanitorTurn(scan, ctl.opener)) return null
     // The engine fires Stop BEFORE the final assistant message of the turn reaches the JSONL, so a text-only proposal turn
     // scans as nothing (measured 2026-11-14: work None, proposal false on a turn whose only message was the proposal, and
@@ -2031,31 +2120,38 @@ const ROWS_MAX = 120000
 const ROW_PART_MAX = 2000
 // A tool result: its head and its last quarter (clipEnds, issue #32), 8000 chars in all, 4x the old 2000.
 const RESULT_PART_MAX = 8000
-// The first prompt of a subagent (its brief): WHOLE up to 60000 chars, half of ROWS_MAX; a longer one keeps its head and its last
-// quarter (clipEnds). Issue #33: the review prompt binds finding commands to the tool rules the reviewed agent works under, and
-// a subagent reviewer sees those rules only where the brief carries them. Issue #37 ("The first prompt of a subagent is its task
-// definition: give it to the reviewer whole"): up to 0.8.2 the cap was 16000 (12000 head, 4000 tail), so a longer brief lost
-// its middle, where a report path or a tool rule can sit, and the reviewer raised SHOULD-FIX on what that part allowed. Why
-// 60000: almost four times the old cap, while the other half of ROWS_MAX still holds the
-// newest messages (at least seven whole 8000-char tool results), which boundedRows fills after the first prompt.
-const FIRST_PROMPT_MAX = 60000
+// The first prompt of a subagent (its brief): WHOLE up to 240000 chars; a longer one keeps its head and its last quarter
+// (clipEnds). Issue #33: the review prompt binds finding commands to the tool rules the reviewed agent works under, and a
+// subagent reviewer sees those rules only where the brief carries them. Issue #37 ("The first prompt of a subagent is its task
+// definition: give it to the reviewer whole"): up to 0.8.2 the cap was 16000, up to 0.9.0 60000 (half of ROWS_MAX), so a longer
+// brief lost its middle, where a report path or a tool rule can sit, and the reviewer raised SHOULD-FIX on what that part
+// allowed. Decision of 2026-12-17: "subagent reviews must see the full task prompt". 240000 is not a cut of the task but a
+// bound of the reviewer's input: with the newest rows (at least ROWS_MAX / 2 = 60000, boundedRows) and the git context
+// (DIFF_MAX 40000) it makes about 340000 chars, about 133000 tokens at the 2.56 chars per token measured on session context
+// (agentlenspro ctxmap), which fits a 200000-token input window (the window of COMPLETION_MODEL is not measured here). A
+// brief over it is cut, head and tail, and the reviewer is told (boundedRows, reviewPrompt).
+const FIRST_PROMPT_MAX = 240000
 // The janitor's agents (`ai-maestro-janitor:*`, or the bare `janitor-*` form some sessions list): their writes are the
 // janitor's actions (owner order 2026-09-15, same exclusion as review-gate's JANITOR_AGENT_RE).
 const JANITOR_AGENT = /^(?:ai-maestro-janitor:|janitor-)/
-// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, open, display, pausedOn, decided, mine, caught }
+// Per-agent state, keyed by agent_id: { rounds, seen, blocked, denied, quiet, open, held, display, pausedOn, lastLive, decided, mine,
+// caught }
 // (the last three for caughtSubagentStop, TRDD-3NSOOE3F: this stop decided and its block text, and the one failure block
 // taken). rounds is a label for the review prompt and the status line, never a cap (issue #49); seen the fingerprint of the
 // last state reviewed (or whose review failed); denied the one failure refusal of the handback (read and set by caughtHandback
 // only, never by the handback hook, so a handback after that refusal is still reviewed); quiet: the slot wait ran out, so this
 // turn's reviews ended; open: the review of the state in `seen` held the agent and the parent was not yet told that its findings
-// stay open (cleared whenever `seen` changes, and once the parent is told); pausedOn: the ids of the agent's own background
+// stay open (cleared whenever `seen` changes, and once the parent is told); held: a review of this agent turn held the agent or
+// refused its handback (issue #53: from then on a PASS no longer holds it, only a BLOCK does; set by reviewSubagent only);
+// pausedOn: the ids of the agent's own background
 // tasks (ownLiveWork) that a stop of it already waited on. Each task exempts ONE stop from the hold, so a stop whose own live
 // ids are all in pausedOn is held as usual (issue #36, one-shot; written by reviewSubagent only). It never touches the main
 // thread's roundsThisTurn, reviewedMark or debt; an entry goes at that agent's turn.complete (after its SubagentStop), except
-// pausedOn: the agent resumes in a new turn when that work ends, so turn.complete leaves a fresh entry holding pausedOn alone,
-// which stays for the session (a few ids per agent that waited on its own work).
+// pausedOn and lastLive: the agent resumes in a new turn when that work ends, so turn.complete leaves a fresh entry holding those
+// two alone, which stays for the session (a few ids per agent that waited on its own work). lastLive: the ids of the agent's
+// own live background tasks at its last reviewed SubagentStop (issue #36, two tasks; written by reviewSubagent only).
 const agentState = new Map()
-const newAgentState = () => ({ rounds: 0, seen: null, blocked: false, denied: false, quiet: false, open: false, display: [], pausedOn: [], decided: false, mine: null, caught: false })
+const newAgentState = () => ({ rounds: 0, seen: null, blocked: false, denied: false, quiet: false, open: false, held: false, display: [], pausedOn: [], lastLive: [], decided: false, mine: null, caught: false })
 function agentStateOf(id) {
   let st = agentState.get(id)
   if (!st) {
@@ -2227,6 +2323,9 @@ const clipEnds = (s, n) => {
   return `${t.slice(0, head)}\n[... cut at ${head} of ${t.length} chars: ${t.length - n} chars not shown, its last ${tail} follow]\n${t.slice(-tail)}`
 }
 
+// What the copy shows for a message delivered into the turn with no text the harness can read (rowView, reviewPrompt).
+const UNREAD_LABEL = "(a message delivered into this turn, from the parent or another sender, whose text the harness cannot read)"
+
 // One row as the reviewer reads it, and how many of its parts were cut (boundedRows counts them for the prompt). `isFirst`:
 // the first prompt, whose text keeps FIRST_PROMPT_MAX chars, head and tail, instead of ROW_PART_MAX, head only.
 function rowView(r, isFirst = false) {
@@ -2236,7 +2335,14 @@ function rowView(r, isFirst = false) {
     if (t.length > n) cuts++
     return cut(t, n)
   }
-  const parts = [`[${r.role}]${r.text ? ` ${isFirst ? part(r.text, FIRST_PROMPT_MAX, clipEnds) : part(r.text, ROW_PART_MAX, clip)}` : ""}`]
+  // Issue #37, second form: a user row with no text reached the copy as a bare "[user]", which a reviewer read as an empty
+  // message ("The user turn before the re-read is empty in the harness copy") and then flagged what the agent did in answer to
+  // a message the parent had delivered into the running turn. SessionMessage.text joins the text blocks only ('' when there
+  // are none); whether such a delivery carries any is not measured. A user row with tool results and no text is labeled as
+  // their carrier (each result is shown under its tool call); any other user row with no text, the first prompt aside, gets
+  // UNREAD_LABEL, and reviewPrompt binds the reviewer not to judge what answers it.
+  const empty = r.role === "user" && !isFirst ? (Array.isArray(r.toolResults) && r.toolResults.length > 0 ? " (tool results: each is shown under its tool call above)" : ` ${UNREAD_LABEL}`) : ""
+  const parts = [`[${r.role}]${r.text ? ` ${isFirst ? part(r.text, FIRST_PROMPT_MAX, clipEnds) : part(r.text, ROW_PART_MAX, clip)}` : empty}`]
   for (const u of r.toolUses || []) {
     parts.push(`  tool_use ${u.tool} ${part(JSON.stringify(u.input ?? {}), ROW_PART_MAX, clip)}`)
     if (u.text !== undefined) parts.push(`  result${u.isError ? " (error)" : ""}: ${part(u.text, RESULT_PART_MAX, clipEnds)}`)
@@ -2276,28 +2382,32 @@ function boundedRows(rows) {
   const last = rows.length - 1
   let firstText = first.text
   let cuts = first.cuts
+  // Issue #37: the bound of the whole copy. A brief up to ROWS_MAX / 2 leaves it at ROWS_MAX, as before; a longer brief is
+  // shown whole (up to FIRST_PROMPT_MAX) and the rows after it still get ROWS_MAX / 2, so a long brief neither loses its middle
+  // nor pushes the newest evidence of the turn out of the copy.
+  const budget = Math.max(ROWS_MAX, firstText.length + ROWS_MAX / 2)
   const kept = [] // newest first until rendering
   if (last === 0) {
-    firstText = fitRow(firstText, ROWS_MAX, "first/only row")
+    firstText = fitRow(firstText, budget, "first/only row")
   } else {
     const newest = rowView(rows[last])
     let size = firstText.length
     // Keep a contiguous recent suffix; count every separator inside the cap.
     for (let i = last; i >= 1; i--) {
       const v = i === last ? newest : rowView(rows[i])
-      if (size + sep.length + v.text.length > ROWS_MAX) break
+      if (size + sep.length + v.text.length > budget) break
       kept.push(v)
       size += sep.length + v.text.length
       cuts += v.cuts
     }
-    while (kept.length && size + gapCost(last - kept.length) > ROWS_MAX) {
+    while (kept.length && size + gapCost(last - kept.length) > budget) {
       const v = kept.pop()
       size -= sep.length + v.text.length
       cuts -= v.cuts
     }
     if (!kept.length) {
       // Preserve visible newest evidence even when its rendered row cannot fit whole.
-      const room = ROWS_MAX - sep.length - gapCost(last - 1)
+      const room = budget - sep.length - gapCost(last - 1)
       firstText = fitRow(firstText, room - Math.min(newest.text.length, ROW_PART_MAX), "first row")
       kept.push({ text: fitRow(newest.text, room - firstText.length, "newest row"), cuts: newest.cuts })
       cuts += newest.cuts
@@ -2463,10 +2573,19 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     // that passed spends its ids too) and even when the review then fails (that stop was not held either). So a later stop
     // while only recorded ids still run (a dev server, a watcher) is reviewed and held as usual. The reviewer of a paused stop
     // is told of all the live work, the ids recorded earlier included.
+    // Two own tasks started together (the known limit of commit c9113ca8, fixed here): the first stop spends both ids, the
+    // harness resumes the agent when ONE ends, and the agent stops again to wait for the other; up to 0.9.0 that stop was held,
+    // which brought back the polling of issue #36. A stop is also paused when one of its own ids that was live at the agent's
+    // previous reviewed SubagentStop (st.lastLive) has ended since, the event the harness resumes the agent on, while another
+    // still runs. A dev server or a watcher never ends, so it grants no second pause; each ended task grants at most one, so
+    // the pauses of an agent are bounded by the tasks it started, never by a count.
     const live = atHandback ? [] : ownLiveWork(ctx.backgroundTasks, ctx.agentId, rows)
+    const liveIds = live.map((w) => w.id)
     const unspent = live.filter((w) => !st.pausedOn.includes(w.id))
-    const paused = unspent.length > 0 ? live.map((w) => w.label).join("; ") : ""
+    const ended = live.length > 0 && st.lastLive.some((id) => !liveIds.includes(id))
+    const paused = unspent.length > 0 || ended ? live.map((w) => w.label).join("; ") : ""
     for (const w of unspent) if (!st.pausedOn.includes(w.id)) st.pausedOn.push(w.id)
+    if (!atHandback) st.lastLive = liveIds
     const subject = { label: tag, rows: bounded.text, clipped: bounded.clipped, paused }
     const git = await gitContext($, ctx.cwd, writtenPaths(scan, ctx.cwd))
     const measured = proposal ? await runMeasure($, { cwd: ctx.cwd }, lastMessage, subject) : null
@@ -2488,7 +2607,13 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
       return await notReviewed(`the review failed (${res.why}); it is not retried until this agent's turn changes${wasOpen ? "; the BLOCKER or SHOULD-FIX findings of the review before it were not checked again" : ""}`)
     }
     const findings = res.block || hasFindings(res.text)
-    const hold = res.block || hasHoldFindings(res.text)
+    // Issue #53: a PASS holds the agent (or refuses its handback) only while this agent turn was not held yet. Once it was held
+    // and could answer, a later PASS ends the cycle whatever SHOULD-FIX it raises (issue #49: "Stop on a passing verdict"), and
+    // its findings go to the parent. Up to 0.9.0 every PASS with a SHOULD-FIX held, and with no round cap a reviewer that raised
+    // a new SHOULD-FIX each round looped one agent 13 to over 30 rounds. A BLOCK still holds at every revision that has one:
+    // the bound is the verdict, never a count, and every new state of the turn is still reviewed.
+    const passAgain = !res.block && st.held && hasHoldFindings(res.text)
+    const hold = res.block || (hasHoldFindings(res.text) && !st.held)
     // Issue #49: st.open, cleared above, is set again below only when this review holds the agent (at the deny or the
     // block); gateSubagentTurn reads it when the agent goes on with nothing new, to tell the parent the findings stay open.
     // At a SubagentStop, an agent that ended with a SubagentHandback call has no final text (the event's message is ""),
@@ -2498,6 +2623,7 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     // gate (tool.call) reviews that agent BEFORE the call instead, where a refusal does reach it.
     const handedBack = !atHandback && ctx.eventMessage === null && lastMessage !== null
     const outcome = !findings ? "it passed with no findings"
+      : passAgain ? "it passed again after this agent turn was already held once, so its SHOULD-FIX findings do not hold it again (issue #53): these findings are for its parent"
       : !hold ? "it passed with non-holding findings: these findings are for its parent"
       : atHandback ? "its SubagentHandback was refused with these findings; it can fix each one or state why it rejects it, then hand back again, and the revised handback is reviewed again"
       : handedBack ? "it ended with SubagentHandback, which ends its run, so it was not blocked: these findings are for its parent"
@@ -2511,24 +2637,29 @@ async function reviewSubagent($, ctx, turn, sink, st, tag) {
     const report = `${measured ? measured.text + "\n\n" : ""}${heading}\n${res.text}`
     sink.add(plainReport(report))
     logLines($, plainReport(report).join("\n"), { to: "debug" })
-    // Issue #38: the parent copy is short for a PASS whose findings the subagent answers itself, or that has none
-    // (parentCopy); a BLOCK and findings for the parent reach it whole. The block or deny text of the subagent below, the
-    // user display and the debug log keep the whole report.
+    // Issue #38: the parent copy is short for a PASS whose findings the subagent answers itself, or that has none; every other
+    // report reaches the parent as its verdict and its findings, capped, with the path of the whole report (parentCopy,
+    // parentDigest). The block or deny text of the subagent below, the user display and the debug log keep the whole report.
     const subagentAnswers = !res.block && (!findings || (hold && !handedBack && !paused))
-    await storeForModel($, await withUsage(subagentAnswers ? await parentCopy($, sink, at, st.rounds, heading, report, res.text, !!measured) : report), false)
+    await storeForModel($, await withUsage(await parentCopy($, sink, at, st.rounds, heading, report, res.text, measured ? measured.text : null, subagentAnswers)), false)
     if (!findings) { $.ui.status(`review: ${tag} PASS`); return null }
-    if (!hold) { $.ui.status(`review: ${tag} PASS with non-holding findings; they go to the parent`); return null }
+    if (!hold) { $.ui.status(`review: ${tag} PASS with ${passAgain ? "SHOULD-FIX findings after an earlier hold" : "non-holding findings"}; they go to the parent`); return null }
     if (handedBack) { $.ui.status(`review: ${tag} has findings; it handed back, so they go to the parent`); return null }
     if (paused) { $.ui.status(`review: ${tag} has findings; it waits on its own background work, so they go to the parent`); return null }
+    // Issue #53: from this hold on, a PASS of this agent turn no longer holds it (passAgain above). The texts say so, say that a
+    // one-line answer per finding is enough, and say which instruction wins when the task tells the agent how to answer a
+    // refusal: the task, because a handback or a stop with nothing new goes through (gateSubagentTurn) and the parent is told
+    // that these findings stay open.
+    st.held = true
+    st.open = true
+    const answer = "One line per finding is enough (fixed, or rejected with its reason); nothing else needs rewording."
     if (atHandback) {
-      st.open = true
       $.ui.status(`review: ${tag} handback refused (round ${st.rounds})`)
-      return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state in your report why you reject it, then call SubagentHandback again: the harness reviews the revised handback. Do not spawn a review fork.\n\n${report}`)
+      return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state in your report why you reject it, then call SubagentHandback again: the harness reviews the revised handback. ${answer} After this, a PASS verdict does not refuse your handback again; only a BLOCKER does. Where your task says how to answer a refused handback (for example, not to reword), your task wins: a handback with nothing new goes through, and your parent is told these findings stay open. Do not spawn a review fork.\n\n${report}`)
     }
     st.blocked = true
-    st.open = true
     $.ui.status(`review: ${tag} ${res.block ? "blocked" : "held"} (round ${st.rounds})`)
-    return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state why you reject it, then finish. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`)
+    return await withUsage(`[agentlenspro-review-mod] The review of your turn has findings${res.block ? ", BLOCKERS among them" : ""}; fix each or state why you reject it, then finish. ${answer} After this, a PASS verdict does not hold you again; only a BLOCKER does. Where your task says how to answer these findings, your task wins: a stop with nothing new goes through, and your parent is told these findings stay open. Do not spawn a review fork: the harness reviews again when you stop.\n\n${report}`)
   } catch (err) {
     return await notReviewed(errText(err))
   } finally {
@@ -2802,12 +2933,13 @@ export const register = (on, options) => {
     // A subagent's turn is over: its per-agent state goes, unless a block of ours is still waiting for its continuation
     // (whether turn.complete fires between a SubagentStop block and the continuation is not measured, so this cannot drop
     // the agent's last reviewed state or its failure bound mid-loop either way). Issue #36, one-shot: the ids its stops were
-    // already exempted for (pausedOn) outlive the turn, because the agent resumes in a NEW turn of its loop when that work ends
-    // or a message comes; every other field is per turn, so a fresh entry carries pausedOn alone.
+    // already exempted for (pausedOn) and the own ids live at its last reviewed stop (lastLive) outlive the turn, because the
+    // agent resumes in a NEW turn of its loop when that work ends or a message comes; every other field is per turn, so a fresh
+    // entry carries those two alone.
     if (e && e.agentId) {
       const st = agentState.get(e.agentId)
       if (st && !st.blocked) {
-        if (st.pausedOn.length > 0) agentState.set(e.agentId, { ...newAgentState(), pausedOn: st.pausedOn })
+        if (st.pausedOn.length > 0 || st.lastLive.length > 0) agentState.set(e.agentId, { ...newAgentState(), pausedOn: st.pausedOn, lastLive: st.lastLive })
         else agentState.delete(e.agentId)
       }
     }

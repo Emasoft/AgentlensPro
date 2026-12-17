@@ -59,6 +59,33 @@ suite('reviewSupervisor — scan', () => {
     assert.strictEqual(s.forks, 0, 'the forks counter only counts a ROLE: REVIEW-credited spawn')
   })
 
+  // gh#39: the gate already refuses credit to a REVIEW spawn refused before it ran (deniedToolUseIds); the supervisor must agree,
+  // or it reports a change reviewed while the gate still demands a review.
+  test('gh#39: a REVIEW spawn refused before it ran does not clear the backlog', () => {
+    const spawn = { ...reviewFork, id: 'toolu_R1' }
+    const refused = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_R1', is_error: true, content: 'PreToolUse:Agent hook error: denied' }] } })
+    const s = scanSupervision([assistant([edit]), assistant([edit]), assistant([edit]), assistant([spawn]), refused], CWD)
+    assert.deepStrictEqual(s, { work: 3, forks: 0, unreviewed: 3, uncredited: 1 })
+  })
+
+  // gh#27: the reporter's prompt began "ROLE: REVIEW — ..."; credit needs the marker alone on the first line (fixture K), so the
+  // spawn is not credited, and the message must say why instead of a bare "0 review fork(s)".
+  test('gh#27: a fork whose first line only starts with ROLE: REVIEW is counted as not credited, and the alarm says why', () => {
+    const near = { type: 'tool_use', name: 'Agent', input: { subagent_type: 'fork', prompt: 'ROLE: REVIEW — check the commit\nfindings inline' } }
+    const s = scanSupervision([assistant([edit]), assistant([edit]), assistant([edit]), assistant([near])], CWD)
+    assert.deepStrictEqual(s, { work: 3, forks: 0, unreviewed: 3, uncredited: 1 })
+    const v = judge(s, true, true)
+    assert.strictEqual(v.level, 'alarm')
+    assert.ok(v.message.includes('1 REVIEW spawn(s) in this turn were not credited'), v.message)
+    assert.ok(v.message.includes('"ROLE: REVIEW" alone on its first line'), v.message)
+  })
+
+  test('gh#27: a credited REVIEW spawn after the uncredited one clears the count, so no stale note follows', () => {
+    const near = { type: 'tool_use', name: 'Agent', input: { subagent_type: 'fork', prompt: 'ROLE: REVIEW — check the commit' } }
+    const s = scanSupervision([assistant([edit]), assistant([near]), assistant([reviewFork]), assistant([edit])], CWD)
+    assert.deepStrictEqual(s, { work: 2, forks: 1, unreviewed: 1 })
+  })
+
   test('prose about committing is not a commit', () => {
     assert.strictEqual(scanSupervision([assistant([talkAboutCommit])], CWD).work, 0)
   })
@@ -283,7 +310,8 @@ suite('reviewSupervisor — a delegate-gate-denied edit is not work (TRDD-PNB9FN
 
     test('an isolated REVIEW fork does not clear the backlog: the gate refuses to credit it, so the supervisor must not either', () => {
       const s = scanSupervision([assistant([edit]), assistant([isolatedFork])], CWD)
-      assert.deepStrictEqual(s, { work: 1, forks: 0, unreviewed: 1 })
+      // gh#27: the uncredited review-looking spawn is now counted, so the warning can say why it earned nothing.
+      assert.deepStrictEqual(s, { work: 1, forks: 0, unreviewed: 1, uncredited: 1 })
     })
 
     test('the same REVIEW fork without isolation clears the backlog', () => {

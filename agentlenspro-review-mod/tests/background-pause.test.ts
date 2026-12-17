@@ -46,7 +46,9 @@ test('#36: a stop while its own moved-to-background command runs is reviewed but
   expect(prompt).toContain('ending the turn to wait for that work is not a finding')
   const context = (await submit($, seen)).join('\n')
   expect(context).toContain(NOT_HELD)
-  expect(context).toContain(BLOCK_REPORT)
+  // Issue #38 (orchestrator decision 2026-12-17): the parent gets the verdict and the findings, with the path of the whole report.
+  expect(context).toContain(BLOCK_REPORT.split('\n').slice(0, 2).join('\n'))
+  expect(context).toContain('\nfull report: ')
   // The work ended and the agent resumed: its new stop is reviewed again and, with no live work of its own, held.
   const resumed = [...paused, { role: 'user' as const, text: 'task bbs8fwodu completed', toolUses: [] }, bashRow('t2', 'exit 0'), { role: 'assistant' as const, text: 'report written', toolUses: [] }]
   expect(await stopWith($, seen, resumed, [SELF], 'report written') ?? '').toContain(HELD)
@@ -116,6 +118,42 @@ test('#36 one-shot: a stop with a new own task still running is exempted again, 
   expect(await stopWith($, seen, third, [SELF, shell('bdevsrv01'), shell('bwatch002')], 'done') ?? '').toContain(HELD)
   expect(seen.completePrompts.length).toBe(3)
   expect(seen.completePrompts[2]?.prompt ?? '').not.toContain(PAUSED_LINE)
+})
+
+// Issue #36, two own tasks started together (the known limit of commit c9113ca8): the first stop records both ids, the
+// harness resumes the agent when ONE ends, and the agent stops again to wait for the other. Up to 0.9.0 that stop was held,
+// because both ids were spent, which brought back the polling of issue #36. Now a stop is paused again when one of the
+// agent's own tasks that was live at its previous reviewed stop has ended since (the harness resumed it for that) and
+// another still runs. The first test fails on the 0.9.0 code; the control passes on both. A dev server alone never ends, so
+// it grants no second pause (tests above).
+const TASK_A = 'Command running in background with ID: btaskaaa1. Output is being written to: /tmp/tasks/btaskaaa1.output. You will be notified when it completes.'
+const TASK_B = 'Command running in background with ID: btaskbbb2. Output is being written to: /tmp/tasks/btaskbbb2.output. You will be notified when it completes.'
+
+test('#36 two tasks: when one of two own tasks ends and the agent waits again on the other, that stop is not held either', async ($, on) => {
+  const seen = rig(on, null)
+  seen.completeAnswer = { text: BLOCK_REPORT, outputTokens: 100 }
+  const first = [FIRST, bashRow('t1', TASK_A), bashRow('t2', TASK_B), said(WAITING)]
+  expect(await stopWith($, seen, first, [SELF, shell('btaskaaa1'), shell('btaskbbb2')])).toBe(null)
+  await runEnds($, 1)
+  // The harness resumed the agent because btaskaaa1 ended; it reads that output and waits again on btaskbbb2.
+  const second = [...first, resumedBy('task btaskaaa1 completed'), bashRow('t3', 'read A: exit 0'), said('A is done; I wait for B')]
+  expect(await stopWith($, seen, second, [SELF, shell('btaskaaa1', 'completed'), shell('btaskbbb2')], 'A is done; I wait for B')).toBe(null)
+  expect(seen.completePrompts[1]?.prompt ?? '').toContain(`The agent ${PAUSED_LINE} (shell btaskbbb2: npm test).`)
+  await runEnds($, 2)
+  // B ended too: no own work is live, so this stop is held as usual.
+  const third = [...second, resumedBy('task btaskbbb2 completed'), bashRow('t4', 'read B: exit 0'), said('done')]
+  expect(await stopWith($, seen, third, [SELF], 'done') ?? '').toContain(HELD)
+  expect(seen.completePrompts.length).toBe(3)
+})
+
+test('control #36 two tasks: a message that resumes the agent while both own tasks still run gives no second pause', async ($, on) => {
+  const seen = rig(on, null)
+  seen.completeAnswer = { text: BLOCK_REPORT, outputTokens: 100 }
+  const first = [FIRST, bashRow('t1', TASK_A), bashRow('t2', TASK_B), said(WAITING)]
+  expect(await stopWith($, seen, first, [SELF, shell('btaskaaa1'), shell('btaskbbb2')])).toBe(null)
+  await runEnds($, 1)
+  const second = [...first, resumedBy('go on'), bashRow('t3', 'exit 0'), said('done')]
+  expect(await stopWith($, seen, second, [SELF, shell('btaskaaa1'), shell('btaskbbb2')], 'done') ?? '').toContain(HELD)
 })
 
 // Controls: the agent is held exactly as before when no live background work of ITS OWN is in the event's list.

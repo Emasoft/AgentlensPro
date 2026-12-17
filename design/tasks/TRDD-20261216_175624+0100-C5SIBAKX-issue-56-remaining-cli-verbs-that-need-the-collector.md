@@ -4,7 +4,7 @@ title: Issue 56 remaining CLI verbs that need the collector
 column: todo
 status: tasked
 created: 2026-12-16T17:56:24+0100
-updated: 2026-12-16T17:56:24+0100
+updated: 2026-12-17T14:23:45+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,3 +26,7 @@ GitHub issue 56. run_transcript_sql is fixed in source by 5c8c1dfa, unreleased. 
 ## Approval log
 
 - 2026-12-16T17:56:24+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Scout 2026-12-17
+
+- Source: gitignored reports_dev/issue-56/20261217-scout.md (read whole by main agent; scout stopped during review rounds). Verified by main agent: commit 5c8c1dfa (run_transcript_sql answers from disk with the collector down) is NOT an ancestor of tag v2.37.2, so the installed 2.37.2 lacks it; the fix ships with the next release. From the scout, code reading, not run: get_account_burners, help for non-management tools, watch (pastBaseline still MCP), budget, heartbeat-cost and cache-expired still need the collector; get_account_burners reads account segments from disk but its event source (accountBurners.ts:385) is unread, so disk-only feasibility is open. Tests exist for the run_transcript_sql disk path (transcriptSql.test.ts:130-164).

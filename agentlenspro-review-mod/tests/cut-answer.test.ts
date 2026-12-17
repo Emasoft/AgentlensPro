@@ -67,7 +67,10 @@ test('a subagent review answer that reached the cap holds the agent and reaches 
   expect((display?.text ?? '').split('\n')).toContain(LINE)
   const context = await submit($, seen)
   expect(context.length).toBe(1)
-  expect(context[0]).toContain(`${BLOCKED}${LINE}\n${BLOCK_REPORT}`)
+  // Issue #38 (orchestrator decision 2026-12-17): the parent copy is the verdict and the findings, with the path of the whole
+  // report; the cut line still comes first.
+  expect(context[0]).toContain(`${BLOCKED}${LINE}\n${BLOCK_REPORT.split('\n').slice(0, 2).join('\n')}\n`)
+  expect(context[0]).toContain('\nfull report: ')
 })
 
 test('control: a subagent review answer below the cap carries no cut line', async ($, on) => {
