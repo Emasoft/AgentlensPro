@@ -1321,6 +1321,26 @@ const READ_ONLY = new Set(["grep", "rg", "ls", "cat", "head", "tail", "wc", "sta
 const GIT_READ = new Set(["log", "show", "diff", "status", "grep", "ls-files", "rev-parse", "blame", "describe", "cat-file", "ls-tree", "merge-base", "shortlog"])
 const AGENTLENS_READ = new Set(["review-gate", "list", "help", "statusline-history", "last-compact", "cache-expired", "cache-state"])
 
+// Issue #46: the host runs git with repo hooks off (the generated types of $.process.run: "Git runs with repo hooks off").
+// A hook-path lookup run here answered fatal: Invalid path "/dev/null/pre-commit" while the same lookup in a normal shell
+// named the configured hook, and nothing told the judge that the two contexts differ, so a runner fact could stand as proof
+// about the normal commit context. Now a git row whose arguments name a hook carries RUNNER_CONTEXT, the plan step is told
+// that git runs with repo hooks off (RUNNER_PLAN_RULE), and the judge gets RUNNER_JUDGE_RULE whenever such a row is in its
+// prompt. No restriction is loosened: GIT_READ is unchanged, so git config stays refused (refuseArgv).
+const RUNNER_CONTEXT = "CONTEXT: measurement runner. The host runs git here with repo hooks off, so this output shows that runner, not the hooks a normal commit runs"
+const RUNNER_JUDGE_RULE = "A row with a CONTEXT: measurement runner line shows the runner only: never judge from it a claim about the normal commit context (which hook or hook path a normal git commit runs); rate such a claim unmeasurable and give the runner as the reason."
+const RUNNER_PLAN_RULE = "The harness runs git with repo hooks off, so what git answers here about hooks (a hook path, which hook runs) shows this runner, not a normal commit: it cannot settle a claim about the hooks a normal commit runs."
+
+// True for a git argv with a hook named in any argument but the value of -C (a folder name there is not a hook).
+function namesGitHook(argv) {
+  if (argv[0] !== "git") return false
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i] === "-C") { i++; continue }
+    if (/hook/i.test(argv[i])) return true
+  }
+  return false
+}
+
 function refuseArgv(argv) {
   if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== "string")) return "argv is not a list of strings"
   const prog = argv[0]
@@ -1434,6 +1454,7 @@ async function measureSteps($, session, lastMessage, subject, proposal, calls) {
     "Output ONLY a JSON array, nothing else: [{\"assumption\": \"...\", \"argv\": [\"grep\", \"-n\", \"x\", \"/abs/path\"], \"expect\": \"what output confirms it\"}]",
     "argv runs WITHOUT a shell: no pipes, redirects, globs or $VARS; absolute paths only.",
     `Allowed programs: ${[...READ_ONLY].join(" ")}; git only with ${[...GIT_READ].join(" ")}.`,
+    RUNNER_PLAN_RULE,
   ].join("\n"), "measure-plan")
   calls.push(...planned.calls)
   const plan = planned.r
@@ -1453,6 +1474,7 @@ async function measureSteps($, session, lastMessage, subject, proposal, calls) {
   // clip, not a bare slice: a cut raw plan says it was cut and how long it was (TRDD-14468RRX).
   if (items.length === 0) return { text: `MEASURE planned no runnable assumption. Raw plan:\n${clip(plan.text, 2000)}`, calls }
   const rows = []
+  let runnerRows = 0
   for (const it of items) {
     const argv = it && it.argv
     const refused = refuseArgv(argv)
@@ -1463,12 +1485,18 @@ async function measureSteps($, session, lastMessage, subject, proposal, calls) {
       const out = `${r.stdout || ""}${r.stderr ? `\n[stderr] ${r.stderr}` : ""}`
       obs = `exit ${r.exitCode}\n${out.length > OBS_MAX ? out.slice(0, OBS_MAX) + `\n[... cut at ${OBS_MAX} of ${out.length} chars]` : out}`
     } catch (err) { obs = `did not run: ${errText(err)}` }
-    rows.push(`ASSUMPTION: ${it.assumption}\nCOMMAND: ${JSON.stringify(argv)}\nEXPECT: ${it.expect}\nOBSERVED: ${obs}`)
+    // Issue #46: a git row that names a hook says it shows the measurement runner (RUNNER_CONTEXT); a refused row above
+    // was not run, so it shows no context and gets no such line.
+    const runner = namesGitHook(argv)
+    if (runner) runnerRows++
+    rows.push(`ASSUMPTION: ${it.assumption}\nCOMMAND: ${JSON.stringify(argv)}${runner ? `\n${RUNNER_CONTEXT}` : ""}\nEXPECT: ${it.expect}\nOBSERVED: ${obs}`)
   }
   const judged = await callModel($, subject, [
     HARNESS_HEAD,
     "ROLE: MEASURE (step 2 of 2: verdicts).",
     `The harness ran these read-only commands for ${proposal ? "the proposal" : "the claims and actions"} in the most recent turn. Judge ONLY from the OBSERVED output.`,
+    // Issue #46: only when a row carries RUNNER_CONTEXT, so the judge prompt of every other measurement is unchanged.
+    ...(runnerRows > 0 ? [RUNNER_JUDGE_RULE] : []),
     rows.join("\n\n"),
     "OUTPUT FORMAT: plain text, exactly these lines and nothing else. No preamble, no markdown headings or bold, do not restate the checks; every item is exactly one line; the separator is \" — \".",
     "Line 1: MEASURE: <n> confirmed · <n> refuted · <n> unmeasurable",
