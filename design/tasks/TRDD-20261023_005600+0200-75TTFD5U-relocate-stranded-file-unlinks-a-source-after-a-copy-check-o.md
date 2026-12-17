@@ -4,7 +4,7 @@ title: relocate_stranded_file unlinks a source after a copy check only with no r
 column: todo
 status: tasked
 created: 2026-10-23T00:56:00+0200
-updated: 2026-12-17T16:23:51+0100
+updated: 2026-12-17T16:26:46+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -53,3 +53,4 @@ relocate_stranded_file (pass.rs:332-353) reads the source at pass.rs:334, copy-v
 - Cross volume (EXDEV, used by setup.ts): claim the source, copy the claim to a temp file in the destination directory, fsync, no-overwrite rename into place, compare claim size and mtime before and after, then unlink the claim. A change means restore the claim by no-overwrite rename and report; never delete.
 - UNVERIFIED assumption to measure first: spool writers emit whole files by create-then-rename and never append after closing. If any writer appends through a long-lived descriptor, a claimed inode can still grow after the check, and the claim must be kept for a grace period. Read the emitting code before any worker starts.
 - Required before closure: recovery of leftover claim files with a test; green Linux CI (crate never compiled for Linux); read branch keep/75TTFD5U-race for the defects its review found (prune before claim sweep, two claims for one name, lock contention reported as a pass failure).
+- Assumption check 2026-12-17, partly done: agentlens-spool/src/lib.rs writers append to current.ndjson under a lock and seal it by rename (seal_locked, lib.rs:200-208), checking the descriptor still names the path; a sealed ready file is not appended after the rename, by that header and code. Still not traced: which files relocate_stranded_file receives (sealed ready files, or current.ndjson), and whether any other writer appends to them. Read pass.rs callers before a worker starts.
