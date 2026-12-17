@@ -4,7 +4,7 @@ title: Review mod sends the contents of untracked files the turn did not write (
 column: dev
 status: tasked
 created: 2026-12-17T02:32:05+0100
-updated: 2026-12-17T14:00:35+0100
+updated: 2026-12-17T14:08:51+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -30,3 +30,7 @@ GitHub issue #45. The 2026-12-17 worker triage of review-mod issues (reports_dev
 ## Merge note 2026-12-17
 
 - Merged to main with PR 62 (merge commit 6f20f4ab) before the owner answered; I judged that premature. Revert path: git revert d8c146af (review-mod files only). Owner decision pending: keep or revert. Issue 45 stays open until the owner confirms.
+
+## Owner decision 2026-12-17
+
+- Owner (verbatim, answering the open questions about PR 62 and the open issues): "decide by yourself. but careful. verify every assumption first. and fix all the issues open on the github repo." Reading: the main agent decides keep or revert on its own, verifies each assumption before acting, and fixes every open issue. Standing limit unchanged: no restart or change of the live collector or the data directory without an explicit order.

@@ -4,7 +4,7 @@ title: Issue 57 get_window_budget and get_account_status report BLIND when nothi
 column: todo
 status: tasked
 created: 2026-12-16T17:56:24+0100
-updated: 2026-12-17T14:00:36+0100
+updated: 2026-12-17T14:08:51+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -37,3 +37,7 @@ GitHub issue 57. Scouted 2026-12-16, nothing implemented, live cause not verifie
 ## Merge note 2026-12-17
 
 - On main via PR 62. Revert path: 9fbd1731 (gates) and d45cb82c (tests). Idle-account semantics provisional: a truly idle account is labelled BLIND. 245 ubs warnings on the two files were not read (0 critical).
+
+## Owner decision 2026-12-17
+
+- Owner (verbatim, answering the open questions about PR 62 and the open issues): "decide by yourself. but careful. verify every assumption first. and fix all the issues open on the github repo." Reading: the main agent decides keep or revert on its own, verifies each assumption before acting, and fixes every open issue. Standing limit unchanged: no restart or change of the live collector or the data directory without an explicit order.
