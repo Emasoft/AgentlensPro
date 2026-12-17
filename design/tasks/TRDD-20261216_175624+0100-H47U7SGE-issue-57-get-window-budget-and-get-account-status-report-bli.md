@@ -4,7 +4,7 @@ title: Issue 57 get_window_budget and get_account_status report BLIND when nothi
 column: todo
 status: tasked
 created: 2026-12-16T17:56:24+0100
-updated: 2026-12-16T17:56:24+0100
+updated: 2026-12-17T13:24:51+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -26,3 +26,9 @@ GitHub issue 57. Scouted 2026-12-16, nothing implemented, live cause not verifie
 ## Approval log
 
 - 2026-12-16T17:56:24+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Scout 2026-12-17
+
+- Source: gitignored reports_dev/issue-57/20261217-scout.md (scout stopped during review rounds, unreviewed; claims below are its code reading, nothing was run). The no-row BLIND is already committed: 67c5ad0a and 009dd734 (2026-12-16), after the issue was filed (2026-12-15), and neither is in tag v2.37.2. BLIND text at mcp_tools.rs:709, gates at :481-483 and :695.
+- Candidate gap, not reproduced: an account row whose 7d event count is 0 (monitor.rs:653-681 builds rows from events of any age) prints zeros with no BLIND. Smallest change: mcp_tools.rs:481-483 and :695 treat events == 0 as blind; red-first tests beside mcptools_parity.rs:252-271 (zero-event row expects blind, row with events expects none).
+- Fact for the live symptom: the running alcore has --no-collection, added because the file DISABLED in the data directory exists (text: all background ingestion OFF, armed 2026-10-27, read directly). Under it OTLP telemetry and raw bodies are not stored, so zero consumption is expected there. Whether transcript ingestion is also off is NOT resolved. Open for the owner: is DISABLED armed on purpose?

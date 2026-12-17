@@ -4,7 +4,7 @@ title: No new entries in the otel-bodies directory since 2026-10-28
 column: todo
 status: tasked
 created: 2026-12-17T01:48:24+0100
-updated: 2026-12-17T01:48:24+0100
+updated: 2026-12-17T13:24:52+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: spike
@@ -26,3 +26,7 @@ Seen 2026-12-17 while measuring for TRDD-TCM9V573: the mtime of the otel-bodies 
 ## Approval log
 
 - 2026-12-17T01:48:24+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Finding 2026-12-17
+
+- Likely cause, from the issue 57 scout: the data directory holds a DISABLED file armed 2026-10-27T11:35Z and the live alcore runs with --no-collection (ps, file text read directly), which stops raw body storage. The otel-bodies mtime of 2026-10-28 fits this. Not proven as the cause. Owner question: was DISABLED armed on purpose, and may it be lifted?
