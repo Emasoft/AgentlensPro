@@ -429,6 +429,10 @@ impl Schedule {
 /// Fetch and validate both public feeds, bypassing the collector’s freshness and backoff.
 /// A dry run performs no filesystem operations; a real run holds the writer lock for both feeds.
 pub fn sync_once(data_dir: &Path, dry_run: bool) -> Value {
+    sync_with(data_dir, dry_run, &https_agent(), FEEDS)
+}
+
+fn sync_with(data_dir: &Path, dry_run: bool, agent: &ureq::Agent, feeds: [Feed; 2]) -> Value {
     fn outcome(result: Result<(), String>) -> Value {
         match result {
             Ok(()) => serde_json::json!({"ok": true}),
@@ -445,9 +449,8 @@ pub fn sync_once(data_dir: &Path, dry_run: bool) -> Value {
     };
     let [models, providers] = match lock {
         Ok(lock) => {
-            let agent = https_agent();
             let gate = RefreshGate::default();
-            FEEDS.map(|feed| outcome(gate.refresh(&agent, feed, lock.as_ref())
+            feeds.map(|feed| outcome(gate.refresh(agent, feed, lock.as_ref())
                 .unwrap_or_else(|| Err("pricing feed request was not admitted".into()))))
         }
         Err(error) => [outcome(Err(error.clone())), outcome(Err(error))],
@@ -754,5 +757,19 @@ mod tests {
         assert_eq!(result, Some(Ok(())));
         assert_eq!(fs::read(&dest).unwrap(), new);
         assert!(!dir.0.join("models.json.refresh.tmp").exists());
+    }
+
+    #[test]
+    fn dry_run_sync_writes_nothing() {
+        let dir = Scratch::new("dry-run");
+        let target = dir.0.join("sub");
+        let models = local_models_feed(br#"{"models":[{"id":"lab/x","official":{"input":1,"output":2}}]}"#);
+        let providers = Feed {
+            url: local_models_feed(br#"{"providers":[{"id":"some-lab","api":"inert"}]}"#).url,
+            ..FEEDS[1]
+        };
+        let result = sync_with(&target, true, &local_agent(), [models, providers]);
+        assert_eq!(result["ok"], true);
+        assert!(!target.exists());
     }
 }
