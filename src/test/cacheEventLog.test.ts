@@ -222,4 +222,29 @@ suite('cacheEventLog', () => {
     const log = await build({ mode: 'peak', contextEvents: 1 })
     assert.strictEqual(formatCacheEventLog(log, 'json'), log)
   })
+
+  test('marks an unpriced call as unpriced, never as a computed zero', async () => {
+    // A body-sourced call carries usage but no cost, and this model id has no built-in rate. The ledger
+    // must say so (null cost, costSource unpriced) rather than invent a zero that reads as a free call.
+    const model = 'totally-unknown-model-xyz'
+    const unknownDir = path.join(tmpRoot, 'unknown-model-bodies')
+    fs.mkdirSync(unknownDir, { recursive: true })
+    fs.writeFileSync(path.join(unknownDir, 'u1.response.json'), JSON.stringify({
+      id: 'msg_u1', model,
+      usage: {
+        input_tokens: 2, output_tokens: 100, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 300,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 300 },
+      },
+    }))
+    fs.writeFileSync(path.join(unknownDir, 'u1.request.json'), JSON.stringify({
+      model,
+      metadata: { user_id: JSON.stringify({ session_id: 'sess-a', account_uuid: 'acct-1' }) },
+      diagnostics: { previous_message_id: 'msg_u1' },
+    }))
+    const log = await build({ mode: 'recent', limit: 10, bodiesDir: unknownDir })
+    assert.strictEqual(log.rows.length, 1)
+    assert.strictEqual(log.rows[0].model, model)
+    assert.strictEqual(log.rows[0].costUsd, null)
+    assert.strictEqual(log.rows[0].costSource, 'unpriced')
+  })
 })
