@@ -188,7 +188,9 @@ function rowOf(call: NormalizedCall, role: CacheEventRole): CacheEventRow {
   // harness did not report a cost, and then we feed the 1h portion through so the tier is honored.
   const costUsd = call.costUsd !== null
     ? call.costUsd
-    : call.model
+    // calcTokenCostUsd prices from the built-in table only and returns 0 for an id it lacks, so gate on
+    // that same lookup: an unpriced call must read as unpriced, never as a computed $0.
+    : call.model && lookupRates(call.model)
       ? calcTokenCostUsd(call.input, call.cacheRead, call.cacheCreate, call.output, call.model, call.cacheCreate1h)
       : null
   const costSource: CacheEventRow['costSource'] =
