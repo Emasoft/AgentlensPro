@@ -4,7 +4,7 @@ title: Cost math ignores price overrides and the models.json feed outside effect
 column: todo
 status: tasked
 created: 2026-12-18T09:36:44+0100
-updated: 2026-12-18T09:36:44+0100
+updated: 2026-12-18T09:42:49+0100
 current-owner: main-agent@agentlenspro
 created-by: main-agent@agentlenspro
 task-type: bugfix
@@ -34,3 +34,10 @@ Decisions taken by the main agent 2026-12-18 under the owner's autonomy, from re
 ## Approval log
 
 - 2026-12-18T09:36:44+0100 — MANDATE issued by main-agent@agentlenspro (min-approval-requirement: none). Pre-approved: issuer authority >= required approver. No approval request was sent.
+
+## Review follow-up 2026-12-18
+
+Correction: the zero-cost fix is NOT yet committed or tested; it is in progress on fix/unpriced-cost-20261218.
+Also open: alias chaining in mergeRateOverrides differs from the Rust one-hop rule; loadPricingFeedRates opens and stats models.json on every call; ratesForModel has no callers.
+Also open: cacheEventLog costOf ranks an unpriced call as 0, so peak mode can centre on a cheaper row; the statusline-history gate has no test.
+Cost of decisions: 1 applying overrides in the resolver changes existing numbers; 3 keeping -latest makes TS resolve names Rust does not; 4 host and dashboard differ for feed-only models.
