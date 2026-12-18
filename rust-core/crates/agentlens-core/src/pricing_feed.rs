@@ -429,6 +429,10 @@ impl Schedule {
 /// Fetch and validate both public feeds, bypassing the collector’s freshness and backoff.
 /// A dry run performs no filesystem operations; a real run holds the writer lock for both feeds.
 pub fn sync_once(data_dir: &Path, dry_run: bool) -> Value {
+    sync_with(data_dir, dry_run, &https_agent(), FEEDS)
+}
+
+fn sync_with(data_dir: &Path, dry_run: bool, agent: &ureq::Agent, feeds: [Feed; 2]) -> Value {
     fn outcome(result: Result<(), String>) -> Value {
         match result {
             Ok(()) => serde_json::json!({"ok": true}),
@@ -445,9 +449,8 @@ pub fn sync_once(data_dir: &Path, dry_run: bool) -> Value {
     };
     let [models, providers] = match lock {
         Ok(lock) => {
-            let agent = https_agent();
             let gate = RefreshGate::default();
-            FEEDS.map(|feed| outcome(gate.refresh(&agent, feed, lock.as_ref())
+            feeds.map(|feed| outcome(gate.refresh(agent, feed, lock.as_ref())
                 .unwrap_or_else(|| Err("pricing feed request was not admitted".into()))))
         }
         Err(error) => [outcome(Err(error.clone())), outcome(Err(error))],
@@ -687,5 +690,86 @@ mod tests {
         assert!(!staging.exists());
         drop(successor);
         assert_eq!(fs::read(lock_path).unwrap(), b"stable lock inode");
+    }
+
+    // Fixture for the refresh-level tests: one loopback HTTP/1.1 200 response, then the listener
+    // thread ends. The Feed carries the real models.json name and validator so publish writes the
+    // same file a real run writes. The URL is leaked because Feed.url is a static str.
+    fn local_models_feed(body: &'static [u8]) -> Feed {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/models.json", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !request.windows(4).any(|w| w == &b"\r\n\r\n"[..]) {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..n]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len(),
+            ).unwrap();
+            stream.write_all(body).unwrap();
+        });
+        Feed { rows: "models", file: "models.json", url: Box::leak(url.into_boxed_str()), usable: usable_model }
+    }
+
+    // https_agent() refuses http and reads proxy settings from the environment; the fixture is plain
+    // http on loopback, so build the same agent without those two properties.
+    fn local_agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .https_only(false)
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .build()
+            .into()
+    }
+
+    #[test]
+    fn dry_run_refresh_validates_the_download() {
+        // lock = None is what sync_once passes to refresh for a dry run: there is no data dir to write to.
+        let gate = RefreshGate::default();
+        let good = local_models_feed(br#"{"models":[{"id":"lab/x","official":{"input":1,"output":2}}]}"#);
+        assert_eq!(gate.refresh(&local_agent(), good, None), Some(Ok(())));
+        let bad = local_models_feed(br#"{"models":[]}"#);
+        let err = gate.refresh(&local_agent(), bad, None).unwrap().unwrap_err();
+        assert!(err.contains("no usable rows"), "{err}");
+    }
+
+    #[test]
+    fn forced_refresh_ignores_freshness() {
+        let dir = Scratch::new("forced");
+        let lock = FeedLock::try_acquire(&dir.0).unwrap();
+        let dest = dir.0.join(FEEDS[0].file);
+        fs::write(&dest, br#"{"models":[{"id":"lab/x","official":{"input":1,"output":2}}]}"#).unwrap();
+        // Precondition: the scheduled worker would leave this file alone for the next 24 hours.
+        let mtime = fs::metadata(&dest).unwrap().modified().ok();
+        assert!(!fresh_for(mtime, SystemTime::now()).is_zero());
+
+        let new = br#"{"models":[{"id":"lab/x","official":{"input":3,"output":4}}]}"#;
+        let result = RefreshGate::default().refresh(&local_agent(), local_models_feed(new), Some(&lock));
+        assert_eq!(result, Some(Ok(())));
+        assert_eq!(fs::read(&dest).unwrap(), new);
+        assert!(!dir.0.join("models.json.refresh.tmp").exists());
+    }
+
+    #[test]
+    fn dry_run_sync_writes_nothing() {
+        let dir = Scratch::new("dry-run");
+        let target = dir.0.join("sub");
+        let models = local_models_feed(br#"{"models":[{"id":"lab/x","official":{"input":1,"output":2}}]}"#);
+        let providers = Feed {
+            url: local_models_feed(br#"{"providers":[{"id":"some-lab","api":"inert"}]}"#).url,
+            ..FEEDS[1]
+        };
+        let result = sync_with(&target, true, &local_agent(), [models, providers]);
+        assert_eq!(result["ok"], true);
+        assert!(!target.exists());
     }
 }
